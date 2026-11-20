@@ -1,0 +1,34 @@
+# Review findings — ticket 01 (Rusty-reviewer pass 1)
+
+Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict was **no blocking findings**; the user approved a subset for immediate fixes and deferred the rest to this backlog.
+
+## Addressed in this pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| ST-1 | Standards (should-fix) | Lock acquisition used `expect(...)` in `crates/server/src/registry.rs` (create/get); a poisoned lock would panic mid-request instead of returning the `500 internal` envelope. | Recovered via `unwrap_or_else(\|p\| p.into_inner())` with a comment; stored data is inserted whole so it stays consistent. |
+| ST-2 | Standards (should-fix) | `get_game` deep-cloned the view out of its `Arc` (`crates/server/src/handlers.rs`). | Handler now returns `Json<Arc<PublicGameView>>`; added serde `rc` feature in `crates/server/Cargo.toml`. |
+| SP-1 | Spec (nice-to-have) | Unrouted 404/405 returned Axum's empty-bodied responses, bypassing the documented error envelope (`README.md:90`, `DESIGN.md:231`). | Added `.fallback` → `route_not_found` envelope, a 405 envelope middleware (Axum does not route method mismatches to the fallback), two API tests, and both codes in the `DESIGN.md` stable-codes list. |
+
+## Deferred findings (pick up in future work)
+
+### Standards axis
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| ST-3 | nice-to-have | `config_from_args` is `pub` but calls `Cli::parse_from`, which prints and `std::process::exit`s on `--help`/bad args — surprising and fatal for a library entry point (e.g. a test). | `crates/server/src/lib.rs:65` | `Cli::try_parse_from(args)` mapped to a new `ConfigError` variant; let `main` handle clap's exit/print behavior. Extend the `# Errors` doc. | Ticket 15 (config/shutdown hardening). |
+| ST-4 | nice-to-have | Config validated twice; the first `GameConfig` is discarded, the re-extracted accessors just repeat the request fields, and the second `map_err` is unreachable. | `crates/server/src/handlers.rs` (`create_game`) | One `GameConfig::new` call after seed resolution. | Next edit to `create_game` (any ticket touching game creation). |
+| ST-5 | nice-to-have | API test gaps: (a) 5-player and `target_score: 0` rejections assert only status, never `error.code == "invalid_request"`; (b) seed precedence never tested with both a request seed *and* `DBZ_SEED` present; (c) no test for missing `player_count` or wrong `content-type`; (d) `/healthz` content-type unasserted; (e) 4-player `config.post_piles == 3` unasserted at API level. | `crates/server/tests/api.rs` | Add the assertions/tests listed above. | Tickets 06 and 16 (error/protocol and property test passes). |
+| ST-6 | nit | `ApiError` is not a `std::error::Error`; only implements `IntoResponse`, so it can't compose with `?`/logging later (`thiserror` already a dependency). | `crates/server/src/error.rs` | Derive `thiserror::Error` with a `#[error("{code}: {message}")]` display. | Ticket 05+ (when handler errors start composing). |
+| ST-7 | nit | Narrowing cast `started.elapsed().as_millis() as u64` (u128→u64). | `crates/server/src/app.rs` (`log_requests`) | `u64::try_from(...).unwrap_or(u64::MAX)`. | Any edit to `app.rs`. |
+| ST-8 | nit | Request log records `uri().path()` only, so query strings (e.g. activity `?after=&limit=`) will be invisible in logs. | `crates/server/src/app.rs` (`log_requests`) | Log the full `request.uri()` or add a `query` field. | Before any endpoint takes query params (monitor/activity pagination). |
+| ST-9 | nit | Workspace lint config is minimal (`unsafe_code = "deny"` only); `scripts/check.sh` compensates with `-D warnings` but editors/CI don't see it. | `Cargo.toml` | Add a `[workspace.lints.clippy]` section. | Ticket 16. |
+
+### Spec axis
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| SP-2 | nice-to-have | The `target_score = 0` rejection is implemented and tested but has **no spec source** — no zero/positivity constraint in `DESIGN.md`, `SERVER_REQUIREMENTS.MD`, or `RULES.MD`. | `crates/core/src/lib.rs`, `DESIGN.md` §6.2 | Add to `DESIGN.md` §6.2: "`target_score` must be greater than zero; `0` returns `400 invalid_request`." | Next `DESIGN.md` edit, or ticket 16 (docs). |
+| SP-3 | nice-to-have | Structured logging is code-verified only (no test asserts emitted events), and the startup path (log-dir creation, bind, graceful shutdown) has zero automated coverage. | `crates/server/src/main.rs` | Add a smoke test that boots the binary on an ephemeral port; optionally assert one log line. | Ticket 15 (graceful shutdown) / ticket 16 (MILESTONES layer-6 smoke test). Covered manually by M0 user verification for now. |
+| SP-4 | nit | `started_at` is an unvalidated `String` while `DESIGN.md` fixes RFC 3339 / UTC `Z`; always `null` today. | `crates/protocol/src/lib.rs` (`PublicGameView`) | Document "RFC 3339 / UTC `Z`" in the field doc, or adopt a `time`-crate serde type when first populated. | Ticket 03 (first time the field is populated). |
+| SP-5 | nice-to-have | Seed precedence (request → `DBZ_SEED` → generated) is an implementation decision stated nowhere in the design. | `crates/server/src/handlers.rs` (`resolve_seed`) | One sentence in `DESIGN.md` §6.2 or `README.md`: "A request seed wins over `DBZ_SEED`; otherwise the server generates one." | Next `DESIGN.md`/`README` edit, or ticket 16 (docs). |

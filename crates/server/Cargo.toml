@@ -1,0 +1,28 @@
+[package]
+name = "dutch-blitz-server"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+dutch-blitz-core = { path = "../core" }
+dutch-blitz-protocol = { path = "../protocol" }
+# `rc` lets `Json<Arc<PublicGameView>>` serialize without deep-cloning the view.
+serde = { workspace = true, features = ["rc"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tower.workspace = true
+
+[lints]
+workspace = true

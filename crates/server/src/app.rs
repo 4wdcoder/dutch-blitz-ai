@@ -1,0 +1,90 @@
+//! Axum router composition.
+
+use std::{sync::Arc, time::Instant};
+
+use axum::{
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Router,
+};
+
+use crate::{config::ServerConfig, error::ApiError, handlers, registry::GameRegistry};
+
+/// Shared application state.
+#[derive(Debug, Clone)]
+pub struct AppState {
+    config: Arc<ServerConfig>,
+    registry: GameRegistry,
+}
+
+impl AppState {
+    /// Returns state backed by the given configuration and registry.
+    pub fn new(config: ServerConfig, registry: GameRegistry) -> Self {
+        Self {
+            config: Arc::new(config),
+            registry,
+        }
+    }
+
+    /// Returns the server configuration.
+    pub fn config(&self) -> &ServerConfig {
+        &self.config
+    }
+
+    /// Returns the game registry.
+    pub const fn registry(&self) -> &GameRegistry {
+        &self.registry
+    }
+}
+
+/// Builds the HTTP router.
+///
+/// Every response — routed or not — carries the stable error envelope.
+pub fn build_app(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(handlers::health))
+        .route("/v1/games", post(handlers::create_game))
+        .route("/v1/games/{game_id}", get(handlers::get_game))
+        .fallback(handlers::route_not_found)
+        .layer(middleware::from_fn(log_requests))
+        // Axum answers a path that exists with the wrong method with an empty-bodied
+        // 405; this app never produces one itself, so rebuild it as an envelope.
+        .layer(middleware::from_fn(envelope_method_not_allowed))
+        .with_state(state)
+}
+
+async fn log_requests(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let started = Instant::now();
+
+    let response = next.run(request).await;
+    let status = response.status();
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+
+    tracing::info!(
+        method = %method,
+        path = %path,
+        status = status.as_u16(),
+        elapsed_ms,
+        "http request"
+    );
+
+    response
+}
+
+async fn envelope_method_not_allowed(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let response = next.run(request).await;
+
+    if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+        return ApiError::method_not_allowed(format!("method {method} is not allowed for {path}"))
+            .into_response();
+    }
+
+    response
+}

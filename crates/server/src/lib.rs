@@ -1,0 +1,67 @@
+//! HTTP server for Dutch Blitz.
+
+pub mod app;
+pub mod config;
+pub mod error;
+pub mod handlers;
+pub mod registry;
+
+use clap::Parser;
+
+pub use crate::{
+    app::{build_app, AppState},
+    config::{ConfigError, ServerConfig},
+    error::ApiError,
+    registry::{GameRegistry, StoredGame},
+};
+
+/// Command-line interface for the server.
+#[derive(Debug, Parser)]
+#[command(name = "dutch-blitz-server", version, about)]
+pub struct Cli {
+    /// Address to bind the HTTP listener to.
+    #[arg(long, env = "DBZ_BIND", default_value = "127.0.0.1:8080")]
+    pub bind: std::net::SocketAddr,
+
+    /// Directory reserved for JSONL training logs.
+    #[arg(long, env = "DBZ_LOG_DIR", default_value = "logs")]
+    pub log_dir: std::path::PathBuf,
+
+    /// Default RNG seed used when a create request omits one.
+    #[arg(long, env = "DBZ_SEED")]
+    pub seed: Option<u64>,
+
+    /// Start barrier timeout in milliseconds.
+    #[arg(long, env = "DBZ_START_TIMEOUT_MS", default_value_t = 30_000)]
+    pub start_timeout_ms: u64,
+
+    /// Grace period before stall rotation in milliseconds.
+    #[arg(long, env = "DBZ_STALL_GRACE_MS", default_value_t = 1_000)]
+    pub stall_grace_ms: u64,
+}
+
+impl TryFrom<Cli> for ServerConfig {
+    type Error = ConfigError;
+
+    fn try_from(cli: Cli) -> Result<Self, Self::Error> {
+        ServerConfig::from_parts(
+            cli.bind,
+            cli.log_dir,
+            cli.seed,
+            cli.start_timeout_ms,
+            cli.stall_grace_ms,
+        )
+    }
+}
+
+/// Parses command-line arguments and environment variables into server config.
+///
+/// # Errors
+///
+/// Returns [`ConfigError`] when a timeout is zero.
+pub fn config_from_args(
+    args: impl IntoIterator<Item = String>,
+) -> Result<ServerConfig, ConfigError> {
+    let cli = Cli::parse_from(args);
+    ServerConfig::try_from(cli)
+}

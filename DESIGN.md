@@ -1,0 +1,1092 @@
+# Dutch Blitz Server — Design
+
+Status: design for implementation
+Date: 2026-11-20
+Sources of truth: `RULES.MD`, `SERVER_REQUIREMENTS.MD`, and the resolved decisions in this document.
+
+This document defines the server-only Rust implementation. It is intentionally written so a coding agent can implement one milestone at a time without inventing rule behavior. The milestone sequence and review gates are in `MILESTONES.md`.
+
+---
+
+## 1. Summary
+
+The service is a real-time, server-authoritative Dutch Blitz game for 2–4 players.
+
+- REST/JSON API.
+- One Tokio actor per game owns all mutable game state.
+- All actions are linearized by the actor, so shared Dutch Pile races are safe.
+- The start of every round is a blocking barrier: all players call `POST /start`; all responses release together.
+- Public game views never contain hidden hand, Blitz, or Wood cards.
+- A JSONL log records applied actions and full hidden state at round boundaries for future neural-network training.
+- An SSE activity stream and a small HTML monitor page provide live observation.
+- A print-only test client joins, starts, and prints the current public state.
+
+The initial build is server-only. It does not include an AI player agent, a graphical board, or persistent live games.
+
+---
+
+## 2. Resolved Rule Decisions
+
+These decisions resolve conflicts or ambiguities in `RULES.MD`. They are binding for the implementation.
+
+| Area | Decision |
+|---|---|
+| Blitz Pile | 10 cards total: 9 face down plus a face-up, public top card. Only the top card is playable. The next card is revealed when the top leaves. |
+| Blitz play | The Blitz top may be played directly to a Dutch Pile or to one of the owner's Post Piles. |
+| Post Pile sequence | A card may be placed on a Post Pile only if it is exactly one lower than the target top and the gender alternates. |
+| Gender | Blue and Red are boys. Yellow and Green are girls. |
+| Players | 2–4 players. |
+| 2-player setup | 2 players use 5 Post Piles each. 3–4 players use 3 Post Piles each. |
+| Redeal | After dealing, sum Post Piles 0, 1, and 2 plus the face-up Blitz top. If the sum is greater than 30, reshuffle and redeal that player's deck. Repeat until the sum is ≤30. For 2-player games, Post Piles 3 and 4 are ignored by this check. |
+| Post refill | A Post Pile is refilled from the owner's Blitz top **only when that Post Pile becomes empty**. If a Post Pile still has cards underneath, playing its top card simply exposes the next card; no Blitz refill occurs. |
+| Post-to-Post moves | One card only. A descending/alternating sequence cannot be moved as a unit. |
+| Post ownership | A player may only use their own Post Piles as a source or target. Post Piles are personal. |
+| Wood dealing | A player may deal the next group of 3 cards, or the final 1–2 cards, whenever their hand is non-empty, even if a legal play exists. |
+| Wood recycling | Recycling is legal only when the hand is empty and the Wood Pile is non-empty. The Wood Pile becomes the new hand with no shuffle. Its visible top becomes the next card dealt, then the card beneath it, and so on. |
+| Scoring | +1 for every card of that player in any Dutch Pile, including incomplete piles. −2 for every card remaining in that player's Blitz Pile. |
+| Game end | After a round, if any player has a cumulative score of at least the target score (default 75), the highest cumulative score wins. Ties are a shared win. |
+| Start flow | When the game is full, phase becomes `ready`. Every player calls `POST /start`; all calls block until the last player calls, then all responses release together. The same barrier is used before every round. |
+| Invalid moves | A rule-invalid action during active play is a silent no-op: `200 OK` with the current public view and an unchanged `state_version`. No reason is returned, no training-log record is written, and no monitor event is emitted. This lets a client that lost a race refresh its copy. |
+| Per-player concurrency | At most one in-flight action per player. Different players act concurrently. |
+| `Dutch!` | Not implemented. There is no pause/resume. Invalid moves are silent no-ops. |
+| Stall handling | If no player has a legal Dutch or Post play, the server forcibly rotates the top card to the bottom of every non-empty Wood Pile once, broadcasts the new public state, and repeats on the next stall check. There is no player-facing `rotate_wood` action. |
+| Monitoring | SSE activity stream plus a simple HTML activity-list page. |
+| Training logs | Public before/after views for every applied action, plus full hidden-state snapshots at round start and round end. |
+| Persistence/auth | Games are in memory. Each player gets a bearer token. Monitor endpoints are read-only and public. Games are lost on restart; logs remain on disk. |
+| Deck designs | Assigned by seat: seat 0 Pump, seat 1 Carriage, seat 2 Pail, seat 3 Plow. |
+
+### 2.1 Deviations from `RULES.MD` that are intentional
+
+1. `RULES.MD` says the Blitz Pile is 10 cards face down, but also says the top card may be played directly. The server uses 9 hidden cards plus 1 public top card, matching the official game.
+2. `RULES.MD` specifies 3 Post Piles for every player count. The server uses the official 2-player variant of 5 Post Piles.
+3. `RULES.MD` says "whenever you play the exposed card from a Post Pile, immediately replace it." The server follows the "now-empty Post Pile" example and official behavior: refill only when the source Post Pile becomes empty. This preserves valid Post sequences.
+4. The scoring bullet containing `-1` is a sign typo. The server uses `+1` per Dutch Pile card.
+5. "Completed Dutch Pile" is not required for scoring. Every card in every Dutch Pile scores, including an incomplete pile.
+6. The `Dutch!` pause/resume rule is not modeled. The server validates every move, so an illegal move never commits.
+
+---
+
+## 3. Scope and Non-Goals
+
+### In scope
+
+- Rust REST server for 2–4 players.
+- Deterministic, seeded setup and fixture-based tests.
+- Full round and multi-round gameplay.
+- Concurrent actions with linearizable ordering.
+- Blocking start barrier before every round.
+- Public monitor activity API, SSE stream, and HTML page.
+- JSONL training logs and replay support.
+- Print-only test client.
+
+### Out of scope for the initial build
+
+- Player agent or AI decision-making.
+- True webhook callbacks to external monitor URLs.
+- Persistence of live game state across server restarts.
+- Accounts, OAuth, or IAM.
+- 5–8 player expansion.
+- Full graphical board UI.
+- `Dutch!` pause/resume.
+- Cross-region or distributed deployment.
+
+---
+
+## 4. Architecture
+
+### 4.1 Workspace layout
+
+```text
+dutch-blitz/
+  Cargo.toml                  # Rust workspace
+  crates/
+    core/                     # pure rules engine; no async, no network
+    protocol/                 # wire DTOs shared by server and test client
+    server/                   # Axum HTTP server, game actor, SSE, logging
+    test-client/              # print-only CLI client
+  fixtures/
+    states/                   # exact game-state JSON fixtures
+    scenarios/                # fixture + action sequence + expected result
+  docs/
+    api.md                    # optional generated/curated API reference
+    rules-decisions.md        # optional copy of section 2
+  logs/                       # runtime output; gitignored
+```
+
+`core` contains the rules and is deterministic. It must not depend on Axum, Tokio, or any I/O. `server` maps HTTP requests to `core` actions and owns runtime concerns. `protocol` contains request/response types and public DTOs.
+
+### 4.2 One actor per game
+
+Each game has exactly one Tokio task that owns the mutable `GameState`.
+
+```text
+Client A ─┐
+Client B ─┼── HTTP ──> Axum handlers ──> GameRegistry ──> mpsc ──> GameActor
+Client C ─┘                                     │                    │
+                                                │                    ├── owns GameState
+                                                │                    ├── applies actions
+                                                │                    ├── emits GameView
+                                                │                    └── emits ActivityEvent
+                                                │
+Monitor ─── SSE ──> broadcast<ActivityEvent> <───┘
+Logger  <── mpsc ──────────────────────────────────┘
+```
+
+Command sketch:
+
+```rust
+enum GameCommand {
+    Join { name: String, reply: oneshot::Sender<JoinResult> },
+    Start { player_id: PlayerId, reply: oneshot::Sender<StartResult> },
+    Action {
+        player_id: PlayerId,
+        request: ActionRequest,
+        reply: oneshot::Sender<ActionOutcome>,
+    },
+    Snapshot { reply: oneshot::Sender<Arc<GameView>> },
+    Shutdown,
+}
+```
+
+Properties:
+
+- No shared mutable game state.
+- No `Mutex<GameState>` in request handlers.
+- Commands are processed in arrival order, giving linearizable action ordering.
+- When two players race for the same Dutch Pile card, the first legal command wins. The loser receives a silent no-op with the current view.
+- A single writer produces state versions, activity events, and log records.
+
+The actor publishes:
+
+- `watch<Arc<GameView>>` for the latest public view;
+- `broadcast<ActivityEvent>` for SSE subscribers;
+- an `mpsc` channel to the JSONL logger task.
+
+### 4.3 Per-player action serialization
+
+The registry holds a per-`(game_id, player_id)` async mutex or semaphore. An action request acquires it before sending the command and releases it after the response. This enforces "one card at a time" and prevents a player from pipelining conflicting actions. Different players are not blocked by each other.
+
+### 4.4 Start barrier
+
+The actor owns a set of players that have called start for the current barrier, plus a `watch::Sender<StartSignal>`:
+
+```rust
+enum StartSignal {
+    Pending,
+    Started { view: Arc<GameView>, started_at: OffsetDateTime },
+    Failed { reason: String },
+}
+```
+
+Flow:
+
+1. `POST /start` registers the player for the current barrier. Duplicate calls are idempotent.
+2. The handler waits on the watch channel with a server-configured timeout.
+3. When every joined player has registered, the actor transitions to `in_progress`, deals or redeals if needed, increments `state_version`, publishes one `Arc<GameView>` and `started_at`, and sends `Started`.
+4. All waiting handlers wake from the same watch value and return the same state version. Responses are as concurrent as Tokio scheduling allows.
+5. If a request times out, it returns `408`. The player remains registered and can fetch state later with `GET /me`. Other players are not required to wait indefinitely on a dropped connection.
+
+The same path starts each new round from `round_over`.
+
+### 4.5 State versions
+
+`state_version` is a monotonically increasing `u64` included in every public view, action response, activity event, and log record.
+
+It increments on every committed mutation that changes public state:
+
+- player joins;
+- barrier start and deal;
+- applied actions, including automatic refills and reveals;
+- server-forced stall rotations;
+- round transitions and scoring;
+- game finish.
+
+It does not change for a silent rule-invalid no-op. Clients detect "my action was not applied" by comparing `state_version` before and after.
+
+### 4.6 Action idempotency
+
+Every action request includes a client-generated `action_id` (UUID string).
+
+The actor keeps a bounded per-player cache of recent action IDs. Each cache entry stores the response that was returned for that action, including the public view at that time. A retry with the same `action_id` returns the cached response without re-applying the action. This is especially important for `deal_wood` and `recycle_hand`, which have no card ID that would otherwise make a retry naturally safe.
+
+- A duplicate ID with the same payload returns the cached response.
+- A duplicate ID with a different payload is a protocol error: `409 action_id_conflict`.
+- The cache is bounded (default 256 entries per player, configurable).
+- To retry an action after a no-op, the client must use a new `action_id`.
+
+The cache stores only public data.
+
+### 4.7 Error policy
+
+There are three categories:
+
+1. **Rule-invalid action during active play**
+   - `200 OK`
+   - Body: `{ "state_version": <unchanged>, "view": <current public view> }`
+   - No reason, no `accepted` field, no training-log record, no monitor event.
+   - The client can see that `state_version` did not change.
+
+2. **Protocol/auth/phase errors**
+   - Standard HTTP status with a stable `code` and message.
+   - Examples: malformed JSON, bad token, unknown game, game full, not a player, round over, game finished.
+   - These are not gameplay moves and may be logged as server diagnostics, not training records.
+
+3. **Internal failures**
+   - `500` with a generic message.
+   - Details go to server logs only.
+
+Errors must never reveal hidden card identities or hidden pile order.
+
+---
+
+## 5. Domain Model
+
+### 5.1 Cards
+
+```rust
+enum Color { Blue, Red, Yellow, Green }
+enum Gender { Boy, Girl } // Blue/Red = Boy; Yellow/Green = Girl
+enum DeckDesign { Pump, Carriage, Pail, Plow }
+
+struct Card {
+    id: CardId,          // "{owner}:{color}:{number}", e.g. "p1:blue:5"
+    owner: PlayerId,
+    color: Color,
+    number: u8,          // 1..=10
+}
+```
+
+Each player owns one 40-card deck: four colors × numbers 1–10. Deck designs are assigned by seat order. For 2 players, only Pump and Carriage are used.
+
+### 5.2 Pile ordering convention
+
+All piles are `Vec<Card>` with **the last element = top / visible / playable card**:
+
+- Post Pile: bottom-to-top; the last card is the lowest visible card and the only card playable from that pile.
+- Blitz Pile: bottom-to-top; the last card is the face-up top card.
+- Wood Pile: bottom-to-top; the last card is the visible top card.
+- Hand: bottom-to-top; the last card is the next card dealt.
+- Dutch Pile: bottom-to-top; the last card is the highest number.
+
+This convention is used everywhere: fixtures, logs, tests, and API examples.
+
+### 5.3 Phases
+
+```text
+waiting -> ready -> in_progress -> round_over -> in_progress -> ... -> finished
+```
+
+- `waiting`: fewer than the configured number of players have joined.
+- `ready`: the game is full and waiting for every player to call `POST /start`.
+- `in_progress`: a round is active.
+- `round_over`: the round is scored; waiting for the next start barrier.
+- `finished`: the game is over; no further actions or starts.
+
+A stalled round ends in `round_over` or `finished`, the same as a normal round, with `blitzer = null`.
+
+### 5.4 Setup algorithm
+
+For each player, per round:
+
+1. Build the canonical 40-card deck for that player.
+2. Shuffle with a deterministic RNG derived from the game seed, round number, and seat.
+3. Deal `P` Post Piles face up, one card each:
+   - `P = 5` for 2 players;
+   - `P = 3` for 3–4 players.
+4. Deal the next 10 cards as the Blitz Pile. The last of these 10 is the face-up top; the other 9 are hidden.
+5. The remaining cards form the hand: 25 cards for 2 players, 27 cards for 3–4 players.
+6. Redeal check: sum Post Piles 0, 1, and 2 plus the face-up Blitz top. If the sum is greater than 30, reshuffle the same player's deck and redeal. Repeat with the same deterministic RNG stream until the sum is ≤30.
+7. Wood Pile starts empty.
+
+Redeal is evaluated per player. A player's redeal does not change another player's deal.
+
+The actor deals only when the start barrier releases, not when the game becomes full. This prevents an early information advantage.
+
+### 5.5 Public information
+
+During play, the public view contains:
+
+- all four Dutch Piles, with all cards;
+- every player's Post Piles, with all cards;
+- every player's Blitz count and face-up top card;
+- every player's Wood count and visible top card;
+- every player's hand count;
+- scores, phase, round, state version, names, seats, and deck designs;
+- the blitzer and winners when relevant.
+
+The following are hidden from everyone, including the owner:
+
+- hand card identities and order;
+- Blitz cards below the top;
+- Wood cards below the top.
+
+There is no private per-player information during play. A single `GameView` is sufficient. Authenticated player responses add `you: PlayerId` only for convenience.
+
+The full hidden state exists only inside the server and in training-log snapshots. Public views must never include hidden cards, even at round end.
+
+### 5.6 Actions
+
+All actions are submitted to `POST /v1/games/{game_id}/actions` with an `action_id`.
+
+#### `play_to_dutch`
+
+```json
+{
+  "type": "play_to_dutch",
+  "source": { "pile": "post", "index": 0 },
+  "card_id": "p1:blue:5",
+  "target_color": "blue"
+}
+```
+
+Source forms:
+
+```json
+{ "pile": "post", "index": 0 }
+{ "pile": "blitz" }
+{ "pile": "wood" }
+```
+
+Legal when:
+
+- phase is `in_progress` and the player belongs to the game;
+- the source is the player's own Post Pile, Blitz top, or Wood top;
+- `card_id` matches the accessible top card of that source;
+- `target_color` matches the card color;
+- the target Dutch Pile is empty and the card is a 1, or the target is not complete and the card is exactly one higher than the target top;
+- a Dutch Pile complete at 10 never accepts another card; a second 1 of that color cannot start a new pile.
+
+Effect:
+
+1. Remove the card from the source and append it to the target Dutch Pile.
+2. If the source was a Post Pile and is now empty, move the top Blitz card face up into that Post Pile. If the source still has cards, do not refill; the next card is exposed.
+3. If the source was the Blitz Pile, the next Blitz card becomes visible.
+4. If the source was the Wood Pile, the next Wood card becomes visible.
+5. If the player's Blitz count is now 0, the round ends immediately and that player is the blitzer.
+
+#### `move_to_post`
+
+```json
+{
+  "type": "move_to_post",
+  "source": { "pile": "blitz" },
+  "card_id": "p1:red:8",
+  "target_post": 2
+}
+```
+
+Source forms are the same as `play_to_dutch`. The target is an index into the acting player's own Post Piles.
+
+Legal when:
+
+- phase is `in_progress` and the player belongs to the game;
+- `card_id` matches the accessible top card of the source;
+- `target_post` is a valid index for this game's Post Pile count;
+- the target Post Pile is non-empty during active play;
+- the source is not the same Post Pile as the target;
+- the card is exactly one lower than the target top;
+- the card's gender is opposite the target top's gender.
+
+Effect:
+
+1. Remove the card from the source and append it to the target Post Pile.
+2. If the source was a Post Pile and is now empty, refill it from the Blitz top face up. If the source still has cards, no refill.
+3. If the source was the Blitz Pile, reveal the next Blitz card.
+4. If the source was the Wood Pile, reveal the next Wood card.
+5. If the player's Blitz count is now 0, the round ends immediately and that player is the blitzer.
+
+A player may not move an entire descending sequence. Only one card.
+
+#### `deal_wood`
+
+```json
+{ "type": "deal_wood" }
+```
+
+Legal whenever phase is `in_progress` and the player's hand is non-empty.
+
+Effect:
+
+- Deal `min(3, hand.len())` cards from the top of the hand, one at a time, onto the Wood Pile.
+- The last card dealt becomes the visible top.
+- If only 1–2 cards remain, deal them as the final partial group.
+- This is allowed even if a legal play exists.
+
+#### `recycle_hand`
+
+```json
+{ "type": "recycle_hand" }
+```
+
+Legal when phase is `in_progress`, the hand is empty, and the Wood Pile is non-empty.
+
+Effect:
+
+- The entire Wood Pile becomes the new hand.
+- The Wood Pile becomes empty.
+- No shuffle.
+- The visible Wood top becomes the next card dealt, then the card beneath it, and so on.
+
+There is no player-facing `rotate_wood` action.
+
+### 5.7 Round end
+
+A round ends immediately when any player's Blitz Pile count reaches 0 after the full effect of an action, including a Post refill. The player who caused it is the blitzer.
+
+- All later action requests return `409 round_over` with the current view.
+- No further state mutation occurs after round end.
+- The round is scored.
+
+Scoring:
+
+```text
+round_score(player) =
+    count of that player's cards in all Dutch Piles
+  - 2 * cards remaining in that player's Blitz Pile
+```
+
+All Dutch Pile cards count, including incomplete piles. Cards in Post, Wood, and hand do not score.
+
+Cumulative scores carry across rounds. After scoring:
+
+- If any player has a cumulative score ≥ the target score (default 75), phase becomes `finished`. The winners are the qualified players with the highest cumulative score. Ties are a shared win.
+- Otherwise phase becomes `round_over` and waits for the next start barrier.
+
+Starting the next round reshuffles each player's same 40-card deck, deals a fresh setup, resets round scores, preserves cumulative scores and deck designs, and increments the round number. The start barrier is used again.
+
+### 5.8 Stall handling
+
+Stall detection ignores `deal_wood` and `recycle_hand`. A stall exists when no player has a legal `play_to_dutch` or `move_to_post` using any accessible card.
+
+After each applied action and after each round starts, the actor checks for a stall.
+
+1. If a legal Dutch/Post play exists, no stall timer is active.
+2. If no legal play exists, start or keep a stall grace timer (`stall_grace_ms`, default 1000 ms).
+3. If a successful action occurs before the timer fires, cancel the timer.
+4. If the timer fires and no legal play exists, rotate every Wood Pile longer than one card by moving its top card to the bottom once.
+5. If at least one Wood Pile rotated, increment `state_version`, emit a `stall_rotated` activity event with the new public view, and broadcast it. If no Wood Pile could rotate, do not emit a rotation.
+6. Reset the stall timer and repeat if still stalled, subject to the termination rules below.
+
+This is deterministic and prevents permanent deadlock. There is no player-facing rotate action.
+
+Termination, as a proposed assumption to confirm before M4:
+
+- Track `stall_rotation_count` and `stall_cycle_length` since the last successful player action.
+- `stall_cycle_length` is the maximum Wood Pile length at the start of the current stall epoch. If every Wood Pile has length 0 or 1, use 1.
+- A successful player action, including `deal_wood` or `recycle_hand`, resets the epoch and recomputes `stall_cycle_length`.
+- A forced rotation increments `stall_rotation_count`.
+- If `stall_rotation_count` reaches `stall_cycle_length` and no legal Dutch/Post play exists, end the round as a stall: `blitzer = null`, normal scoring, `round_stalled` event.
+- If no Wood Pile has more than one card, no rotation is possible; after the grace period, end the round as a stall.
+- Do not emit a `stall_rotated` event when no Wood Pile actually rotates.
+
+A stricter alternative is to end only when no player has any legal action at all, including deal/recycle. That would avoid ending a round while players still have hands to deal. See section 11.
+
+A stalled round is scored normally. It can produce a game win if a player crosses the target score.
+
+---
+
+## 6. REST API
+
+Base path: `/v1`. JSON in, JSON out.
+
+Player endpoints require:
+
+```http
+Authorization: Bearer <player_token>
+```
+
+### 6.1 Endpoints
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/healthz` | none | Health check |
+| `POST` | `/v1/games` | none | Create a game |
+| `GET` | `/v1/games/{game_id}` | none | Public game view |
+| `POST` | `/v1/games/{game_id}/players` | none | Join a game |
+| `GET` | `/v1/games/{game_id}/me` | bearer | Player's view plus `you` |
+| `POST` | `/v1/games/{game_id}/start` | bearer | Blocking start barrier |
+| `POST` | `/v1/games/{game_id}/actions` | bearer | Submit one action |
+| `GET` | `/v1/games/{game_id}/activity` | none | Activity JSON, `after`/`limit` |
+| `GET` | `/v1/games/{game_id}/events` | none | SSE activity stream |
+| `GET` | `/monitor/{game_id}` | none | HTML activity page |
+
+`GET /v1/games/{game_id}/me` returns:
+
+```json
+{ "you": "player-uuid", "view": { } }
+```
+
+### 6.2 Create game
+
+```http
+POST /v1/games
+Content-Type: application/json
+
+{
+  "player_count": 4,
+  "seed": 12345,
+  "target_score": 75
+}
+```
+
+- `player_count` must be 2, 3, or 4.
+- `seed` is optional. If omitted, the server generates one and records it.
+- `target_score` is optional and defaults to 75.
+
+Response `201`:
+
+```json
+{
+  "game_id": "uuid",
+  "status": "waiting",
+  "config": {
+    "player_count": 4,
+    "target_score": 75,
+    "post_piles": 3,
+    "redeal_threshold": 30
+  }
+}
+```
+
+### 6.3 Join game
+
+```http
+POST /v1/games/{game_id}/players
+
+{ "name": "Alice" }
+```
+
+Response `201`:
+
+```json
+{
+  "player_id": "uuid",
+  "player_token": "opaque-token",
+  "seat": 0,
+  "deck_design": "pump"
+}
+```
+
+- Seat order is join order, 0-based.
+- Names are display-only and need not be unique.
+- When the configured number of players has joined, phase becomes `ready`.
+- No new players may join after the game is full or after the first barrier begins.
+
+### 6.4 Start barrier
+
+```http
+POST /v1/games/{game_id}/start
+Authorization: Bearer <token>
+```
+
+Blocks until every joined player has called start for the current barrier. Response:
+
+```json
+{
+  "you": "player-uuid",
+  "started_at": "2026-11-20T12:34:56.789Z",
+  "state_version": 1,
+  "view": { }
+}
+```
+
+Errors:
+
+| Status | Code | Meaning |
+|---|---|---|
+| `403` | `not_a_player` | Token does not belong to this game |
+| `408` | `start_timeout` | Barrier did not complete before the server timeout |
+| `409` | `start_not_ready` | The game is not full |
+| `409` | `already_started` | The game is already in progress |
+| `409` | `game_finished` | The game is over |
+
+The same endpoint starts each new round from `round_over`.
+
+### 6.5 Submit action
+
+```http
+POST /v1/games/{game_id}/actions
+Authorization: Bearer <token>
+
+{
+  "action_id": "client-generated-uuid",
+  "action": {
+    "type": "play_to_dutch",
+    "source": { "pile": "blitz" },
+    "card_id": "p1:blue:5",
+    "target_color": "blue"
+  }
+}
+```
+
+Response for both applied and silently ignored rule-invalid actions:
+
+```json
+{
+  "state_version": 42,
+  "view": { }
+}
+```
+
+If `state_version` did not change, the action was not applied. No reason is returned for rule-invalid actions.
+
+Protocol errors:
+
+```json
+{
+  "error": {
+    "code": "not_a_player",
+    "message": "Player token does not belong to this game"
+  }
+}
+```
+
+Stable codes:
+
+- `game_not_found`
+- `route_not_found`
+- `method_not_allowed`
+- `game_full`
+- `not_accepting_players`
+- `not_a_player`
+- `invalid_request`
+- `start_not_ready`
+- `start_timeout`
+- `already_started`
+- `round_over`
+- `game_finished`
+- `action_id_conflict`
+- `internal`
+
+Actions after round end or game end return `409` with `round_over` or `game_finished` plus the current view.
+
+### 6.6 Public game view
+
+Every public card object has this shape:
+
+```json
+{ "id": "p1:blue:5", "owner": "p1", "color": "blue", "number": 5 }
+```
+
+Example view:
+
+```json
+{
+  "game_id": "uuid",
+  "phase": "in_progress",
+  "round": 1,
+  "target_score": 75,
+  "state_version": 42,
+  "started_at": "2026-11-20T12:34:56.789Z",
+  "scores": [
+    { "player_id": "p1", "name": "Alice", "score": 0, "round_score": 0 }
+  ],
+  "dutch_piles": {
+    "blue": {
+      "cards": [
+        { "id": "p1:blue:1", "owner": "p1", "color": "blue", "number": 1 }
+      ],
+      "top": 1,
+      "complete": false
+    },
+    "red": { "cards": [], "top": null, "complete": false },
+    "yellow": { "cards": [], "top": null, "complete": false },
+    "green": { "cards": [], "top": null, "complete": false }
+  },
+  "players": [
+    {
+      "player_id": "p1",
+      "name": "Alice",
+      "seat": 0,
+      "deck_design": "pump",
+      "post_piles": [
+        [
+          { "id": "p1:blue:10", "owner": "p1", "color": "blue", "number": 10 },
+          { "id": "p1:green:9", "owner": "p1", "color": "green", "number": 9 }
+        ],
+        [{ "id": "p1:red:7", "owner": "p1", "color": "red", "number": 7 }],
+        [{ "id": "p1:yellow:4", "owner": "p1", "color": "yellow", "number": 4 }]
+      ],
+      "blitz_count": 10,
+      "blitz_top": { "id": "p1:blue:5", "owner": "p1", "color": "blue", "number": 5 },
+      "wood_count": 6,
+      "wood_top": { "id": "p1:green:3", "owner": "p1", "color": "green", "number": 3 },
+      "hand_count": 21
+    }
+  ],
+  "blitzer": null,
+  "winners": []
+}
+```
+
+- `blitz_top` and `wood_top` are `null` when those piles are empty.
+- Every public card object includes its `id` so clients can submit it as `card_id`.
+- No hidden card identities or orders appear anywhere in this view.
+- `complete` is true only when the Dutch Pile contains a 10.
+- `top` is the highest number, or `null` for an empty pile.
+- Before the start barrier releases, no cards are dealt. The view has empty piles and zero/missing counts until the first `round_started`.
+- Seeds are not exposed in public views or public activity events. They appear only in training logs.
+
+### 6.7 Activity JSON
+
+```http
+GET /v1/games/{game_id}/activity?after=12&limit=100
+```
+
+Returns public events in order. Each event has a monotonic `seq`, timestamp, type, state version, optional player, summary, and public details.
+
+Event types:
+
+- `game_created`
+- `player_joined`
+- `game_ready`
+- `round_started`
+- `action`
+- `stall_rotated`
+- `round_ended`
+- `round_stalled`
+- `game_ended`
+
+Example:
+
+```json
+{
+  "seq": 12,
+  "ts": "2026-11-20T12:34:56.789Z",
+  "game_id": "uuid",
+  "round": 1,
+  "type": "action",
+  "state_version": 12,
+  "player": { "id": "p1", "name": "Alice" },
+  "summary": "Alice played Blue 5 to the Blue Dutch Pile",
+  "details": {
+    "action": "play_to_dutch",
+    "source": "blitz",
+    "card": { "id": "p1:blue:5", "owner": "p1", "color": "blue", "number": 5 },
+    "dutch_top": 5
+  }
+}
+```
+
+Silently ignored rule-invalid actions do not appear here. Public activity events never contain seeds or hidden card data.
+
+---
+
+## 7. Monitoring
+
+### 7.1 SSE stream
+
+```http
+GET /v1/games/{game_id}/events
+Accept: text/event-stream
+```
+
+On connect:
+
+1. Send a `snapshot` event with the current public view.
+2. Stream `activity` events.
+3. Support `Last-Event-ID` to replay missed events from an in-memory ring buffer.
+4. Send a heartbeat comment every 15 seconds.
+
+```text
+event: snapshot
+id: 0
+data: { }
+
+event: activity
+id: 12
+data: { }
+```
+
+The SSE stream is read-only and public.
+
+### 7.2 HTML monitor page
+
+`GET /monitor/{game_id}` serves a single embedded HTML page. It:
+
+- fetches `GET /v1/games/{game_id}` for the header and scores;
+- connects to `/v1/games/{game_id}/events` with `EventSource`;
+- displays a scrolling activity list: time, player, summary;
+- shows connection status and current scores;
+- reconnects automatically and uses `Last-Event-ID`.
+
+Initial scope is an activity list, not a full board visualization.
+
+---
+
+## 8. Training Logs
+
+### 8.1 File layout
+
+```text
+logs/{game_id}/game.jsonl
+```
+
+One JSON object per line. The logger runs in a separate task fed by `mpsc`; the game actor never blocks on disk I/O. Flush on round end, game end, and graceful shutdown.
+
+### 8.2 Record types
+
+**`game_created`** — config, master seed, timestamps.
+
+**`player_joined`** — player ID, name, seat, deck design.
+
+**`round_start`** — full hidden-state snapshot for replay:
+
+```json
+{
+  "type": "round_start",
+  "seq": 1,
+  "ts": "2026-11-20T12:34:56.789Z",
+  "round": 1,
+  "seeds": {
+    "master": 12345,
+    "round": 67890,
+    "players": ["..."]
+  },
+  "full_state": { },
+  "public_view": { }
+}
+```
+
+**`action`** — one record per applied action:
+
+```json
+{
+  "type": "action",
+  "seq": 2,
+  "ts": "2026-11-20T12:34:56.789Z",
+  "round": 1,
+  "state_version": 5,
+  "player_id": "p1",
+  "action_id": "client-uuid",
+  "requested": { "type": "play_to_dutch" },
+  "response": { "state_version": 5 },
+  "observation_before": { },
+  "observation_after": { }
+}
+```
+
+`observation_before` and `observation_after` contain only public information. They never contain hidden hands, hidden Blitz cards, or hidden Wood cards. Automatic effects such as Post refills and Blitz reveals appear in `observation_after` because they become public.
+
+Silently ignored rule-invalid actions are not logged. The training log therefore has no negative examples by default.
+
+**`stall_rotated`** — public before/after, which players' Wood Piles rotated, and the new public tops.
+
+**`round_end`** — scores, blitzer, full hidden-state snapshot, public view.
+
+**`game_end`** — winners, final scores, full hidden-state snapshot, public view.
+
+### 8.3 Replay
+
+A replay tool/test can:
+
+1. Load a `round_start.full_state`.
+2. Apply each `action.requested` in order using `core`.
+3. Assert that the computed public view matches the logged `observation_after`.
+
+The full hidden state at round start plus the deterministic action sequence is sufficient to reconstruct the entire round, including hidden orders. Round-end snapshots provide an additional integrity check.
+
+---
+
+## 9. Test Strategy
+
+### 9.1 Layers
+
+1. **Core unit tests** — rules, validation, scoring, transitions.
+2. **Fixture/scenario tests** — exact game states and action sequences.
+3. **Server integration tests** — in-process Axum app via `tower::ServiceExt::oneshot`; no real network for most tests.
+4. **Concurrency tests** — start barrier, racing actions, per-player serialization, idempotency.
+5. **Property/fuzz tests** — random legal and illegal action sequences; invariants hold; no panics.
+6. **End-to-end test client test** — spawn server on an ephemeral port, run 4 clients, assert shared initial state.
+7. **Replay test** — round-start snapshot plus action log reproduces public state.
+
+### 9.2 Determinism
+
+- All shuffling uses `ChaCha20Rng` seeded from `GameConfig.seed`.
+- Per-round and per-player seeds are derived deterministically.
+- Never use `thread_rng` in game logic.
+- Log master and derived seeds.
+- Same seed plus same action sequence must produce the same state and logs.
+
+### 9.3 Fixture format
+
+Pile arrays are bottom-to-top; last = top/visible/playable.
+
+```json
+{
+  "schema_version": 1,
+  "game_id": "test-game",
+  "seed": 123,
+  "round": 1,
+  "phase": "in_progress",
+  "target_score": 75,
+  "players": [
+    {
+      "id": "p1",
+      "name": "Alice",
+      "seat": 0,
+      "deck_design": "pump",
+      "score": 0,
+      "round_score": 0,
+      "post_piles": [
+        ["p1:blue:10", "p1:green:9"],
+        ["p1:red:7"],
+        ["p1:yellow:4"]
+      ],
+      "blitz": ["p1:blue:5"],
+      "wood": ["p1:green:3", "p1:red:2"],
+      "hand": ["p1:yellow:6"]
+    }
+  ],
+  "dutch_piles": {
+    "blue": ["p1:blue:1"],
+    "red": [],
+    "yellow": [],
+    "green": []
+  }
+}
+```
+
+A `TestGameBuilder` in `core` provides a concise Rust API and validates card conservation. A JSON loader supports scenario files and cross-language replay.
+
+### 9.4 Scenario format
+
+```json
+{
+  "fixture": { },
+  "actions": [
+    {
+      "player": "p1",
+      "action": {
+        "type": "play_to_dutch",
+        "source": { "pile": "post", "index": 0 },
+        "card_id": "p1:green:9",
+        "target_color": "green"
+      }
+    }
+  ],
+  "expected": {
+    "phase": "round_over",
+    "blitzer": "p1",
+    "scores": { "p1": 1 }
+  }
+}
+```
+
+### 9.5 Key test matrix
+
+**Setup**
+
+- 2 players use 5 Post Piles; 3 and 4 players use 3.
+- Top Blitz card is face up; hand counts are 25/27.
+- Redeal when Post 0–2 plus Blitz top >30; loop terminates.
+- Same seed produces identical deals; different seeds produce different deals.
+
+**Dutch Piles**
+
+- Empty pile accepts only a 1.
+- Next number of the same color is accepted.
+- Wrong color, wrong number, skip, and out-of-order are rejected.
+- Pile locks at 10; a second 1 cannot start a new pile of that color.
+- Play from Post, Blitz, and Wood top.
+- Race: two players target the same next card; exactly one applies; the loser gets an unchanged view.
+
+**Post Piles**
+
+- Exactly one lower is required.
+- Alternating gender is required.
+- Only the top card can be moved.
+- One-card moves only; sequences cannot be moved.
+- Refill happens only when the source Post Pile empties.
+- Multi-card Post play exposes the next card without refill.
+- Refill chain can empty Blitz and end the round.
+- Target Post Pile must be non-empty and must not be the source pile.
+- Only the player's own Post Piles can be used.
+
+**Wood**
+
+- Deal 3; final partial group of 1–2; last card on top.
+- Deal is allowed with hand cards even if a play exists.
+- Only the top card can be played to a Dutch or Post pile.
+- Recycle preserves the Wood's top-to-bottom order; no shuffle.
+- Recycle only when hand is empty and Wood is non-empty.
+- Public view exposes only the Wood top.
+
+**Scoring**
+
+- +1 per own card in all Dutch Piles, including incomplete.
+- −2 per remaining Blitz card.
+- Cumulative scoring across rounds.
+- Game ends at ≥75; highest total wins; ties are shared.
+- Stall round: no blitzer; scores are still computed.
+
+**Round/game flow**
+
+- Start barrier releases all players together.
+- Barrier every round.
+- No actions after round end.
+- Next round reshuffles, preserves scores and deck designs.
+
+**Stall**
+
+- No Dutch/Post play triggers rotation of each non-empty Wood Pile once.
+- New public top is broadcast.
+- Repeated stalls rotate again.
+- Full cycle with no play terminates as a stall.
+- Stall round is scored with no blitzer.
+
+**Logging/monitoring**
+
+- Round-start full snapshot includes hidden state.
+- Action records include only public before/after.
+- SSE snapshot plus activity; `Last-Event-ID` replay.
+- Monitor HTML is served and updates.
+
+### 9.6 Invariants
+
+- Every card ID is unique.
+- Each player owns exactly 40 cards across Post, Blitz, Wood, hand, and Dutch Piles.
+- During active play, every Post Pile is non-empty.
+- Dutch Piles are ordered 1..10 by color and lock at 10.
+- Blitz and Wood counts never go negative.
+- Hidden cards never appear in public views, activity events, or action logs.
+- `state_version` is monotonic and unchanged by silent no-ops.
+- No state mutation occurs after round end or game end.
+
+---
+
+## 10. Operations and Configuration
+
+Suggested environment variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DBZ_BIND` | `127.0.0.1:8080` | HTTP bind address |
+| `DBZ_LOG_DIR` | `logs` | JSONL log root |
+| `DBZ_START_TIMEOUT_MS` | `30000` | Start barrier timeout |
+| `DBZ_STALL_GRACE_MS` | `1000` | Delay before forced Wood rotation |
+| `DBZ_ACTIVITY_BUFFER` | `1024` | In-memory activity ring size |
+| `DBZ_ACTION_CACHE` | `256` | Per-player idempotency cache size |
+| `DBZ_REDEAL_MAX_ATTEMPTS` | `1000` | Safety cap for the redeal loop |
+
+Server logs use structured `tracing`. Training logs are separate JSONL files. Graceful shutdown stops accepting requests, drains the actor, flushes logs, and closes SSE streams.
+
+---
+
+## 11. Assumptions to Confirm
+
+These are the remaining interpretations used by this design. They should be confirmed before the relevant milestone, especially before M4.
+
+1. **Silent invalid action shape:** `200 OK` with `{ state_version, view }`, unchanged state, no reason, no training-log record, no monitor event. This is the agreed reading of "silent no-op with current pile status."
+2. **Stall termination:** The default in section 5.8 is the proposed rule: after a full Wood rotation cycle with no play, or when no Wood pile can rotate, end the round as a stall after the grace period. A stricter alternative is to end only when no player has any legal action at all, including deal/recycle. Confirm which rule to implement before M4.
+3. **Round-end full snapshot:** Training logs include a full hidden-state snapshot at round end as well as round start.
+4. **In-memory games + bearer tokens:** No persistence, no account system; monitor endpoints are public and read-only.
+5. **Deck design assignment:** Fixed by seat order: Pump, Carriage, Pail, Plow.
+6. **Public view at round end:** Hidden cards are never revealed publicly, even at round end. Only the training snapshot has them.
+7. **Test client:** Print-only; it joins, starts, polls, and prints. It does not act.
+8. **Deal Wood:** Allowed anytime with hand cards, even if a play exists.
+9. **Post refill:** Only when a Post Pile becomes empty.
+10. **Stall rotation:** Server-forced; no player-facing `rotate_wood` action.
+11. **Names:** Display-only and not required to be unique.
+12. **Redeal scope:** Per player, not a shared redeal of every player's deck.
+13. **Action idempotency:** Duplicate `action_id` returns the cached response; a different payload with the same ID is `409 action_id_conflict`.
