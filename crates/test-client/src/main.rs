@@ -1,5 +1,453 @@
-//! Print-only test client placeholder for a future milestone.
+//! Print-only test client for a Dutch Blitz game.
+//!
+//! The client never submits gameplay actions. It creates or joins a game, calls
+//! the start barrier, and then polls and prints the public view for its player.
+
+use std::thread;
+use std::time::Duration;
+
+use clap::Parser;
+use dutch_blitz_protocol::{
+    CreateGameRequest, CreateGameResponse, ErrorResponse, JoinGameRequest, JoinGameResponse,
+    PublicGameView, StartGameResponse,
+};
+use serde::Serialize;
+
+/// Print-only Dutch Blitz test client.
+#[derive(Debug, Parser)]
+#[command(name = "dutch-blitz-test-client", version, about)]
+struct Cli {
+    /// Base URL of the Dutch Blitz server.
+    #[arg(long, default_value = "http://127.0.0.1:8080")]
+    server: String,
+
+    /// Display name used when joining.
+    #[arg(long)]
+    name: String,
+
+    /// Polling interval in milliseconds.
+    #[arg(long, default_value_t = 1000)]
+    poll_ms: u64,
+
+    /// Create a new game instead of joining one.
+    #[arg(long)]
+    create: bool,
+
+    /// Join an existing game by ID.
+    #[arg(long)]
+    join: Option<String>,
+
+    /// Number of players (required with --create).
+    #[arg(long)]
+    players: Option<u8>,
+
+    /// Optional target score (used with --create).
+    #[arg(long)]
+    target_score: Option<u32>,
+
+    /// Optional RNG seed (used with --create).
+    #[arg(long)]
+    seed: Option<u64>,
+}
+
+#[derive(Debug)]
+enum ClientError {
+    Http(u16, String),
+    Transport(String),
+    Parse(String),
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http(status, body) => write!(f, "HTTP {status}: {body}"),
+            Self::Transport(message) => write!(f, "transport error: {message}"),
+            Self::Parse(message) => write!(f, "parse error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
 
 fn main() {
-    println!("dutch-blitz-test-client is reserved for M1");
+    let cli = Cli::parse();
+    if let Err(error) = run(cli) {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<(), ClientError> {
+    let server = normalize_server(&cli.server);
+
+    let (game_id, player_id, token) = if cli.create {
+        if cli.join.is_some() {
+            return Err(ClientError::Parse(
+                "use either --create or --join, not both".to_string(),
+            ));
+        }
+        let players = cli
+            .players
+            .ok_or_else(|| ClientError::Parse("--players is required with --create".to_string()))?;
+        let request = CreateGameRequest {
+            player_count: players,
+            seed: cli.seed,
+            target_score: cli.target_score,
+        };
+        let url = create_url(&server);
+        let response: CreateGameResponse = post_json(&url, &request, None)?;
+        println!("created game: {}", response.game_id);
+
+        let join_url = join_url(&server, &response.game_id);
+        let join_request = JoinGameRequest {
+            name: cli.name.clone(),
+        };
+        let joined: JoinGameResponse = post_json(&join_url, &join_request, None)?;
+        print_join(&joined);
+        (response.game_id, joined.player_id, joined.player_token)
+    } else if let Some(game_id) = cli.join {
+        let join_url = join_url(&server, &game_id);
+        let join_request = JoinGameRequest {
+            name: cli.name.clone(),
+        };
+        let joined: JoinGameResponse = post_json(&join_url, &join_request, None)?;
+        print_join(&joined);
+        (game_id, joined.player_id, joined.player_token)
+    } else {
+        return Err(ClientError::Parse(
+            "either --create or --join <game_id> is required".to_string(),
+        ));
+    };
+
+    // Call the blocking start barrier. Retry while the roster is still filling
+    // so clients launched at different times can converge on the same barrier.
+    let start_url = start_url(&server, &game_id);
+    let released: StartGameResponse = loop {
+        match post_empty_with_auth(&start_url, &token) {
+            Ok(response) => break response,
+            Err(ClientError::Http(status, body)) => {
+                let retry = status == 409
+                    && serde_json::from_str::<ErrorResponse>(&body)
+                        .map(|parsed| parsed.error.code == "start_not_ready")
+                        .unwrap_or(false);
+                if retry {
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+                return Err(ClientError::Http(status, body));
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    println!(
+        "start barrier released: you={} state_version={} started_at={}",
+        released.you, released.state_version, released.started_at
+    );
+    print_view(&released.view, &player_id);
+
+    // Poll and print the public view. Runs until interrupted (Ctrl+C).
+    let poll_interval = Duration::from_millis(cli.poll_ms.max(100));
+    loop {
+        let url = game_url(&server, &game_id);
+        match get_json::<PublicGameView>(&url) {
+            Ok(view) => print_view(&view, &player_id),
+            Err(error) => eprintln!("poll error: {error}"),
+        }
+        thread::sleep(poll_interval);
+    }
+}
+
+fn print_join(joined: &JoinGameResponse) {
+    println!(
+        "joined: player_id={} seat={} deck_design={:?}",
+        joined.player_id, joined.seat, joined.deck_design
+    );
+}
+
+fn print_view(view: &PublicGameView, you: &str) {
+    println!(
+        "=== state_version={} phase={:?} round={} started_at={} ===",
+        view.state_version,
+        view.phase,
+        view.round,
+        view.started_at.as_deref().unwrap_or("-")
+    );
+
+    if let Some(me) = view.players.iter().find(|player| player.player_id == you) {
+        println!(
+            "you: player_id={} name={} seat={} deck={:?} hand={} blitz={} ({}) wood={} ({}) posts=[{}]",
+            me.player_id,
+            me.name,
+            me.seat,
+            me.deck_design,
+            me.hand_count,
+            me.blitz_count,
+            card_str(&me.blitz_top),
+            me.wood_count,
+            card_str(&me.wood_top),
+            post_summary(&me.post_piles)
+        );
+    }
+
+    println!("players:");
+    for player in &view.players {
+        println!(
+            "  {} {} seat={} {:?} hand={} blitz={} ({}) wood={} ({}) posts=[{}]",
+            player.player_id,
+            player.name,
+            player.seat,
+            player.deck_design,
+            player.hand_count,
+            player.blitz_count,
+            card_str(&player.blitz_top),
+            player.wood_count,
+            card_str(&player.wood_top),
+            post_summary(&player.post_piles)
+        );
+    }
+
+    println!(
+        "dutch: blue top={} complete={} | red top={} complete={} | yellow top={} complete={} | green top={} complete={}",
+        opt_u8(view.dutch_piles.blue.top),
+        view.dutch_piles.blue.complete,
+        opt_u8(view.dutch_piles.red.top),
+        view.dutch_piles.red.complete,
+        opt_u8(view.dutch_piles.yellow.top),
+        view.dutch_piles.yellow.complete,
+        opt_u8(view.dutch_piles.green.top),
+        view.dutch_piles.green.complete
+    );
+
+    if !view.scores.is_empty() {
+        let scores: Vec<String> = view
+            .scores
+            .iter()
+            .map(|score| {
+                format!(
+                    "{}={} (round={})",
+                    score.player_id, score.score, score.round_score
+                )
+            })
+            .collect();
+        println!("scores: {}", scores.join(", "));
+    }
+
+    if let Some(blitzer) = &view.blitzer {
+        println!("blitzer: {blitzer}");
+    }
+    if !view.winners.is_empty() {
+        println!("winners: {}", view.winners.join(", "));
+    }
+}
+
+fn card_str(card: &Option<dutch_blitz_protocol::PublicCard>) -> String {
+    match card {
+        Some(card) => format!("{:?} {}", card.color, card.number).to_lowercase(),
+        None => "-".to_string(),
+    }
+}
+
+fn post_summary(piles: &[Vec<dutch_blitz_protocol::PublicCard>]) -> String {
+    piles
+        .iter()
+        .map(|pile| match pile.last() {
+            Some(card) => format!("{}:{}", pile.len(), card_short(card)),
+            None => "0:-".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn card_short(card: &dutch_blitz_protocol::PublicCard) -> String {
+    format!("{:?}{}", card.color, card.number).to_lowercase()
+}
+
+fn opt_u8(value: Option<u8>) -> String {
+    value
+        .map(|number| number.to_string())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// URL helpers
+// ---------------------------------------------------------------------------
+
+fn normalize_server(server: &str) -> String {
+    server.trim_end_matches('/').to_owned()
+}
+
+fn create_url(server: &str) -> String {
+    format!("{}/v1/games", normalize_server(server))
+}
+
+fn join_url(server: &str, game_id: &str) -> String {
+    format!("{}/v1/games/{}/players", normalize_server(server), game_id)
+}
+
+fn start_url(server: &str, game_id: &str) -> String {
+    format!("{}/v1/games/{}/start", normalize_server(server), game_id)
+}
+
+fn game_url(server: &str, game_id: &str) -> String {
+    format!("{}/v1/games/{}", normalize_server(server), game_id)
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------
+
+fn post_json<T, B>(url: &str, body: &B, token: Option<&str>) -> Result<T, ClientError>
+where
+    T: serde::de::DeserializeOwned,
+    B: Serialize,
+{
+    let payload =
+        serde_json::to_string(body).map_err(|error| ClientError::Parse(error.to_string()))?;
+
+    let mut request = ureq::post(url)
+        .timeout(Duration::from_secs(60))
+        .set("content-type", "application/json");
+    if let Some(token) = token {
+        request = request.set("authorization", &format!("Bearer {token}"));
+    }
+
+    match request.send_string(&payload) {
+        Ok(response) => {
+            let text = response
+                .into_string()
+                .map_err(|error| ClientError::Transport(error.to_string()))?;
+            serde_json::from_str(&text)
+                .map_err(|error| ClientError::Parse(format!("{error}: {text}")))
+        }
+        Err(ureq::Error::Status(code, response)) => {
+            let text = response.into_string().unwrap_or_default();
+            Err(ClientError::Http(code, text))
+        }
+        Err(error) => Err(ClientError::Transport(error.to_string())),
+    }
+}
+
+fn post_empty_with_auth<T>(url: &str, token: &str) -> Result<T, ClientError>
+where
+    T: serde::de::DeserializeOwned,
+{
+    let request = ureq::post(url)
+        .timeout(Duration::from_secs(60))
+        .set("authorization", &format!("Bearer {token}"));
+    match request.call() {
+        Ok(response) => {
+            let text = response
+                .into_string()
+                .map_err(|error| ClientError::Transport(error.to_string()))?;
+            serde_json::from_str(&text)
+                .map_err(|error| ClientError::Parse(format!("{error}: {text}")))
+        }
+        Err(ureq::Error::Status(code, response)) => {
+            let text = response.into_string().unwrap_or_default();
+            Err(ClientError::Http(code, text))
+        }
+        Err(error) => Err(ClientError::Transport(error.to_string())),
+    }
+}
+
+fn get_json<T>(url: &str) -> Result<T, ClientError>
+where
+    T: serde::de::DeserializeOwned,
+{
+    match ureq::get(url).timeout(Duration::from_secs(60)).call() {
+        Ok(response) => {
+            let text = response
+                .into_string()
+                .map_err(|error| ClientError::Transport(error.to_string()))?;
+            serde_json::from_str(&text)
+                .map_err(|error| ClientError::Parse(format!("{error}: {text}")))
+        }
+        Err(ureq::Error::Status(code, response)) => {
+            let text = response.into_string().unwrap_or_default();
+            Err(ClientError::Http(code, text))
+        }
+        Err(error) => Err(ClientError::Transport(error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_trailing_slash() {
+        assert_eq!(
+            normalize_server("http://127.0.0.1:8080/"),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            normalize_server("http://127.0.0.1:8080"),
+            "http://127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn builds_expected_urls() {
+        let server = "http://127.0.0.1:8080";
+        assert_eq!(create_url(server), "http://127.0.0.1:8080/v1/games");
+        assert_eq!(
+            join_url(server, "abc"),
+            "http://127.0.0.1:8080/v1/games/abc/players"
+        );
+        assert_eq!(
+            start_url(server, "abc"),
+            "http://127.0.0.1:8080/v1/games/abc/start"
+        );
+        assert_eq!(
+            game_url(server, "abc"),
+            "http://127.0.0.1:8080/v1/games/abc"
+        );
+    }
+
+    #[test]
+    fn parses_create_flags() {
+        let cli = Cli::try_parse_from([
+            "dutch-blitz-test-client",
+            "--server",
+            "http://127.0.0.1:9090",
+            "--name",
+            "Alice",
+            "--create",
+            "--players",
+            "4",
+            "--seed",
+            "1234",
+            "--target-score",
+            "50",
+        ])
+        .expect("valid create invocation");
+        assert_eq!(cli.server, "http://127.0.0.1:9090");
+        assert_eq!(cli.name, "Alice");
+        assert!(cli.create);
+        assert_eq!(cli.players, Some(4));
+        assert_eq!(cli.target_score, Some(50));
+        assert_eq!(cli.seed, Some(1234));
+    }
+
+    #[test]
+    fn parses_join_flags() {
+        let cli = Cli::try_parse_from([
+            "dutch-blitz-test-client",
+            "--name",
+            "Bob",
+            "--join",
+            "11111111-2222-3333-4444-555555555555",
+        ])
+        .expect("valid join invocation");
+        assert_eq!(
+            cli.join.as_deref(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+    }
+
+    #[test]
+    fn rejects_missing_name() {
+        let result = Cli::try_parse_from(["dutch-blitz-test-client", "--create", "--players", "4"]);
+        assert!(result.is_err());
+    }
 }

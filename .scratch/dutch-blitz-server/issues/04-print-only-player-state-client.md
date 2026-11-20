@@ -11,3 +11,7 @@
 - [ ] The client prints no hidden hand, Blitz, or Wood cards and submits no gameplay actions.
 - [ ] Four clients release from the start barrier with the same initial public state.
 - [ ] Formatting, lint, and workspace tests pass.
+
+## Comments
+
+- **Rusty-reviewer pass 1** (two-axis review): verdict "fit for user verification", no blockers. User-approved subset addressed: T4-ST-1 (start retry now keys on `error.code == "start_not_ready"`), T4-ST-2 (`rejects_missing_name` now uses `--create`), T4-ST-3 (60s timeout on all HTTP requests). Checks re-run: fmt/clippy clean, 41 tests passed. Remaining findings backlogged in `.scratch/dutch-blitz-server/review-findings.md`.

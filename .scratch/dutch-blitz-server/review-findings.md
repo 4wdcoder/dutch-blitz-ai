@@ -10,6 +10,26 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | ST-2 | Standards (should-fix) | `get_game` deep-cloned the view out of its `Arc` (`crates/server/src/handlers.rs`). | Handler now returns `Json<Arc<PublicGameView>>`; added serde `rc` feature in `crates/server/Cargo.toml`. |
 | SP-1 | Spec (nice-to-have) | Unrouted 404/405 returned Axum's empty-bodied responses, bypassing the documented error envelope (`README.md:90`, `DESIGN.md:231`). | Added `.fallback` → `route_not_found` envelope, a 405 envelope middleware (Axum does not route method mismatches to the fallback), two API tests, and both codes in the `DESIGN.md` stable-codes list. |
 
+## Addressed in ticket 04 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T4-ST-1 | Standards (should-fix) | Start-barrier retry matched the raw response body by substring instead of the documented error envelope. (`main.rs`) | Retry now parses `ErrorResponse` and retries only when `error.code == "start_not_ready"` (and status 409). |
+| T4-ST-2 | Standards (should-fix) | `rejects_missing_name` tested a stray positional instead of a missing `--name`. (`main.rs`) | Test args changed to `["dutch-blitz-test-client", "--create", "--players", "4"]`. |
+| T4-ST-3 | Standards (should-fix) | HTTP requests used ureq's default timeout, shorter than the server's 30s barrier timeout. (`main.rs`) | Added `.timeout(Duration::from_secs(60))` to all three request builders. |
+
+## Deferred from ticket 04 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T4-ST-4 | nice-to-have | `cli.name` cloned in both create/join branches though `cli` is consumed afterward. | `crates/test-client/src/main.rs` | Move `cli.name` directly into `JoinGameRequest { name: cli.name }`. | Any edit to `main`. |
+| T4-ST-5 | nice-to-have | `ClientError` hand-implemented instead of using workspace `thiserror`. | `crates/test-client/src/main.rs` | Add `thiserror = { workspace = true }` and derive. | Ticket 16 / cleanup. |
+| T4-ST-6 | nice-to-have | Only arg parsing and URL helpers tested; no HTTP or hidden-info coverage. | `crates/test-client/src/main.rs` | Add error-code extraction unit test and a server smoke test. | Ticket 16. |
+| T4-ST-7 | nice-to-have | `ureq` `json` feature enabled but never used. | `crates/test-client/Cargo.toml` | Drop `features = ["json"]`. | Ticket 16. |
+| T4-SP-2 | nice-to-have | No automated check for "four clients release together with the same initial state." | `crates/test-client/src/main.rs` | Add an end-to-end test spawning a server + four clients. | Ticket 16. |
+| T4-NIT-1 | nit | `Cargo.toml` has no trailing newline. | `crates/test-client/Cargo.toml` | Add final newline. | Ticket 16. |
+| T4-NIT-2 | nit | URL helpers re-run `normalize_server` on already-normalized input. | `crates/test-client/src/main.rs` | Skip re-normalization (optional). | Any edit. |
+
 ## Addressed in ticket 03 review pass
 
 | ID | Axis | Finding | Resolution |
