@@ -14,3 +14,7 @@
 - [ ] The public view exposes only public cards; hand cards, Blitz cards below the top, and Wood cards below the top are never revealed.
 - [ ] A full hidden-state round-start snapshot is logged, while public views and activity contain no hidden data.
 - [ ] Formatting, lint, and workspace tests pass.
+
+## Comments
+
+- **Rusty-reviewer pass 1** (two-axis review): verdict "fit for user verification", no blockers. User-approved subset addressed: T3-ST-1 (dead `let _ = state;`), T3-ST-4 (round-start serialization errors now warn), T3-ST-5 (safe dutch_piles indexing), T3-SP-3 (hidden Blitz IDs asserted absent from serialized view). Checks re-run: fmt/clippy clean, 40 tests passed. Remaining findings backlogged in `.scratch/dutch-blitz-server/review-findings.md`.

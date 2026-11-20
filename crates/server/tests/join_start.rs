@@ -439,11 +439,22 @@ async fn a_second_start_after_release_is_already_started() {
 
 #[tokio::test]
 async fn public_views_expose_no_tokens_or_card_data_after_join_and_start() {
-    let app = app_with_timeout(5_000);
+    let registry = GameRegistry::new();
+    let config = ServerConfig::from_parts(
+        "127.0.0.1:0".parse().expect("valid test bind address"),
+        std::path::PathBuf::from("logs"),
+        None,
+        5_000,
+        1_000,
+    )
+    .expect("valid test config");
+    let app = build_app(AppState::new(config, registry.clone()));
+
     let game_id = create_game(&app, 2).await["game_id"]
         .as_str()
         .expect("game_id string")
         .to_owned();
+    let game_uuid = uuid::Uuid::parse_str(&game_id).expect("valid game uuid");
 
     let alice = join_succeeded(&app, &game_id, "Alice").await;
     let bob = join_succeeded(&app, &game_id, "Bob").await;
@@ -458,6 +469,16 @@ async fn public_views_expose_no_tokens_or_card_data_after_join_and_start() {
     let view = get_game(&app, &game_id).await;
     let raw = view.to_string();
 
+    // The nine hidden Blitz cards per player must never appear in the public view.
+    if let Some(slot) = registry.get_slot(game_uuid) {
+        for hidden_id in slot.hidden_blitz_card_ids() {
+            assert!(
+                !raw.contains(&hidden_id),
+                "public view leaked hidden blitz card {hidden_id}"
+            );
+        }
+    }
+
     assert!(
         !raw.contains(&alice_token),
         "public view leaked a bearer token"
@@ -467,19 +488,25 @@ async fn public_views_expose_no_tokens_or_card_data_after_join_and_start() {
         "public view leaked a bearer token"
     );
     assert!(!raw.contains("player_token"));
-    assert!(!raw.contains("\"number\""));
-    assert!(!raw.contains("blitz_top\":{"));
-    assert!(!raw.contains("wood_top\":{"));
 
     for color in ["blue", "red", "yellow", "green"] {
         assert_eq!(view["dutch_piles"][color]["cards"], json!([]));
     }
     for player in view["players"].as_array().expect("players array") {
-        assert_eq!(player["hand_count"], 0);
-        assert_eq!(player["blitz_count"], 0);
+        assert_eq!(
+            player["post_piles"].as_array().expect("post piles").len(),
+            5
+        );
+        assert_eq!(player["blitz_count"], 10);
+        assert!(player["blitz_top"].is_object());
         assert_eq!(player["wood_count"], 0);
-        for pile in player["post_piles"].as_array().expect("post piles") {
-            assert_eq!(pile, &json!([]));
+        assert!(player["wood_top"].is_null());
+        assert_eq!(player["hand_count"], 25);
+        // Hidden card identities below public tops must not be serialized; only
+        // the public Blitz top is exposed, never the remaining nine.
+        let post_piles = player["post_piles"].as_array().expect("post piles");
+        for pile in post_piles {
+            assert_eq!(pile.as_array().expect("pile").len(), 1);
         }
     }
 }

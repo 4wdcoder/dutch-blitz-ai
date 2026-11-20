@@ -14,6 +14,7 @@ dutch-blitz-core = { path = "../core" }
 dutch-blitz-protocol = { path = "../protocol" }
 # `rc` lets `Json<Arc<PublicGameView>>` serialize without deep-cloning the view.
 serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

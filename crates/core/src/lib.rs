@@ -195,3 +195,319 @@ mod tests {
         ));
     }
 }
+
+use rand::seq::SliceRandom;
+use rand::SeedableRng;
+use rand_chacha::ChaCha20Rng;
+use serde::{Deserialize, Serialize};
+
+/// Card color used by the rules engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Color {
+    /// Blue card.
+    Blue,
+    /// Red card.
+    Red,
+    /// Yellow card.
+    Yellow,
+    /// Green card.
+    Green,
+}
+
+impl Color {
+    /// Returns the gender associated with this color.
+    #[must_use]
+    pub const fn gender(self) -> Gender {
+        match self {
+            Self::Blue | Self::Red => Gender::Boy,
+            Self::Yellow | Self::Green => Gender::Girl,
+        }
+    }
+
+    /// Lowercase string form used in card identifiers.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blue => "blue",
+            Self::Red => "red",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+        }
+    }
+}
+
+/// Gender of a card's illustration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Gender {
+    /// Boy illustration.
+    Boy,
+    /// Girl illustration.
+    Girl,
+}
+
+/// A single card in the hidden game state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Card {
+    /// Stable card identifier, such as `p1:blue:5`.
+    pub id: String,
+    /// Identifier of the player who owns the card.
+    pub owner: String,
+    /// Card color.
+    pub color: Color,
+    /// Card number from 1 through 10.
+    pub number: u8,
+}
+
+/// Hidden state for one player during a round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerState {
+    /// Player identifier.
+    pub player_id: String,
+    /// Zero-based seat.
+    pub seat: u8,
+    /// Post Piles, bottom to top.
+    pub post_piles: Vec<Vec<Card>>,
+    /// Blitz Pile, bottom to top; the last card is the face-up top.
+    pub blitz: Vec<Card>,
+    /// Hand, bottom to top.
+    pub hand: Vec<Card>,
+    /// Wood Pile, bottom to top; the last card is the visible top.
+    pub wood: Vec<Card>,
+}
+
+/// Full hidden state for a round.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiddenGameState {
+    /// Round number.
+    pub round: u32,
+    /// Per-player hidden state.
+    pub players: Vec<PlayerState>,
+    /// Shared Dutch Piles, one per color in Blue, Red, Yellow, Green order.
+    pub dutch_piles: Vec<Vec<Card>>,
+}
+
+/// Deals one round for every player using the resolved seed.
+///
+/// The deal is deterministic: the same `master_seed`, `round`, player list,
+/// and post-pile count always produce the same hidden state.
+#[must_use]
+pub fn deal_round(
+    master_seed: u64,
+    round: u32,
+    players: &[(String, u8)],
+    post_piles: u8,
+) -> HiddenGameState {
+    let hand_count = 40usize.saturating_sub(post_piles as usize + 10);
+    let mut player_states = Vec::with_capacity(players.len());
+    for (player_id, seat) in players {
+        player_states.push(deal_player(
+            master_seed,
+            round,
+            *seat,
+            player_id,
+            post_piles,
+            hand_count,
+        ));
+    }
+
+    HiddenGameState {
+        round,
+        players: player_states,
+        dutch_piles: vec![Vec::new(); 4],
+    }
+}
+
+fn deal_player(
+    master_seed: u64,
+    round: u32,
+    seat: u8,
+    player_id: &str,
+    post_piles: u8,
+    hand_count: usize,
+) -> PlayerState {
+    let player_seed = derive_seed(master_seed, round, seat);
+    let post_count = post_piles as usize;
+    let canonical = canonical_deck(player_id);
+    let threshold = REDEAL_THRESHOLD;
+
+    let mut rng = ChaCha20Rng::seed_from_u64(player_seed);
+
+    for _attempt in 0..1000 {
+        let mut deck = canonical.clone();
+        deck.shuffle(&mut rng);
+
+        let mut posts: Vec<Vec<Card>> = vec![Vec::new(); post_count];
+        for index in 0..post_count {
+            posts[index].push(deck[index].clone());
+        }
+
+        let blitz_start = post_count;
+        let blitz_end = blitz_start + 10;
+        let blitz: Vec<Card> = deck[blitz_start..blitz_end].to_vec();
+
+        let hand_start = blitz_end;
+        let hand_end = hand_start + hand_count;
+        let hand: Vec<Card> = deck[hand_start..hand_end].to_vec();
+
+        // Redeal check uses Post Piles 0, 1, and 2 plus the Blitz top. Extra
+        // Post Piles (indices 3 and 4 in two-player games) are ignored.
+        let sum = if post_count >= 3 {
+            posts[0].last().map_or(0, |card| card.number)
+                + posts[1].last().map_or(0, |card| card.number)
+                + posts[2].last().map_or(0, |card| card.number)
+                + blitz.last().map_or(0, |card| card.number)
+        } else {
+            0
+        };
+
+        let state = PlayerState {
+            player_id: player_id.to_owned(),
+            seat,
+            post_piles: posts,
+            blitz,
+            hand,
+            wood: Vec::new(),
+        };
+
+        if post_count < 3 || sum <= threshold {
+            return state;
+        }
+        // Otherwise reshuffle with the same RNG stream and try again.
+    }
+
+    // Safety fallback: should be unreachable because the redeal loop terminates
+    // well before the attempt cap in practice. Re-run one final deterministic
+    // deal without the threshold check.
+    let mut deck = canonical.clone();
+    let mut fallback_rng = ChaCha20Rng::seed_from_u64(player_seed);
+    deck.shuffle(&mut fallback_rng);
+    let mut posts: Vec<Vec<Card>> = vec![Vec::new(); post_count];
+    for index in 0..post_count {
+        posts[index].push(deck[index].clone());
+    }
+    let blitz: Vec<Card> = deck[post_count..post_count + 10].to_vec();
+    let hand: Vec<Card> = deck[post_count + 10..post_count + 10 + hand_count].to_vec();
+    PlayerState {
+        player_id: player_id.to_owned(),
+        seat,
+        post_piles: posts,
+        blitz,
+        hand,
+        wood: Vec::new(),
+    }
+}
+
+fn canonical_deck(player_id: &str) -> Vec<Card> {
+    let mut cards = Vec::with_capacity(40);
+    for color in [Color::Blue, Color::Red, Color::Yellow, Color::Green] {
+        for number in 1..=10u8 {
+            cards.push(Card {
+                id: format!("{}:{}:{}", player_id, color.as_str(), number),
+                owner: player_id.to_owned(),
+                color,
+                number,
+            });
+        }
+    }
+    cards
+}
+
+fn derive_seed(master_seed: u64, round: u32, seat: u8) -> u64 {
+    let mut x = master_seed;
+    x ^= (round as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= (seat as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11B9);
+    x ^ (x >> 31)
+}
+
+#[cfg(test)]
+mod deal_tests {
+    use super::*;
+
+    fn players(n: u8) -> Vec<(String, u8)> {
+        (0..n)
+            .map(|seat| (format!("p{}", seat + 1), seat))
+            .collect()
+    }
+
+    #[test]
+    fn two_player_deal_has_five_posts_and_counts() {
+        let state = deal_round(1234, 1, &players(2), 5);
+        for player in &state.players {
+            assert_eq!(player.post_piles.len(), 5);
+            assert_eq!(player.blitz.len(), 10);
+            assert_eq!(player.hand.len(), 25);
+            assert!(player.wood.is_empty());
+            for pile in &player.post_piles {
+                assert_eq!(pile.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn three_and_four_player_deals_have_three_posts() {
+        for n in [3u8, 4] {
+            let state = deal_round(1234, 1, &players(n), 3);
+            for player in &state.players {
+                assert_eq!(player.post_piles.len(), 3);
+                assert_eq!(player.blitz.len(), 10);
+                assert_eq!(player.hand.len(), 27);
+            }
+        }
+    }
+
+    #[test]
+    fn card_conservation_holds() {
+        for n in [2u8, 3, 4] {
+            let post_piles = if n == 2 { 5 } else { 3 };
+            let state = deal_round(999, 1, &players(n), post_piles);
+            for player in &state.players {
+                let total = player.post_piles.iter().map(Vec::len).sum::<usize>()
+                    + player.blitz.len()
+                    + player.hand.len()
+                    + player.wood.len();
+                assert_eq!(total, 40);
+            }
+        }
+    }
+
+    #[test]
+    fn same_seed_is_deterministic() {
+        let a = deal_round(42, 1, &players(4), 3);
+        let b = deal_round(42, 1, &players(4), 3);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn different_seed_differs() {
+        let a = deal_round(42, 1, &players(4), 3);
+        let b = deal_round(43, 1, &players(4), 3);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn redeal_check_stays_within_threshold() {
+        let state = deal_round(7, 1, &players(2), 5);
+        for player in &state.players {
+            let sum = player.post_piles[0][0].number
+                + player.post_piles[1][0].number
+                + player.post_piles[2][0].number
+                + player.blitz.last().unwrap().number;
+            assert!(sum <= 30, "redeal sum {sum} exceeds threshold");
+        }
+    }
+
+    #[test]
+    fn blitz_top_is_last_card() {
+        let state = deal_round(1234, 1, &players(2), 5);
+        for player in &state.players {
+            assert_eq!(player.blitz.len(), 10);
+            // top exists
+            assert!(player.blitz.last().is_some());
+        }
+    }
+}

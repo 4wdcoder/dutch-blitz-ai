@@ -10,6 +10,15 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | ST-2 | Standards (should-fix) | `get_game` deep-cloned the view out of its `Arc` (`crates/server/src/handlers.rs`). | Handler now returns `Json<Arc<PublicGameView>>`; added serde `rc` feature in `crates/server/Cargo.toml`. |
 | SP-1 | Spec (nice-to-have) | Unrouted 404/405 returned Axum's empty-bodied responses, bypassing the documented error envelope (`README.md:90`, `DESIGN.md:231`). | Added `.fallback` → `route_not_found` envelope, a 405 envelope middleware (Axum does not route method mismatches to the fallback), two API tests, and both codes in the `DESIGN.md` stable-codes list. |
 
+## Addressed in ticket 03 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T3-ST-1 | Standards (nice-to-have) | Dead `let _ = state;` after a rejected redeal. (`core/src/lib.rs`) | Deleted the line. |
+| T3-ST-4 | Standards (nice-to-have) | `unwrap_or_default()` on `serde_json::to_string` swallowed serialization errors in the round-start log. (`game.rs`) | Replaced with `unwrap_or_else` emitting `tracing::warn!` for both `hidden_state` and `public_view`. |
+| T3-ST-5 | Standards (nice-to-have) | Unchecked indexing into `hidden.dutch_piles` could panic on a request path. (`game.rs`) | Switched to `.get(i)`/`.first()` with an empty-slice fallback. |
+| T3-SP-3 | Spec (nice-to-have) | Hidden-safety test did not assert hidden Blitz IDs absent from the serialized view. (`join_start.rs`) | Added a `#[cfg(debug_assertions)]` `hidden_blitz_card_ids` accessor on `GameSlot` and asserted each hidden ID is absent from the serialized view. |
+
 ## Addressed in ticket 02 review pass
 
 | ID | Axis | Finding | Resolution |

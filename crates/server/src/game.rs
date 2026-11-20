@@ -13,9 +13,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use dutch_blitz_core::GameConfig;
+use dutch_blitz_core::{deal_round, GameConfig, HiddenGameState};
 use dutch_blitz_protocol::{
-    DeckDesign, DutchPilesView, GamePhase, PlayerScoreView, PlayerView, PublicGameView,
+    CardColor, DeckDesign, DutchPilesView, GamePhase, PlayerScoreView, PlayerView, PublicCard,
+    PublicGameView,
 };
 use thiserror::Error;
 use tokio::sync::watch;
@@ -120,6 +121,7 @@ struct GameState {
     players: Vec<PlayerRecord>,
     registered: Vec<Uuid>,
     view: Arc<PublicGameView>,
+    hidden: Option<HiddenGameState>,
 }
 
 /// Shared handle to one game's state and start barrier.
@@ -152,6 +154,7 @@ impl GameSlot {
                 players: Vec::new(),
                 registered: Vec::new(),
                 view,
+                hidden: None,
             }),
             start_tx,
         }
@@ -185,6 +188,32 @@ impl GameSlot {
             .iter()
             .find(|player| player.token == token)
             .map(|player| player.player_id)
+    }
+
+    /// Returns the IDs of the hidden (below-top) Blitz cards for every player.
+    ///
+    /// Debug/test-only: lets hidden-information safety tests assert that these
+    /// IDs never appear in the serialized public view. Compiled out of release
+    /// builds so hidden card identities stay private in production.
+    #[cfg(debug_assertions)]
+    pub fn hidden_blitz_card_ids(&self) -> Vec<String> {
+        self.lock_read()
+            .hidden
+            .as_ref()
+            .map(|hidden| {
+                hidden
+                    .players
+                    .iter()
+                    .flat_map(|player| {
+                        player
+                            .blitz
+                            .iter()
+                            .take(player.blitz.len().saturating_sub(1))
+                            .map(|card| card.id.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Adds a player to the game.
@@ -295,7 +324,36 @@ impl GameSlot {
                 state.state_version += 1;
                 state.started_at = Some(started_at.clone());
                 state.registered.clear();
+
+                // Deal the round deterministically from the resolved seed.
+                let seed = self.config.seed().unwrap_or(0);
+                let players: Vec<(String, u8)> = state
+                    .players
+                    .iter()
+                    .map(|player| (player.player_id.to_string(), player.seat))
+                    .collect();
+                state.hidden = Some(deal_round(
+                    seed,
+                    state.round,
+                    &players,
+                    self.config.post_piles(),
+                ));
                 state.view = build_view(self.game_id, &self.config, &state);
+
+                tracing::info!(
+                    game_id = %self.game_id,
+                    round = state.round,
+                    seed = seed,
+                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize hidden state for round_start");
+                        String::new()
+                    }),
+                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize public view for round_start");
+                        String::new()
+                    }),
+                    "round_start"
+                );
 
                 let release = StartRelease {
                     view: Arc::clone(&state.view),
@@ -362,19 +420,57 @@ fn build_view(game_id: Uuid, config: &GameConfig, state: &GameState) -> Arc<Publ
     let players = state
         .players
         .iter()
-        .map(|player| PlayerView {
-            player_id: player.player_id.to_string(),
-            name: player.name.clone(),
-            seat: player.seat,
-            deck_design: player.deck_design,
-            post_piles: vec![Vec::new(); post_pile_count],
-            blitz_count: 0,
-            blitz_top: None,
-            wood_count: 0,
-            wood_top: None,
-            hand_count: 0,
+        .map(|player| {
+            if let Some(hidden) = state.hidden.as_ref() {
+                if let Some(hidden_player) = hidden
+                    .players
+                    .iter()
+                    .find(|candidate| candidate.player_id == player.player_id.to_string())
+                {
+                    return PlayerView {
+                        player_id: player.player_id.to_string(),
+                        name: player.name.clone(),
+                        seat: player.seat,
+                        deck_design: player.deck_design,
+                        post_piles: hidden_player
+                            .post_piles
+                            .iter()
+                            .map(|pile| pile.iter().map(public_card).collect())
+                            .collect(),
+                        blitz_count: hidden_player.blitz.len(),
+                        blitz_top: hidden_player.blitz.last().map(public_card),
+                        wood_count: hidden_player.wood.len(),
+                        wood_top: hidden_player.wood.last().map(public_card),
+                        hand_count: hidden_player.hand.len(),
+                    };
+                }
+            }
+
+            PlayerView {
+                player_id: player.player_id.to_string(),
+                name: player.name.clone(),
+                seat: player.seat,
+                deck_design: player.deck_design,
+                post_piles: vec![Vec::new(); post_pile_count],
+                blitz_count: 0,
+                blitz_top: None,
+                wood_count: 0,
+                wood_top: None,
+                hand_count: 0,
+            }
         })
         .collect();
+
+    let dutch_piles = state
+        .hidden
+        .as_ref()
+        .map(|hidden| DutchPilesView {
+            blue: dutch_pile_view(hidden.dutch_piles.first().map(Vec::as_slice).unwrap_or(&[])),
+            red: dutch_pile_view(hidden.dutch_piles.get(1).map(Vec::as_slice).unwrap_or(&[])),
+            yellow: dutch_pile_view(hidden.dutch_piles.get(2).map(Vec::as_slice).unwrap_or(&[])),
+            green: dutch_pile_view(hidden.dutch_piles.get(3).map(Vec::as_slice).unwrap_or(&[])),
+        })
+        .unwrap_or_else(DutchPilesView::empty);
 
     let scores = state
         .players
@@ -395,11 +491,33 @@ fn build_view(game_id: Uuid, config: &GameConfig, state: &GameState) -> Arc<Publ
         state_version: state.state_version,
         started_at: state.started_at.clone(),
         scores,
-        dutch_piles: DutchPilesView::empty(),
+        dutch_piles,
         players,
         blitzer: None,
         winners: Vec::new(),
     })
+}
+
+fn public_card(card: &dutch_blitz_core::Card) -> PublicCard {
+    PublicCard {
+        id: card.id.clone(),
+        owner: card.owner.clone(),
+        color: match card.color {
+            dutch_blitz_core::Color::Blue => CardColor::Blue,
+            dutch_blitz_core::Color::Red => CardColor::Red,
+            dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+            dutch_blitz_core::Color::Green => CardColor::Green,
+        },
+        number: card.number,
+    }
+}
+
+fn dutch_pile_view(cards: &[dutch_blitz_core::Card]) -> dutch_blitz_protocol::DutchPileView {
+    dutch_blitz_protocol::DutchPileView {
+        cards: cards.iter().map(public_card).collect(),
+        top: cards.last().map(|card| card.number),
+        complete: cards.last().map(|card| card.number == 10).unwrap_or(false),
+    }
 }
 
 /// Formats the current wall-clock time as RFC 3339 UTC with millisecond precision.
