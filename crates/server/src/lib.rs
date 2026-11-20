@@ -3,6 +3,7 @@
 pub mod app;
 pub mod config;
 pub mod error;
+pub mod game;
 pub mod handlers;
 pub mod registry;
 
@@ -12,6 +13,7 @@ pub use crate::{
     app::{build_app, AppState},
     config::{ConfigError, ServerConfig},
     error::ApiError,
+    game::{GameSlot, JoinError, StartError, StartOutcome},
     registry::{GameRegistry, StoredGame},
 };
 

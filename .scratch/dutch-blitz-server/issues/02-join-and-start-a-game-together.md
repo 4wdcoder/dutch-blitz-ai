@@ -12,3 +12,7 @@
 - [ ] A start timeout returns a timeout error without corrupting the barrier, and a later start can still succeed.
 - [ ] Stable errors cover not-ready, not-a-player, already-started, and finished cases.
 - [ ] Formatting, lint, and workspace tests pass.
+
+## Comments
+
+- **Rusty-reviewer pass 1** (two-axis review): verdict "fit for user verification", no blockers. User-approved subset addressed: T2-ST-1 (barrier watch reset to `Pending`), T2-ST-3 (`StartGameResponse.view` → `Arc<PublicGameView>` moved without clone), T2-ST-4 (`StartOutcome.player_id` avoids extra read lock). Checks re-run: fmt/clippy clean, 38 tests passed. Remaining findings backlogged in `.scratch/dutch-blitz-server/review-findings.md`.

@@ -51,6 +51,78 @@ impl ApiError {
             message: message.into(),
         }
     }
+
+    /// Returns a 403 error with the `not_a_player` code.
+    pub fn not_a_player(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "not_a_player",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 409 error with the `game_full` code.
+    pub fn game_full(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "game_full",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 409 error with the `not_accepting_players` code.
+    pub fn not_accepting_players(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "not_accepting_players",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 409 error with the `start_not_ready` code.
+    pub fn start_not_ready(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "start_not_ready",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 408 error with the `start_timeout` code.
+    pub fn start_timeout(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::REQUEST_TIMEOUT,
+            code: "start_timeout",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 409 error with the `already_started` code.
+    pub fn already_started(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "already_started",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 409 error with the `game_finished` code.
+    pub fn game_finished(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "game_finished",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 500 error with the `internal` code.
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: message.into(),
+        }
+    }
 }
 
 impl IntoResponse for ApiError {

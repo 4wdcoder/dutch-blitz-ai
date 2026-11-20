@@ -42,6 +42,44 @@ pub struct DerivedConfig {
     pub redeal_threshold: u8,
 }
 
+/// Request body for `POST /v1/games/{game_id}/players`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JoinGameRequest {
+    /// Display-only player name; names need not be unique.
+    pub name: String,
+}
+
+/// Response body for a successful join.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JoinGameResponse {
+    /// Unique player identifier.
+    pub player_id: String,
+    /// Opaque bearer token required by authenticated endpoints.
+    ///
+    /// The token is returned only here. It must never appear in public views,
+    /// activity events, or logs.
+    pub player_token: String,
+    /// Zero-based seat in join order.
+    pub seat: u8,
+    /// Deck design assigned from the seat.
+    pub deck_design: DeckDesign,
+}
+
+use std::sync::Arc;
+
+/// Response body for a released start barrier.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StartGameResponse {
+    /// Authenticated player identifier.
+    pub you: String,
+    /// RFC 3339 UTC timestamp shared by every caller released together.
+    pub started_at: String,
+    /// Public state version shared by every caller released together.
+    pub state_version: u64,
+    /// Public view at the moment the barrier released.
+    pub view: Arc<PublicGameView>,
+}
+
 /// Response body for `GET /healthz`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HealthResponse {
@@ -109,6 +147,14 @@ impl PublicGameView {
 pub enum GamePhase {
     /// Fewer players have joined than the configured count.
     Waiting,
+    /// The roster is full and waiting for every player to call start.
+    Ready,
+    /// A round is active.
+    InProgress,
+    /// The round is scored and waiting for the next start barrier.
+    RoundOver,
+    /// The game is over; no further joins or starts are accepted.
+    Finished,
 }
 
 /// The four shared Dutch Piles.
@@ -237,6 +283,21 @@ pub enum DeckDesign {
     Plow,
 }
 
+impl DeckDesign {
+    /// Returns the deck design assigned to a zero-based seat.
+    ///
+    /// Seats beyond the supported player range have no deck design.
+    pub const fn for_seat(seat: u8) -> Option<Self> {
+        match seat {
+            0 => Some(Self::Pump),
+            1 => Some(Self::Carriage),
+            2 => Some(Self::Pail),
+            3 => Some(Self::Plow),
+            _ => None,
+        }
+    }
+}
+
 /// Standard error envelope returned by the API.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ErrorResponse {
@@ -285,5 +346,74 @@ mod tests {
         ] {
             assert!(!json.contains(forbidden), "waiting view leaked {forbidden}");
         }
+    }
+
+    #[test]
+    fn phases_serialize_as_stable_snake_case_codes() {
+        let cases = [
+            (GamePhase::Waiting, "waiting"),
+            (GamePhase::Ready, "ready"),
+            (GamePhase::InProgress, "in_progress"),
+            (GamePhase::RoundOver, "round_over"),
+            (GamePhase::Finished, "finished"),
+        ];
+
+        for (phase, expected) in cases {
+            let value = serde_json::to_value(phase).expect("phase should serialize");
+            assert_eq!(value, expected);
+        }
+    }
+
+    #[test]
+    fn join_response_serializes_the_documented_fields() {
+        let response = JoinGameResponse {
+            player_id: "1b4e2c3d-0000-4000-8000-000000000001".to_owned(),
+            player_token: "opaque-token".to_owned(),
+            seat: 2,
+            deck_design: DeckDesign::Pail,
+        };
+
+        let value = serde_json::to_value(&response).expect("join response should serialize");
+
+        assert_eq!(value["player_id"], "1b4e2c3d-0000-4000-8000-000000000001");
+        assert_eq!(value["player_token"], "opaque-token");
+        assert_eq!(value["seat"], 2);
+        assert_eq!(value["deck_design"], "pail");
+    }
+
+    #[test]
+    fn start_response_carries_the_shared_release_fields() {
+        let response = StartGameResponse {
+            you: "player-1".to_owned(),
+            started_at: "2026-11-20T12:34:56.789Z".to_owned(),
+            state_version: 3,
+            view: std::sync::Arc::new(PublicGameView::waiting("game-1", 75)),
+        };
+
+        let value = serde_json::to_value(&response).expect("start response should serialize");
+
+        assert_eq!(value["you"], "player-1");
+        assert_eq!(value["started_at"], "2026-11-20T12:34:56.789Z");
+        assert_eq!(value["state_version"], 3);
+        assert_eq!(value["view"]["game_id"], "game-1");
+        assert!(value.get("error").is_none());
+    }
+
+    #[test]
+    fn seats_map_to_deck_designs_in_design_order() {
+        let designs: Vec<DeckDesign> = (0..4)
+            .map(|seat| DeckDesign::for_seat(seat).expect("supported seat"))
+            .collect();
+
+        assert_eq!(
+            designs,
+            vec![
+                DeckDesign::Pump,
+                DeckDesign::Carriage,
+                DeckDesign::Pail,
+                DeckDesign::Plow
+            ]
+        );
+        assert_eq!(DeckDesign::for_seat(4), None);
     }
 }

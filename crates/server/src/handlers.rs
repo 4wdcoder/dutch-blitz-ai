@@ -4,17 +4,22 @@ use std::sync::Arc;
 
 use axum::{
     extract::{rejection::JsonRejection, Path, State},
-    http::{Method, StatusCode, Uri},
+    http::{header::AUTHORIZATION, HeaderMap, Method, StatusCode, Uri},
     Json,
 };
 use dutch_blitz_core::{GameConfig, DEFAULT_TARGET_SCORE};
 use dutch_blitz_protocol::{
     CreateGameRequest, CreateGameResponse, DerivedConfig, GamePhase, HealthResponse, HealthStatus,
-    PublicGameView,
+    JoinGameRequest, JoinGameResponse, PublicGameView, StartGameResponse,
 };
 use uuid::Uuid;
 
-use crate::{app::AppState, config::ServerConfig, error::ApiError};
+use crate::{
+    app::AppState,
+    config::ServerConfig,
+    error::ApiError,
+    game::{JoinError, StartError},
+};
 
 /// Returns service liveness.
 pub async fn health() -> Json<HealthResponse> {
@@ -81,8 +86,7 @@ pub async fn get_game(
     Path(raw_game_id): Path<String>,
     State(state): State<AppState>,
 ) -> Result<Json<Arc<PublicGameView>>, ApiError> {
-    let game_id = Uuid::parse_str(&raw_game_id)
-        .map_err(|_| ApiError::bad_request("game_id must be a UUID"))?;
+    let game_id = parse_game_id(&raw_game_id)?;
     let stored = state
         .registry()
         .get(game_id)
@@ -93,9 +97,110 @@ pub async fn get_game(
     Ok(Json(stored.view()))
 }
 
+/// Joins a game and returns the player's credentials.
+///
+/// The bearer token is returned only in this response. It is never written to
+/// public views or logs.
+pub async fn join_game(
+    Path(raw_game_id): Path<String>,
+    State(state): State<AppState>,
+    request: Result<Json<JoinGameRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<JoinGameResponse>), ApiError> {
+    let request = request
+        .map_err(|rejection| ApiError::bad_request(rejection.to_string()))?
+        .0;
+    let game_id = parse_game_id(&raw_game_id)?;
+    let slot = state
+        .registry()
+        .get_slot(game_id)
+        .ok_or_else(|| ApiError::not_found(format!("game {game_id} was not found")))?;
+
+    let outcome = slot.join(request.name).map_err(|error| match error {
+        JoinError::GameFull => ApiError::game_full(error.to_string()),
+        JoinError::NotAcceptingPlayers => ApiError::not_accepting_players(error.to_string()),
+    })?;
+
+    tracing::info!(
+        game_id = %game_id,
+        player_id = %outcome.player_id,
+        seat = outcome.seat,
+        deck_design = ?outcome.deck_design,
+        "player joined"
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(JoinGameResponse {
+            player_id: outcome.player_id.to_string(),
+            player_token: outcome.token.to_string(),
+            seat: outcome.seat,
+            deck_design: outcome.deck_design,
+        }),
+    ))
+}
+
+/// Registers the caller for the current start barrier and waits for release.
+pub async fn start_game(
+    Path(raw_game_id): Path<String>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<StartGameResponse>, ApiError> {
+    let game_id = parse_game_id(&raw_game_id)?;
+    let token = bearer_token(&headers)
+        .ok_or_else(|| ApiError::not_a_player("missing or malformed bearer token"))?;
+    let slot = state
+        .registry()
+        .get_slot(game_id)
+        .ok_or_else(|| ApiError::not_found(format!("game {game_id} was not found")))?;
+
+    let timeout = state.config().start_timeout();
+    let outcome = slot
+        .start(token, timeout)
+        .await
+        .map_err(|error| match error {
+            StartError::NotAPlayer => ApiError::not_a_player(error.to_string()),
+            StartError::NotReady => ApiError::start_not_ready(error.to_string()),
+            StartError::AlreadyStarted => ApiError::already_started(error.to_string()),
+            StartError::Finished => ApiError::game_finished(error.to_string()),
+            StartError::Timeout => ApiError::start_timeout(error.to_string()),
+            StartError::Internal => ApiError::internal(error.to_string()),
+        })?;
+
+    let you = outcome.player_id;
+
+    tracing::info!(
+        game_id = %game_id,
+        player_id = %you,
+        state_version = outcome.view.state_version,
+        started_at = %outcome.started_at,
+        "start barrier released"
+    );
+
+    Ok(Json(StartGameResponse {
+        you: you.to_string(),
+        started_at: outcome.started_at,
+        state_version: outcome.view.state_version,
+        view: outcome.view,
+    }))
+}
+
 /// Returns the error envelope for any request that matches no route.
 pub async fn route_not_found(method: Method, uri: Uri) -> ApiError {
     ApiError::route_not_found(format!("no route matches {method} {uri}"))
+}
+
+fn parse_game_id(raw_game_id: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(raw_game_id).map_err(|_| ApiError::bad_request("game_id must be a UUID"))
+}
+
+/// Extracts and parses the opaque bearer token from the authorization header.
+fn bearer_token(headers: &HeaderMap) -> Option<Uuid> {
+    let raw = headers.get(AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, credentials) = raw.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    Uuid::parse_str(credentials.trim()).ok()
 }
 
 fn resolve_seed(request: &CreateGameRequest, config: &ServerConfig) -> (u64, &'static str) {

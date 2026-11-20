@@ -48,6 +48,8 @@ pub fn build_app(state: AppState) -> Router {
         .route("/healthz", get(handlers::health))
         .route("/v1/games", post(handlers::create_game))
         .route("/v1/games/{game_id}", get(handlers::get_game))
+        .route("/v1/games/{game_id}/players", post(handlers::join_game))
+        .route("/v1/games/{game_id}/start", post(handlers::start_game))
         .fallback(handlers::route_not_found)
         .layer(middleware::from_fn(log_requests))
         // Axum answers a path that exists with the wrong method with an empty-bodied

@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-serde.workspace = true
+# `rc` enables `Serialize`/`Deserialize` for `Arc<T>` so start responses can
+# share the public view without deep-cloning it.
+serde = { workspace = true, features = ["rc"] }
 
 [dev-dependencies]
 serde_json.workspace = true

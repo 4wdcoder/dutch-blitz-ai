@@ -10,6 +10,24 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | ST-2 | Standards (should-fix) | `get_game` deep-cloned the view out of its `Arc` (`crates/server/src/handlers.rs`). | Handler now returns `Json<Arc<PublicGameView>>`; added serde `rc` feature in `crates/server/Cargo.toml`. |
 | SP-1 | Spec (nice-to-have) | Unrouted 404/405 returned Axum's empty-bodied responses, bypassing the documented error envelope (`README.md:90`, `DESIGN.md:231`). | Added `.fallback` → `route_not_found` envelope, a 405 envelope middleware (Axum does not route method mismatches to the fallback), two API tests, and both codes in the `DESIGN.md` stable-codes list. |
 
+## Addressed in ticket 02 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T2-ST-1 | Standards (should-fix) | Barrier watch channel never reset to `Pending` after release; reuse would return stale view/timestamp. (`game.rs`) | Reset `start_tx` to `StartSignal::Pending` when `registered` is empty (first registration of a barrier) and when the roster completes in `join`. Added `player_id` to `StartOutcome` to avoid an extra read lock. |
+| T2-ST-3 | Standards (nice-to-have) | `start_game` deep-cloned the whole `PublicGameView` per released caller. (`handlers.rs`) | `StartGameResponse.view` is now `Arc<PublicGameView>` (serde `rc` enabled in protocol); the `Arc` is moved out without cloning. |
+| T2-ST-4 | Standards (nice-to-have) | `start_game` took an extra read lock via `player_id_for_token` to compute `you`. (`handlers.rs`) | `StartOutcome.player_id` populated in `GameSlot::start` for both release and wait paths; handler uses `outcome.player_id`. |
+
+## Deferred from ticket 02 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T2-ST-2 | nice-to-have | `join` uses `.expect("seat is below the configured player count")` to map seat→deck. | `crates/server/src/game.rs` (`join`) | Replace with `DeckDesign::for_seat(seat).unwrap_or(DeckDesign::Pump)` or a `const DESIGNS: [DeckDesign; 4]` lookup. | Any edit to `join`. |
+| T2-ST-5 | nice-to-have | Game state guarded by `std::sync::RwLock` touched from async handlers; can stall Tokio runtime threads under contention. | `crates/server/src/game.rs` | Migrate to `tokio::sync::RwLock` (or the planned per-game actor), keeping critical sections await-free. | Ticket 16 / actor migration. |
+| T2-SP-2 | nice-to-have | `StartSignal` omits the `Failed { reason }` variant from the DESIGN.md §4.4 sketch. | `crates/server/src/game.rs` | Add `Failed { reason }` with handling in `wait_for_release`, or document the intentional omission. | When failure propagation is implemented. |
+| T2-SP-3 | nice-to-have | HTTP-level coverage for `StartError::Finished` → `game_finished` exists only as a unit test. | `crates/server/tests/join_start.rs` | Add a router-level test. | Ticket 06 / 16. |
+| T2-SP-4 | nice-to-have | Missing router-level cases for a non-Bearer auth scheme and joining after a game is finished. | `crates/server/tests/join_start.rs` | Extend the existing token/join tests. | Ticket 06 / 16. |
+
 ## Deferred findings (pick up in future work)
 
 ### Standards axis

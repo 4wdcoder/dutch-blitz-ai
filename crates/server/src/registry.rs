@@ -9,10 +9,12 @@ use dutch_blitz_core::GameConfig;
 use dutch_blitz_protocol::PublicGameView;
 use uuid::Uuid;
 
+use crate::game::GameSlot;
+
 /// Thread-safe registry of games created in this process.
 #[derive(Debug, Clone)]
 pub struct GameRegistry {
-    games: Arc<RwLock<HashMap<Uuid, StoredGame>>>,
+    games: Arc<RwLock<HashMap<Uuid, Arc<GameSlot>>>>,
 }
 
 impl GameRegistry {
@@ -23,18 +25,10 @@ impl GameRegistry {
         }
     }
 
-    /// Stores a newly created game and returns its record.
+    /// Stores a newly created game and returns its snapshot.
     pub fn create(&self, config: GameConfig) -> StoredGame {
-        let game_id = Uuid::new_v4();
-        let view = Arc::new(PublicGameView::waiting(
-            game_id.to_string(),
-            config.target_score(),
-        ));
-        let record = StoredGame {
-            game_id,
-            config,
-            view,
-        };
+        let slot = Arc::new(GameSlot::new(config));
+        let snapshot = slot.snapshot();
 
         // Recover the map from a poisoned lock: values are inserted whole, so the
         // data is still consistent, and a panic here would drop the response
@@ -43,12 +37,21 @@ impl GameRegistry {
             .games
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        games.insert(game_id, record.clone());
-        record
+        games.insert(slot.game_id(), slot);
+        snapshot
     }
 
     /// Returns a stored game by identifier.
     pub fn get(&self, game_id: Uuid) -> Option<StoredGame> {
+        self.games
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&game_id)
+            .map(|slot| slot.snapshot())
+    }
+
+    /// Returns the live handle for a game by identifier.
+    pub fn get_slot(&self, game_id: Uuid) -> Option<Arc<GameSlot>> {
         self.games
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -72,6 +75,14 @@ pub struct StoredGame {
 }
 
 impl StoredGame {
+    pub(crate) fn new(game_id: Uuid, config: GameConfig, view: Arc<PublicGameView>) -> Self {
+        Self {
+            game_id,
+            config,
+            view,
+        }
+    }
+
     /// Returns the game identifier.
     pub const fn game_id(&self) -> Uuid {
         self.game_id
@@ -82,7 +93,7 @@ impl StoredGame {
         self.config
     }
 
-    /// Returns the public waiting view.
+    /// Returns the latest public view.
     pub fn view(&self) -> Arc<PublicGameView> {
         Arc::clone(&self.view)
     }
