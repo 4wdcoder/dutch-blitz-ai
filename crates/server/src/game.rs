@@ -374,98 +374,172 @@ impl GameSlot {
             }
         };
 
-        let (source, card_id, target_color) = match &action {
-            GameAction::PlayToDutch {
-                source,
-                card_id,
-                target_color,
-            } => (source.clone(), card_id.clone(), *target_color),
-        };
-
         let mut played_card: Option<dutch_blitz_core::Card> = None;
         let mut dutch_index = 0usize;
         let mut is_valid = false;
         let mut source_post_index: Option<usize> = None;
         let mut refilled = false;
+        let mut is_move = false;
+        let mut move_target_post: Option<u8> = None;
+        let mut move_target_index: Option<usize> = None;
 
-        match &source {
-            ActionSource::Blitz => {
-                let blitz_top = hidden.players[player_index].blitz.last().cloned();
-                if let Some(top) = blitz_top {
-                    if top.id == card_id {
-                        let card_color = match top.color {
-                            dutch_blitz_core::Color::Blue => CardColor::Blue,
-                            dutch_blitz_core::Color::Red => CardColor::Red,
-                            dutch_blitz_core::Color::Yellow => CardColor::Yellow,
-                            dutch_blitz_core::Color::Green => CardColor::Green,
-                        };
-                        if card_color == target_color {
-                            dutch_index = match target_color {
-                                CardColor::Blue => 0,
-                                CardColor::Red => 1,
-                                CardColor::Yellow => 2,
-                                CardColor::Green => 3,
-                            };
-                            let pile = hidden.dutch_piles.get(dutch_index);
-                            let accepts = match pile {
-                                Some(pile) if pile.is_empty() => top.number == 1,
-                                Some(pile) => {
-                                    let top_number =
-                                        pile.last().map(|card| card.number).unwrap_or(0);
-                                    top_number != 10 && top.number == top_number + 1
-                                }
-                                None => false,
-                            };
-                            if accepts {
-                                is_valid = true;
-                                played_card = Some(top);
-                            }
-                        }
-                    }
-                }
-            }
-            ActionSource::Post { index } => {
-                let idx = *index as usize;
-                let post_piles_len = hidden.players[player_index].post_piles.len();
-                if idx < post_piles_len {
-                    let pile = &hidden.players[player_index].post_piles[idx];
-                    if let Some(top) = pile.last().cloned() {
-                        if top.id == card_id {
-                            let card_color = match top.color {
-                                dutch_blitz_core::Color::Blue => CardColor::Blue,
-                                dutch_blitz_core::Color::Red => CardColor::Red,
-                                dutch_blitz_core::Color::Yellow => CardColor::Yellow,
-                                dutch_blitz_core::Color::Green => CardColor::Green,
-                            };
-                            if card_color == target_color {
-                                dutch_index = match target_color {
-                                    CardColor::Blue => 0,
-                                    CardColor::Red => 1,
-                                    CardColor::Yellow => 2,
-                                    CardColor::Green => 3,
+        match &action {
+            GameAction::PlayToDutch {
+                source: play_source,
+                card_id: play_card_id,
+                target_color: play_target_color,
+            } => {
+                let card_id = play_card_id.clone();
+                let target_color = *play_target_color;
+                match play_source {
+                    ActionSource::Blitz => {
+                        let blitz_top = hidden.players[player_index].blitz.last().cloned();
+                        if let Some(top) = blitz_top {
+                            if top.id == card_id {
+                                let card_color = match top.color {
+                                    dutch_blitz_core::Color::Blue => CardColor::Blue,
+                                    dutch_blitz_core::Color::Red => CardColor::Red,
+                                    dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+                                    dutch_blitz_core::Color::Green => CardColor::Green,
                                 };
-                                let dutch = hidden.dutch_piles.get(dutch_index);
-                                let accepts = match dutch {
-                                    Some(pile) if pile.is_empty() => top.number == 1,
-                                    Some(pile) => {
-                                        let top_number =
-                                            pile.last().map(|card| card.number).unwrap_or(0);
-                                        top_number != 10 && top.number == top_number + 1
+                                if card_color == target_color {
+                                    dutch_index = match target_color {
+                                        CardColor::Blue => 0,
+                                        CardColor::Red => 1,
+                                        CardColor::Yellow => 2,
+                                        CardColor::Green => 3,
+                                    };
+                                    let pile = hidden.dutch_piles.get(dutch_index);
+                                    let accepts = match pile {
+                                        Some(pile) if pile.is_empty() => top.number == 1,
+                                        Some(pile) => {
+                                            let top_number =
+                                                pile.last().map(|card| card.number).unwrap_or(0);
+                                            top_number != 10 && top.number == top_number + 1
+                                        }
+                                        None => false,
+                                    };
+                                    if accepts {
+                                        is_valid = true;
+                                        played_card = Some(top);
                                     }
-                                    None => false,
-                                };
-                                if accepts {
-                                    is_valid = true;
-                                    played_card = Some(top);
-                                    source_post_index = Some(idx);
+                                }
+                            }
+                        }
+                    }
+                    ActionSource::Post { index } => {
+                        let idx = *index as usize;
+                        let post_piles_len = hidden.players[player_index].post_piles.len();
+                        if idx < post_piles_len {
+                            let pile = &hidden.players[player_index].post_piles[idx];
+                            if let Some(top) = pile.last().cloned() {
+                                if top.id == card_id {
+                                    let card_color = match top.color {
+                                        dutch_blitz_core::Color::Blue => CardColor::Blue,
+                                        dutch_blitz_core::Color::Red => CardColor::Red,
+                                        dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+                                        dutch_blitz_core::Color::Green => CardColor::Green,
+                                    };
+                                    if card_color == target_color {
+                                        dutch_index = match target_color {
+                                            CardColor::Blue => 0,
+                                            CardColor::Red => 1,
+                                            CardColor::Yellow => 2,
+                                            CardColor::Green => 3,
+                                        };
+                                        let dutch = hidden.dutch_piles.get(dutch_index);
+                                        let accepts = match dutch {
+                                            Some(pile) if pile.is_empty() => top.number == 1,
+                                            Some(pile) => {
+                                                let top_number = pile
+                                                    .last()
+                                                    .map(|card| card.number)
+                                                    .unwrap_or(0);
+                                                top_number != 10 && top.number == top_number + 1
+                                            }
+                                            None => false,
+                                        };
+                                        if accepts {
+                                            is_valid = true;
+                                            played_card = Some(top);
+                                            source_post_index = Some(idx);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ActionSource::Wood => {}
+                }
+            }
+            GameAction::MoveToPost {
+                source: move_source,
+                card_id: move_card_id,
+                target_post,
+            } => {
+                is_move = true;
+                let card_id = move_card_id.clone();
+                let target_post_val = *target_post;
+                move_target_post = Some(target_post_val);
+
+                let post_piles_len = hidden.players[player_index].post_piles.len();
+                let target_idx = target_post_val as usize;
+                if target_idx >= post_piles_len {
+                    // invalid
+                } else {
+                    let target_pile = &hidden.players[player_index].post_piles[target_idx];
+                    if target_pile.is_empty() {
+                        // invalid
+                    } else {
+                        if let Some(target_top) = target_pile.last().cloned() {
+                            // accessible top from source
+                            let source_top_opt = match move_source {
+                                ActionSource::Blitz => {
+                                    hidden.players[player_index].blitz.last().cloned()
+                                }
+                                ActionSource::Post { index } => {
+                                    let idx = *index as usize;
+                                    if idx < post_piles_len {
+                                        hidden.players[player_index].post_piles[idx].last().cloned()
+                                    } else {
+                                        None
+                                    }
+                                }
+                                ActionSource::Wood => {
+                                    hidden.players[player_index].wood.last().cloned()
+                                }
+                            };
+                            if let Some(top) = source_top_opt {
+                                if top.id == card_id {
+                                    // same post check
+                                    let same_post = match move_source {
+                                        ActionSource::Post { index } => {
+                                            *index as usize == target_idx
+                                        }
+                                        _ => false,
+                                    };
+                                    if !same_post {
+                                        let one_lower = top.number + 1 == target_top.number;
+                                        let alt_gender =
+                                            top.color.gender() != target_top.color.gender();
+                                        if one_lower && alt_gender {
+                                            is_valid = true;
+                                            played_card = Some(top);
+                                            move_target_index = Some(target_idx);
+                                            source_post_index = match move_source {
+                                                ActionSource::Post { index } => {
+                                                    Some(*index as usize)
+                                                }
+                                                _ => None,
+                                            };
+                                            // source_str set later
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            ActionSource::Wood => {
-                // Not implemented in this ticket.
             }
         }
 
@@ -481,29 +555,67 @@ impl GameSlot {
             }
         };
 
-        if let Some(idx) = source_post_index {
-            let player_state = &mut hidden.players[player_index];
-            player_state.post_piles[idx].pop();
-            // Refill the now-empty Post Pile from the Blitz top, if available.
-            if player_state.post_piles[idx].is_empty() && !player_state.blitz.is_empty() {
-                if let Some(refill) = player_state.blitz.pop() {
-                    player_state.post_piles[idx].push(refill);
-                    refilled = true;
+        if is_move {
+            // Remove the card from its source.
+            if let GameAction::MoveToPost {
+                source: move_source,
+                ..
+            } = &action
+            {
+                match move_source {
+                    ActionSource::Blitz => {
+                        let player_state = &mut hidden.players[player_index];
+                        player_state.blitz.pop();
+                    }
+                    ActionSource::Post { index } => {
+                        let idx = *index as usize;
+                        let player_state = &mut hidden.players[player_index];
+                        player_state.post_piles[idx].pop();
+                        // Refill the now-empty source Post Pile from the Blitz top.
+                        if player_state.post_piles[idx].is_empty() && !player_state.blitz.is_empty()
+                        {
+                            if let Some(refill) = player_state.blitz.pop() {
+                                player_state.post_piles[idx].push(refill);
+                                refilled = true;
+                            }
+                        }
+                    }
+                    ActionSource::Wood => {
+                        let player_state = &mut hidden.players[player_index];
+                        player_state.wood.pop();
+                    }
                 }
             }
+            // Append to the target Post Pile.
+            if let Some(tidx) = move_target_index {
+                let player_state = &mut hidden.players[player_index];
+                player_state.post_piles[tidx].push(played.clone());
+            }
         } else {
-            let player_state = &mut hidden.players[player_index];
-            player_state.blitz.pop();
+            // Play to Dutch.
+            if let Some(idx) = source_post_index {
+                let player_state = &mut hidden.players[player_index];
+                player_state.post_piles[idx].pop();
+                if player_state.post_piles[idx].is_empty() && !player_state.blitz.is_empty() {
+                    if let Some(refill) = player_state.blitz.pop() {
+                        player_state.post_piles[idx].push(refill);
+                        refilled = true;
+                    }
+                }
+            } else {
+                let player_state = &mut hidden.players[player_index];
+                player_state.blitz.pop();
+            }
+
+            if let Some(pile) = hidden.dutch_piles.get_mut(dutch_index) {
+                pile.push(played.clone());
+            } else {
+                // Should never happen after validation, but stay safe.
+                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+            }
         }
 
         let blitz_now_empty = hidden.players[player_index].blitz.is_empty();
-
-        if let Some(pile) = hidden.dutch_piles.get_mut(dutch_index) {
-            pile.push(played.clone());
-        } else {
-            // Should never happen after validation, but stay safe.
-            return Ok(self.cache_noop(&mut state, player_id, action_id, action));
-        }
 
         state.state_version += 1;
         state.view = build_view(self.game_id, &self.config, &state);
@@ -526,38 +638,80 @@ impl GameSlot {
             .map(|player| player.name.clone())
             .unwrap_or_default();
 
-        let color_name = match target_color {
+        let played_color = match played.color {
+            dutch_blitz_core::Color::Blue => CardColor::Blue,
+            dutch_blitz_core::Color::Red => CardColor::Red,
+            dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+            dutch_blitz_core::Color::Green => CardColor::Green,
+        };
+        let color_name = match played_color {
             CardColor::Blue => "Blue",
             CardColor::Red => "Red",
             CardColor::Yellow => "Yellow",
             CardColor::Green => "Green",
         };
-        let summary = format!(
-            "{} played {} {} to the {} Dutch Pile",
-            player_name, color_name, played.number, color_name
-        );
+        let summary = if is_move {
+            format!(
+                "{} moved {} {} to Post Pile {}",
+                player_name,
+                color_name,
+                played.number,
+                move_target_post.unwrap_or_default()
+            )
+        } else {
+            format!(
+                "{} played {} {} to the {} Dutch Pile",
+                player_name, color_name, played.number, color_name
+            )
+        };
 
         let public_card = PublicCard {
             id: played.id.clone(),
             owner: played.owner.clone(),
-            color: target_color,
+            color: played_color,
             number: played.number,
         };
 
-        let source_str = match &source {
-            ActionSource::Blitz => "blitz",
-            ActionSource::Post { .. } => "post",
-            ActionSource::Wood => "wood",
+        let (action_name, source_str) = match &action {
+            GameAction::PlayToDutch { source, .. } => (
+                "play_to_dutch",
+                match source {
+                    ActionSource::Blitz => "blitz",
+                    ActionSource::Post { .. } => "post",
+                    ActionSource::Wood => "wood",
+                },
+            ),
+            GameAction::MoveToPost { source, .. } => (
+                "move_to_post",
+                match source {
+                    ActionSource::Blitz => "blitz",
+                    ActionSource::Post { .. } => "post",
+                    ActionSource::Wood => "wood",
+                },
+            ),
         };
 
-        let mut details = serde_json::json!({
-            "action": "play_to_dutch",
-            "source": source_str,
-            "card": public_card,
-            "dutch_top": played.number,
-        });
+        let mut details = if is_move {
+            serde_json::json!({
+                "action": action_name,
+                "source": source_str,
+                "card": public_card,
+            })
+        } else {
+            serde_json::json!({
+                "action": action_name,
+                "source": source_str,
+                "card": public_card,
+                "dutch_top": played.number,
+            })
+        };
         if source_post_index.is_some() {
             details["refilled"] = serde_json::json!(refilled);
+        }
+        if is_move {
+            if let Some(t) = move_target_post {
+                details["target_post"] = serde_json::json!(t);
+            }
         }
 
         state.activity_seq += 1;

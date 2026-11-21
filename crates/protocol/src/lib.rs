@@ -345,6 +345,15 @@ pub enum GameAction {
         /// Target Dutch Pile color.
         target_color: CardColor,
     },
+    /// Move a card to one of the acting player's Post Piles.
+    MoveToPost {
+        /// Source of the card.
+        source: ActionSource,
+        /// Identifier of the card being moved.
+        card_id: String,
+        /// Zero-based index of the target Post Pile.
+        target_post: u8,
+    },
 }
 
 /// Source of a card for an action.

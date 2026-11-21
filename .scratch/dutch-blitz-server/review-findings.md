@@ -25,6 +25,22 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | --- | --- | --- | --- | --- | --- |
 | T7-ST-4 | nit | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. | `crates/server/src/game.rs` | Extract a helper `dutch_accepts(dutch, top) -> bool`. | Cleanup. |
 
+## Addressed in ticket 08 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T8-ST-1 | Standards (medium) | `target_pile.last().cloned().unwrap()` could panic on a violated invariant. (`game.rs`) | Replaced with `if let Some(target_top)` wrapping the validation. |
+| T8-ST-2 | Standards (low) | `move_target_post.unwrap_or(0)` relied on an implicit invariant in the summary. (`game.rs`) | Changed to `unwrap_or_default()`. |
+| T8-ST-3 | Standards (nit) | `target_post` was inserted into activity details twice. (`game.rs`) | Removed the duplicate insertion; kept a single conditional field. |
+
+## Deferred from ticket 08 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T8-ST-4 | medium | No `move_to_post` test coverage (validation, refill, round-end, hidden-info). | `crates/server/tests/actions.rs` | Add integration tests analogous to `play_to_dutch` cases. | Ticket 16 / test pass. |
+| T8-ST-5 | nice-to-have | `end_round` helper not extracted; duplicated round-end guard. | `crates/server/src/game.rs` | Extract `end_round(state, player_id)` when scoring lands. | Ticket 12. |
+| T8-ST-6 | nice-to-have | Wood source arm is effectively dead code until ticket 09. | `crates/server/src/game.rs` | Keep forward-compatible. | Ticket 09. |
+
 ## Addressed in ticket 06 review pass
 
 | ID | Axis | Finding | Resolution |
