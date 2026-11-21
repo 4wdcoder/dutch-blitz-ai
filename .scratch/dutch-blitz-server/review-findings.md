@@ -10,6 +10,21 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | ST-2 | Standards (should-fix) | `get_game` deep-cloned the view out of its `Arc` (`crates/server/src/handlers.rs`). | Handler now returns `Json<Arc<PublicGameView>>`; added serde `rc` feature in `crates/server/Cargo.toml`. |
 | SP-1 | Spec (nice-to-have) | Unrouted 404/405 returned Axum's empty-bodied responses, bypassing the documented error envelope (`README.md:90`, `DESIGN.md:231`). | Added `.fallback` → `route_not_found` envelope, a 405 envelope middleware (Axum does not route method mismatches to the fallback), two API tests, and both codes in the `DESIGN.md` stable-codes list. |
 
+## Addressed in ticket 07 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T7-ST-1 | Standards (nice-to-have) | Dead `source_is_blitz` variable retained with a `let _ = source_is_blitz;` suppression. (`game.rs`) | Removed the declaration, the Blitz-arm assignment, and the suppression; mutation path keys off `source_post_index`. |
+| T7-ST-2 | Standards (nice-to-have) | `pile.last().cloned().unwrap()` at the Post validation top and `player_state.blitz.pop().unwrap()` in the refill path could panic on a violated invariant. (`game.rs`) | Replaced with `if let Some(...)` so a violated invariant degrades to a no-op instead of panicking. |
+| T7-ST-3 | Standards (nit) | Wood arm left `source_str` at its initial value, mislabeling any future Wood play. (`game.rs`) | `source_str` is now derived from the source variant via a match, with `"wood"` for `ActionSource::Wood`. |
+| T7-SP-1 | Spec (nit) | Activity event for a Post-source play did not record whether a Blitz refill occurred. (`game.rs`) | Added `let mut refilled = false;`, set it `true` in the refill branch, and conditionally include a boolean `"refilled"` field in the activity details when the source was a Post Pile. |
+
+## Deferred from ticket 07 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T7-ST-4 | nit | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. | `crates/server/src/game.rs` | Extract a helper `dutch_accepts(dutch, top) -> bool`. | Cleanup. |
+
 ## Addressed in ticket 06 review pass
 
 | ID | Axis | Finding | Resolution |
