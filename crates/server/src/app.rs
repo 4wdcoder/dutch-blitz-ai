@@ -14,7 +14,7 @@ use axum::{
 use crate::{config::ServerConfig, error::ApiError, handlers, registry::GameRegistry};
 
 /// Shared application state.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppState {
     config: Arc<ServerConfig>,
     registry: GameRegistry,
@@ -50,6 +50,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/v1/games/{game_id}", get(handlers::get_game))
         .route("/v1/games/{game_id}/players", post(handlers::join_game))
         .route("/v1/games/{game_id}/start", post(handlers::start_game))
+        .route("/v1/games/{game_id}/actions", post(handlers::submit_action))
         .fallback(handlers::route_not_found)
         .layer(middleware::from_fn(log_requests))
         // Axum answers a path that exists with the wrong method with an empty-bodied

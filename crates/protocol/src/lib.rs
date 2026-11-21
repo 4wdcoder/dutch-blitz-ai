@@ -314,6 +314,54 @@ pub struct ErrorBody {
     pub message: String,
 }
 
+/// Request body for `POST /v1/games/{game_id}/actions`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActionRequest {
+    /// Client-generated idempotency key.
+    pub action_id: String,
+    /// The action to apply.
+    pub action: GameAction,
+}
+
+/// Response body for a submitted action, whether applied or a silent no-op.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ActionResponse {
+    /// State version after the request (unchanged for a silent no-op).
+    pub state_version: u64,
+    /// Public view after the request.
+    pub view: Arc<PublicGameView>,
+}
+
+/// One gameplay action.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GameAction {
+    /// Play a card to a shared Dutch Pile.
+    PlayToDutch {
+        /// Source of the card.
+        source: ActionSource,
+        /// Identifier of the card being played.
+        card_id: String,
+        /// Target Dutch Pile color.
+        target_color: CardColor,
+    },
+}
+
+/// Source of a card for an action.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "pile", rename_all = "snake_case")]
+pub enum ActionSource {
+    /// A Post Pile owned by the acting player.
+    Post {
+        /// Zero-based Post Pile index.
+        index: u8,
+    },
+    /// The acting player's Blitz top.
+    Blitz,
+    /// The acting player's visible Wood top.
+    Wood,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

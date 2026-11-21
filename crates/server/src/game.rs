@@ -9,17 +9,19 @@
 //! [`StartSignal::Started`] value that every waiting caller reads.
 
 use std::{
+    collections::{HashMap, VecDeque},
     sync::{Arc, RwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use dutch_blitz_core::{deal_round, GameConfig, HiddenGameState};
 use dutch_blitz_protocol::{
-    CardColor, DeckDesign, DutchPilesView, GamePhase, PlayerScoreView, PlayerView, PublicCard,
-    PublicGameView,
+    ActionSource, CardColor, DeckDesign, DutchPilesView, GameAction, GamePhase, PlayerScoreView,
+    PlayerView, PublicCard, PublicGameView,
 };
+use serde::Serialize;
 use thiserror::Error;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 use crate::registry::StoredGame;
@@ -101,6 +103,101 @@ pub struct StartRelease {
     pub started_at: String,
 }
 
+/// Result of submitting an action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionOutcome {
+    /// State version after the request (unchanged for a silent no-op).
+    pub state_version: u64,
+    /// Public view after the request.
+    pub view: Arc<PublicGameView>,
+}
+
+/// Errors returned when applying an action.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ActionError {
+    /// The bearer token does not belong to this game.
+    #[error("player token does not belong to this game")]
+    NotAPlayer,
+    /// The round is over.
+    #[error("the round is over")]
+    RoundOver,
+    /// The game is finished.
+    #[error("the game is finished")]
+    GameFinished,
+    /// The action id was reused with a different payload.
+    #[error("action id was reused with a different payload")]
+    ActionIdConflict,
+    /// The request is not valid in the current phase.
+    #[error("the request is not valid in the current phase")]
+    InvalidRequest,
+    /// Internal failure.
+    #[error("internal failure")]
+    Internal,
+}
+
+/// Public activity event broadcast to monitors.
+#[derive(Debug, Clone, Serialize)]
+pub struct ActivityEvent {
+    /// Monotonic sequence number within the game.
+    pub seq: u64,
+    /// RFC 3339 UTC timestamp.
+    pub ts: String,
+    /// Game identifier.
+    pub game_id: String,
+    /// Round number.
+    pub round: u32,
+    /// Event kind.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// State version at emission.
+    pub state_version: u64,
+    /// Acting player, when applicable.
+    pub player: Option<ActivityPlayer>,
+    /// Human-readable summary.
+    pub summary: String,
+    /// Public details.
+    pub details: serde_json::Value,
+}
+
+/// Acting player in an activity event.
+#[derive(Debug, Clone, Serialize)]
+pub struct ActivityPlayer {
+    /// Player identifier.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+}
+
+/// Per-action training-log record (public observations only).
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionRecord {
+    /// RFC 3339 UTC timestamp.
+    pub ts: String,
+    /// Round number.
+    pub round: u32,
+    /// State version before the action.
+    pub state_version_before: u64,
+    /// State version after the action.
+    pub state_version_after: u64,
+    /// Acting player identifier.
+    pub player_id: String,
+    /// Client action id.
+    pub action_id: String,
+    /// Requested action.
+    pub requested: GameAction,
+    /// Public view before the action.
+    pub observation_before: Arc<PublicGameView>,
+    /// Public view after the action.
+    pub observation_after: Arc<PublicGameView>,
+}
+
+#[derive(Clone)]
+struct CachedAction {
+    action: GameAction,
+    state_version: u64,
+    view: Arc<PublicGameView>,
+}
+
 /// One joined player's private record.
 #[derive(Debug, Clone)]
 struct PlayerRecord {
@@ -112,7 +209,6 @@ struct PlayerRecord {
 }
 
 /// Mutable state protected by the slot's lock.
-#[derive(Debug)]
 struct GameState {
     phase: GamePhase,
     round: u32,
@@ -122,15 +218,20 @@ struct GameState {
     registered: Vec<Uuid>,
     view: Arc<PublicGameView>,
     hidden: Option<HiddenGameState>,
+    blitzer: Option<Uuid>,
+    activity_seq: u64,
+    activity: VecDeque<ActivityEvent>,
+    action_records: VecDeque<ActionRecord>,
+    action_cache: HashMap<Uuid, VecDeque<(String, CachedAction)>>,
 }
 
 /// Shared handle to one game's state and start barrier.
-#[derive(Debug)]
 pub struct GameSlot {
     game_id: Uuid,
     config: GameConfig,
     state: RwLock<GameState>,
     start_tx: watch::Sender<StartSignal>,
+    activity_tx: broadcast::Sender<ActivityEvent>,
 }
 
 impl GameSlot {
@@ -142,6 +243,7 @@ impl GameSlot {
             config.target_score(),
         ));
         let (start_tx, _receiver) = watch::channel(StartSignal::Pending);
+        let (activity_tx, _) = broadcast::channel(1024);
 
         Self {
             game_id,
@@ -155,8 +257,14 @@ impl GameSlot {
                 registered: Vec::new(),
                 view,
                 hidden: None,
+                blitzer: None,
+                activity_seq: 0,
+                activity: VecDeque::new(),
+                action_records: VecDeque::new(),
+                action_cache: HashMap::new(),
             }),
             start_tx,
+            activity_tx,
         }
     }
 
@@ -188,6 +296,325 @@ impl GameSlot {
             .iter()
             .find(|player| player.token == token)
             .map(|player| player.player_id)
+    }
+
+    /// Applies one action for the given player.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ActionError`] for protocol or phase problems. A rule-invalid
+    /// move is not an error: it returns [`ActionOutcome`] with an unchanged
+    /// state version and no activity event.
+    pub fn apply_action(
+        &self,
+        player_id: Uuid,
+        action_id: String,
+        action: GameAction,
+    ) -> Result<ActionOutcome, ActionError> {
+        let mut state = self.lock_write();
+
+        if !state
+            .players
+            .iter()
+            .any(|player| player.player_id == player_id)
+        {
+            return Err(ActionError::NotAPlayer);
+        }
+
+        match state.phase {
+            GamePhase::InProgress => {}
+            GamePhase::RoundOver => return Err(ActionError::RoundOver),
+            GamePhase::Finished => return Err(ActionError::GameFinished),
+            _ => return Err(ActionError::InvalidRequest),
+        }
+
+        // Idempotency cache lookup.
+        let cache_entry = state
+            .action_cache
+            .entry(player_id)
+            .or_default()
+            .iter()
+            .find(|(cached_id, _)| cached_id == &action_id)
+            .map(|(_, cached)| cached.clone());
+
+        if let Some(cached) = cache_entry {
+            if cached.action != action {
+                return Err(ActionError::ActionIdConflict);
+            }
+            return Ok(ActionOutcome {
+                state_version: cached.state_version,
+                view: cached.view,
+            });
+        }
+
+        let before_view = Arc::clone(&state.view);
+        let before_version = state.state_version;
+
+        // Resolve the acting player's hidden state.
+        let hidden = match state.hidden.as_mut() {
+            Some(hidden) => hidden,
+            None => {
+                return Ok(self.cache_noop(
+                    &mut state,
+                    player_id,
+                    action_id,
+                    action,
+                    before_view,
+                    before_version,
+                ));
+            }
+        };
+
+        let player_index = match hidden
+            .players
+            .iter()
+            .position(|player| player.player_id == player_id.to_string())
+        {
+            Some(index) => index,
+            None => {
+                return Ok(self.cache_noop(
+                    &mut state,
+                    player_id,
+                    action_id,
+                    action,
+                    before_view,
+                    before_version,
+                ));
+            }
+        };
+
+        // Only Blitz -> Dutch plays are supported in this ticket.
+        let (source, card_id, target_color) = match &action {
+            GameAction::PlayToDutch {
+                source,
+                card_id,
+                target_color,
+            } => (source.clone(), card_id.clone(), *target_color),
+        };
+
+        let valid_source = matches!(source, ActionSource::Blitz);
+        let player_state = &mut hidden.players[player_index];
+        let blitz_top = player_state.blitz.last().cloned();
+
+        let mut played_card: Option<dutch_blitz_core::Card> = None;
+        let mut dutch_index = 0usize;
+        let mut is_valid = false;
+
+        if valid_source {
+            if let Some(top) = blitz_top {
+                if top.id == card_id {
+                    let card_color = match top.color {
+                        dutch_blitz_core::Color::Blue => CardColor::Blue,
+                        dutch_blitz_core::Color::Red => CardColor::Red,
+                        dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+                        dutch_blitz_core::Color::Green => CardColor::Green,
+                    };
+                    if card_color == target_color {
+                        dutch_index = match target_color {
+                            CardColor::Blue => 0,
+                            CardColor::Red => 1,
+                            CardColor::Yellow => 2,
+                            CardColor::Green => 3,
+                        };
+                        let pile = hidden.dutch_piles.get(dutch_index);
+                        let accepts = match pile {
+                            Some(pile) if pile.is_empty() => top.number == 1,
+                            Some(pile) => {
+                                let top_number = pile.last().map(|card| card.number).unwrap_or(0);
+                                top_number != 10 && top.number == top_number + 1
+                            }
+                            None => false,
+                        };
+                        if accepts {
+                            is_valid = true;
+                            played_card = Some(top);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !is_valid {
+            return Ok(self.cache_noop(
+                &mut state,
+                player_id,
+                action_id,
+                action,
+                before_view,
+                before_version,
+            ));
+        }
+
+        // Apply the mutation.
+        let played = played_card.expect("valid play has a card");
+        let player_state = &mut hidden.players[player_index];
+        player_state.blitz.pop();
+        let blitz_now_empty = player_state.blitz.is_empty();
+
+        if let Some(pile) = hidden.dutch_piles.get_mut(dutch_index) {
+            pile.push(played.clone());
+        } else {
+            // Should never happen after validation, but stay safe.
+            return Ok(self.cache_noop(
+                &mut state,
+                player_id,
+                action_id,
+                action,
+                before_view,
+                before_version,
+            ));
+        }
+
+        state.state_version += 1;
+        state.view = build_view(self.game_id, &self.config, &state);
+
+        // Round-end guard: if Blitz is now empty, end the round.
+        if blitz_now_empty {
+            state.phase = GamePhase::RoundOver;
+            state.blitzer = Some(player_id);
+            state.view = build_view(self.game_id, &self.config, &state);
+        }
+
+        let after_view = Arc::clone(&state.view);
+        let after_version = state.state_version;
+
+        // Emit activity event.
+        let player_name = state
+            .players
+            .iter()
+            .find(|player| player.player_id == player_id)
+            .map(|player| player.name.clone())
+            .unwrap_or_default();
+
+        let color_name = match target_color {
+            CardColor::Blue => "Blue",
+            CardColor::Red => "Red",
+            CardColor::Yellow => "Yellow",
+            CardColor::Green => "Green",
+        };
+        let summary = format!(
+            "{} played {} {} to the {} Dutch Pile",
+            player_name, color_name, played.number, color_name
+        );
+
+        let public_card = PublicCard {
+            id: played.id.clone(),
+            owner: played.owner.clone(),
+            color: target_color,
+            number: played.number,
+        };
+
+        state.activity_seq += 1;
+        let event = ActivityEvent {
+            seq: state.activity_seq,
+            ts: rfc3339_now(),
+            game_id: self.game_id.to_string(),
+            round: state.round,
+            kind: "action".to_owned(),
+            state_version: after_version,
+            player: Some(ActivityPlayer {
+                id: player_id.to_string(),
+                name: player_name.clone(),
+            }),
+            summary,
+            details: serde_json::json!({
+                "action": "play_to_dutch",
+                "source": "blitz",
+                "card": public_card,
+                "dutch_top": played.number,
+            }),
+        };
+        state.activity.push_back(event.clone());
+        if state.activity.len() > 1024 {
+            state.activity.pop_front();
+        }
+        let _ = self.activity_tx.send(event);
+
+        // Action record (public observations only).
+        let record = ActionRecord {
+            ts: rfc3339_now(),
+            round: state.round,
+            state_version_before: before_version,
+            state_version_after: after_version,
+            player_id: player_id.to_string(),
+            action_id: action_id.clone(),
+            requested: action.clone(),
+            observation_before: before_view,
+            observation_after: Arc::clone(&after_view),
+        };
+        state.action_records.push_back(record);
+        if state.action_records.len() > 1024 {
+            state.action_records.pop_front();
+        }
+
+        // Cache the response.
+        let cache = state.action_cache.entry(player_id).or_default();
+        cache.push_back((
+            action_id,
+            CachedAction {
+                action,
+                state_version: after_version,
+                view: Arc::clone(&after_view),
+            },
+        ));
+        if cache.len() > 256 {
+            cache.pop_front();
+        }
+
+        Ok(ActionOutcome {
+            state_version: after_version,
+            view: after_view,
+        })
+    }
+
+    fn cache_noop(
+        &self,
+        state: &mut GameState,
+        player_id: Uuid,
+        action_id: String,
+        action: GameAction,
+        before_view: Arc<PublicGameView>,
+        before_version: u64,
+    ) -> ActionOutcome {
+        // state unchanged
+        let view = Arc::clone(&state.view);
+        let version = state.state_version;
+
+        let cache = state.action_cache.entry(player_id).or_default();
+        cache.push_back((
+            action_id,
+            CachedAction {
+                action,
+                state_version: version,
+                view: Arc::clone(&view),
+            },
+        ));
+        if cache.len() > 256 {
+            cache.pop_front();
+        }
+
+        let _ = before_view;
+        let _ = before_version;
+
+        ActionOutcome {
+            state_version: version,
+            view,
+        }
+    }
+
+    /// Returns recent activity events (oldest first).
+    pub fn activity(&self) -> Vec<ActivityEvent> {
+        self.lock_read().activity.iter().cloned().collect()
+    }
+
+    /// Returns recent per-action records (oldest first).
+    pub fn action_records(&self) -> Vec<ActionRecord> {
+        self.lock_read().action_records.iter().cloned().collect()
+    }
+
+    /// Subscribes to the live activity broadcast.
+    pub fn subscribe_activity(&self) -> broadcast::Receiver<ActivityEvent> {
+        self.activity_tx.subscribe()
     }
 
     /// Returns the IDs of the hidden (below-top) Blitz cards for every player.
@@ -493,7 +920,7 @@ fn build_view(game_id: Uuid, config: &GameConfig, state: &GameState) -> Arc<Publ
         scores,
         dutch_piles,
         players,
-        blitzer: None,
+        blitzer: state.blitzer.map(|id| id.to_string()),
         winners: Vec::new(),
     })
 }

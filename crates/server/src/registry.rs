@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::game::GameSlot;
 
 /// Thread-safe registry of games created in this process.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GameRegistry {
     games: Arc<RwLock<HashMap<Uuid, Arc<GameSlot>>>>,
 }

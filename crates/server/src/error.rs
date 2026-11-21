@@ -115,6 +115,24 @@ impl ApiError {
         }
     }
 
+    /// Returns a 409 error with the `round_over` code.
+    pub fn round_over(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "round_over",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 409 error with the `action_id_conflict` code.
+    pub fn action_id_conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "action_id_conflict",
+            message: message.into(),
+        }
+    }
+
     /// Returns a 500 error with the `internal` code.
     pub fn internal(message: impl Into<String>) -> Self {
         Self {

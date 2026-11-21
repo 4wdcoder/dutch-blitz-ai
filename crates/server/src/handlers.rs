@@ -9,8 +9,9 @@ use axum::{
 };
 use dutch_blitz_core::{GameConfig, DEFAULT_TARGET_SCORE};
 use dutch_blitz_protocol::{
-    CreateGameRequest, CreateGameResponse, DerivedConfig, GamePhase, HealthResponse, HealthStatus,
-    JoinGameRequest, JoinGameResponse, PublicGameView, StartGameResponse,
+    ActionRequest, ActionResponse, CreateGameRequest, CreateGameResponse, DerivedConfig, GamePhase,
+    HealthResponse, HealthStatus, JoinGameRequest, JoinGameResponse, PublicGameView,
+    StartGameResponse,
 };
 use uuid::Uuid;
 
@@ -18,7 +19,7 @@ use crate::{
     app::AppState,
     config::ServerConfig,
     error::ApiError,
-    game::{JoinError, StartError},
+    game::{ActionError, JoinError, StartError},
 };
 
 /// Returns service liveness.
@@ -180,6 +181,45 @@ pub async fn start_game(
         you: you.to_string(),
         started_at: outcome.started_at,
         state_version: outcome.view.state_version,
+        view: outcome.view,
+    }))
+}
+
+/// Submits one action for the authenticated player.
+pub async fn submit_action(
+    Path(raw_game_id): Path<String>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<ActionRequest>, JsonRejection>,
+) -> Result<Json<ActionResponse>, ApiError> {
+    let request = request
+        .map_err(|rejection| ApiError::bad_request(rejection.to_string()))?
+        .0;
+    let game_id = parse_game_id(&raw_game_id)?;
+    let token = bearer_token(&headers)
+        .ok_or_else(|| ApiError::not_a_player("missing or malformed bearer token"))?;
+    let slot = state
+        .registry()
+        .get_slot(game_id)
+        .ok_or_else(|| ApiError::not_found(format!("game {game_id} was not found")))?;
+
+    let player_id = slot
+        .player_id_for_token(token)
+        .ok_or_else(|| ApiError::not_a_player("player token does not belong to this game"))?;
+
+    let outcome = slot
+        .apply_action(player_id, request.action_id, request.action)
+        .map_err(|error| match error {
+            ActionError::NotAPlayer => ApiError::not_a_player(error.to_string()),
+            ActionError::RoundOver => ApiError::round_over(error.to_string()),
+            ActionError::GameFinished => ApiError::game_finished(error.to_string()),
+            ActionError::ActionIdConflict => ApiError::action_id_conflict(error.to_string()),
+            ActionError::InvalidRequest => ApiError::bad_request(error.to_string()),
+            ActionError::Internal => ApiError::internal(error.to_string()),
+        })?;
+
+    Ok(Json(ActionResponse {
+        state_version: outcome.state_version,
         view: outcome.view,
     }))
 }

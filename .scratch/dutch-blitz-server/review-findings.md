@@ -10,6 +10,25 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | ST-2 | Standards (should-fix) | `get_game` deep-cloned the view out of its `Arc` (`crates/server/src/handlers.rs`). | Handler now returns `Json<Arc<PublicGameView>>`; added serde `rc` feature in `crates/server/Cargo.toml`. |
 | SP-1 | Spec (nice-to-have) | Unrouted 404/405 returned Axum's empty-bodied responses, bypassing the documented error envelope (`README.md:90`, `DESIGN.md:231`). | Added `.fallback` → `route_not_found` envelope, a 405 envelope middleware (Axum does not route method mismatches to the fallback), two API tests, and both codes in the `DESIGN.md` stable-codes list. |
 
+## Addressed in ticket 05 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T5-ST-1 | Standards (should-fix) | Unchecked indexing into `hidden.dutch_piles` on the request path could panic. (`game.rs`) | Switched to `.get()`/`.get_mut()` with a fallback; a missing pile makes the play a silent no-op. |
+| T5-SP-1 | Spec (should-fix) | Blitzer identity was dropped on a Blitz-empty round end (`blitzer: None` in `build_view`). (`game.rs`) | Added `blitzer: Option<Uuid>` to `GameState`, set it when Blitz empties, and populate `PublicGameView.blitzer` from it. |
+
+## Deferred from ticket 05 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T5-ST-2 | nice-to-have | `cache_noop` accepts and discards `before_view`/`before_version`. | `crates/server/src/game.rs` | Remove the two params and update call sites, or use them to record the unchanged observation. | Ticket 06 / cleanup. |
+| T5-ST-3 | nice-to-have | Ring-buffer sizes (activity 1024, action cache 256) are hardcoded instead of `DBZ_ACTIVITY_BUFFER`/`DBZ_ACTION_CACHE`. | `crates/server/src/game.rs` | Wire through `ServerConfig` with zero-rejection validation, or document fixed defaults. | Ticket 16. |
+| T5-ST-4 | nit | `ActionError::Internal` is defined and mapped but never produced. | `crates/server/src/game.rs`, `handlers.rs` | Remove the dead arm or keep for future use. | Cleanup. |
+| T5-ST-5 | nit | README status line still says "Tickets 01–04". | `README.md` | Update to reflect ticket 05. | Ticket 16 / docs. |
+| T5-SP-2 | nice-to-have | Configurable buffer sizes from DESIGN.md §10 not implemented. | `crates/server/src/game.rs` | Same as T5-ST-3. | Ticket 16. |
+| T5-SP-3 | nice-to-have | No conflicting-payload 409 test; silent-no-op test checks only state_version, not absence of activity/record. | `crates/server/tests/actions.rs` | Add a conflict case and assert `slot.activity()`/`action_records()` unchanged after an invalid play. | Ticket 06 / 16. |
+| T5-SP-4 | nit | `ActionSource::Post`/`Wood` and other `GameAction` variants declared but unimplemented (intentional for ticket 05 scope). | `crates/protocol/src/lib.rs`, `game.rs` | Implement in tickets 07/09. | Tickets 07, 09. |
+
 ## Addressed in ticket 04 review pass
 
 | ID | Axis | Finding | Resolution |

@@ -12,3 +12,7 @@
 - [ ] A rule-invalid play returns the current view with an unchanged state version and no reason, log record, or monitor event.
 - [ ] No hidden card data appears in public views, activity events, or per-action log observations.
 - [ ] Formatting, lint, and workspace tests pass.
+
+## Comments
+
+- **Rusty-reviewer pass 1** (two-axis review): verdict "fit for user verification", no blockers. User-approved subset addressed: T5-ST-1 (safe dutch_piles indexing), T5-SP-1 (blitzer tracking on Blitz-empty round end). Checks re-run: fmt/clippy clean, 44 tests passed. Remaining findings backlogged in `.scratch/dutch-blitz-server/review-findings.md`.
