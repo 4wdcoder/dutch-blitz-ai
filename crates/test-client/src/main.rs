@@ -159,7 +159,7 @@ fn run(cli: Cli) -> Result<(), ClientError> {
 
 fn print_join(joined: &JoinGameResponse) {
     println!(
-        "joined: player_id={} seat={} deck_design={:?}",
+        "JOINED: player_id={} seat={} deck_design={:?}",
         joined.player_id, joined.seat, joined.deck_design
     );
 }
@@ -175,7 +175,7 @@ fn print_view(view: &PublicGameView, you: &str) {
 
     if let Some(me) = view.players.iter().find(|player| player.player_id == you) {
         println!(
-            "you: player_id={} name={} seat={} deck={:?} hand={} blitz={} ({}) wood={} ({}) posts=[{}]",
+            "YOU: player_id={} name={} seat={} deck={:?} hand={} blitz={} ({}) wood={} ({}) posts=[{}]",
             me.player_id,
             me.name,
             me.seat,
@@ -189,7 +189,7 @@ fn print_view(view: &PublicGameView, you: &str) {
         );
     }
 
-    println!("players:");
+    println!("PLAYERS:");
     for player in &view.players {
         println!(
             "  {} {} seat={} {:?} hand={} blitz={} ({}) wood={} ({}) posts=[{}]",
@@ -207,7 +207,7 @@ fn print_view(view: &PublicGameView, you: &str) {
     }
 
     println!(
-        "dutch: blue top={} complete={} | red top={} complete={} | yellow top={} complete={} | green top={} complete={}",
+        "DUTCH: blue top={} complete={} | red top={} complete={} | yellow top={} complete={} | green top={} complete={}",
         opt_u8(view.dutch_piles.blue.top),
         view.dutch_piles.blue.complete,
         opt_u8(view.dutch_piles.red.top),
@@ -229,14 +229,14 @@ fn print_view(view: &PublicGameView, you: &str) {
                 )
             })
             .collect();
-        println!("scores: {}", scores.join(", "));
+        println!("SCORES: {}", scores.join(", "));
     }
 
     if let Some(blitzer) = &view.blitzer {
-        println!("blitzer: {blitzer}");
+        println!("BLITZER: {blitzer}");
     }
     if !view.winners.is_empty() {
-        println!("winners: {}", view.winners.join(", "));
+        println!("WINNER: {}", view.winners.join(", "));
     }
 }
 

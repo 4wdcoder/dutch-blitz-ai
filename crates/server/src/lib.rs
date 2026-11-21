@@ -13,7 +13,10 @@ pub use crate::{
     app::{build_app, AppState},
     config::{ConfigError, ServerConfig},
     error::ApiError,
-    game::{GameSlot, JoinError, StartError, StartOutcome},
+    game::{
+        ActionError, ActionOutcome, ActionRecord, ActivityEvent, GameSlot, JoinError, StartError,
+        StartOutcome,
+    },
     registry::{GameRegistry, StoredGame},
 };
 

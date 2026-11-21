@@ -2,8 +2,8 @@
 
 Server-authoritative REST API skeleton for Dutch Blitz.
 
-Current status: **M0 / ticket 01 — create and inspect a game only**. No players can join, no cards
-are dealt, and no gameplay actions are implemented.
+Current status: **Tickets 01–04 — lobby, deterministic deal, start barrier, and print-only test client**.
+Gameplay actions, monitoring, and later milestones remain deferred.
 
 ## Workspace layout
 
@@ -12,7 +12,7 @@ are dealt, and no gameplay actions are implemented.
 | `crates/core` | Pure, validated game configuration; no HTTP, Tokio, or I/O |
 | `crates/protocol` | JSON request/response DTOs shared by server and clients |
 | `crates/server` | Axum HTTP server, in-memory registry, runtime configuration, tracing |
-| `crates/test-client` | Placeholder binary reserved for the M1 print-only client |
+| `crates/test-client` | Print-only CLI client that creates or joins a game, starts it, and polls public state |
 
 ## Run
 
@@ -100,6 +100,18 @@ Errors use a stable envelope:
 
 Codes currently used are `invalid_request` (400) and `game_not_found` (404).
 
+## Test client
+
+Run the print-only client against a running server:
+
+```sh
+cargo run -p dutch-blitz-test-client -- --server http://127.0.0.1:8080 --create --name Alice --players 4
+# In other terminals, join with the printed game id:
+cargo run -p dutch-blitz-test-client -- --server http://127.0.0.1:8080 --join <game-id> --name Bob
+```
+
+The client never submits gameplay actions; it prints only public state.
+
 ## Checks
 
 Run all acceptance checks:
@@ -118,5 +130,5 @@ cargo test --workspace
 
 ## Deferred
 
-Joins, dealing, the start barrier, actions, activity/SSE, the monitor page, training logs, scoring,
-and the functional test client are intentionally deferred to later milestones.
+Actions, activity/SSE, the monitor page, training logs, and scoring are intentionally deferred to
+later milestones. The print-only test client is implemented in `crates/test-client`.

@@ -193,7 +193,9 @@ pub struct ActionRecord {
 
 #[derive(Clone)]
 struct CachedAction {
-    action: GameAction,
+    /// Canonical JSON of the action payload, used for conflict detection on
+    /// duplicate `action_id`s (DESIGN.md §4.6).
+    payload_json: String,
     state_version: u64,
     view: Arc<PublicGameView>,
 }
@@ -328,6 +330,9 @@ impl GameSlot {
             _ => return Err(ActionError::InvalidRequest),
         }
 
+        // Canonical payload JSON for conflict detection (DESIGN.md §4.6).
+        let payload_json = serde_json::to_string(&action).unwrap_or_default();
+
         // Idempotency cache lookup.
         let cache_entry = state
             .action_cache
@@ -338,7 +343,7 @@ impl GameSlot {
             .map(|(_, cached)| cached.clone());
 
         if let Some(cached) = cache_entry {
-            if cached.action != action {
+            if cached.payload_json != payload_json {
                 return Err(ActionError::ActionIdConflict);
             }
             return Ok(ActionOutcome {
@@ -354,14 +359,7 @@ impl GameSlot {
         let hidden = match state.hidden.as_mut() {
             Some(hidden) => hidden,
             None => {
-                return Ok(self.cache_noop(
-                    &mut state,
-                    player_id,
-                    action_id,
-                    action,
-                    before_view,
-                    before_version,
-                ));
+                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
             }
         };
 
@@ -372,14 +370,7 @@ impl GameSlot {
         {
             Some(index) => index,
             None => {
-                return Ok(self.cache_noop(
-                    &mut state,
-                    player_id,
-                    action_id,
-                    action,
-                    before_view,
-                    before_version,
-                ));
+                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
             }
         };
 
@@ -435,18 +426,16 @@ impl GameSlot {
         }
 
         if !is_valid {
-            return Ok(self.cache_noop(
-                &mut state,
-                player_id,
-                action_id,
-                action,
-                before_view,
-                before_version,
-            ));
+            return Ok(self.cache_noop(&mut state, player_id, action_id, action));
         }
 
         // Apply the mutation.
-        let played = played_card.expect("valid play has a card");
+        let played = match played_card {
+            Some(card) => card,
+            None => {
+                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+            }
+        };
         let player_state = &mut hidden.players[player_index];
         player_state.blitz.pop();
         let blitz_now_empty = player_state.blitz.is_empty();
@@ -455,14 +444,7 @@ impl GameSlot {
             pile.push(played.clone());
         } else {
             // Should never happen after validation, but stay safe.
-            return Ok(self.cache_noop(
-                &mut state,
-                player_id,
-                action_id,
-                action,
-                before_view,
-                before_version,
-            ));
+            return Ok(self.cache_noop(&mut state, player_id, action_id, action));
         }
 
         state.state_version += 1;
@@ -552,7 +534,7 @@ impl GameSlot {
         cache.push_back((
             action_id,
             CachedAction {
-                action,
+                payload_json,
                 state_version: after_version,
                 view: Arc::clone(&after_view),
             },
@@ -573,18 +555,17 @@ impl GameSlot {
         player_id: Uuid,
         action_id: String,
         action: GameAction,
-        before_view: Arc<PublicGameView>,
-        before_version: u64,
     ) -> ActionOutcome {
         // state unchanged
         let view = Arc::clone(&state.view);
         let version = state.state_version;
+        let payload_json = serde_json::to_string(&action).unwrap_or_default();
 
         let cache = state.action_cache.entry(player_id).or_default();
         cache.push_back((
             action_id,
             CachedAction {
-                action,
+                payload_json,
                 state_version: version,
                 view: Arc::clone(&view),
             },
@@ -592,9 +573,6 @@ impl GameSlot {
         if cache.len() > 256 {
             cache.pop_front();
         }
-
-        let _ = before_view;
-        let _ = before_version;
 
         ActionOutcome {
             state_version: version,
@@ -669,8 +647,7 @@ impl GameSlot {
         let seat = state.players.len() as u8;
         let player_id = Uuid::new_v4();
         let token = Uuid::new_v4();
-        let deck_design =
-            DeckDesign::for_seat(seat).expect("seat is below the configured player count");
+        let deck_design = DeckDesign::for_seat(seat).unwrap_or(DeckDesign::Pump);
         state.players.push(PlayerRecord {
             player_id,
             name,

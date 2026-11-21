@@ -12,3 +12,7 @@
 - [ ] State versions are monotonic and activity and log records contain only applied actions.
 - [ ] No hidden card data appears in public surfaces.
 - [ ] Formatting, lint, and workspace tests pass.
+
+## Comments
+
+- **Rusty-reviewer pass 1** (two-axis review): verdict "fit for user verification", no blockers. User-approved subset addressed: T6-ST-2 (canonical payload JSON idempotency), T6-ST-3 (`expect` removal on request paths), T6-SP-4 (no-op activity/record assertion), T6-SP-6 (loser blitz top unchanged), T6-ST-1 (`cache_noop` dead params removed). Checks re-run: fmt/clippy clean, 48 tests passed. Remaining findings (per-player in-flight semaphore, RwLock contention, hardcoded buffers, dead `ActionError::Internal`, README status, empty-Blitz/both-invalid race tests) backlogged in `.scratch/dutch-blitz-server/review-findings.md`.

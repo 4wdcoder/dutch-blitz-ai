@@ -10,6 +10,30 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | ST-2 | Standards (should-fix) | `get_game` deep-cloned the view out of its `Arc` (`crates/server/src/handlers.rs`). | Handler now returns `Json<Arc<PublicGameView>>`; added serde `rc` feature in `crates/server/Cargo.toml`. |
 | SP-1 | Spec (nice-to-have) | Unrouted 404/405 returned Axum's empty-bodied responses, bypassing the documented error envelope (`README.md:90`, `DESIGN.md:231`). | Added `.fallback` → `route_not_found` envelope, a 405 envelope middleware (Axum does not route method mismatches to the fallback), two API tests, and both codes in the `DESIGN.md` stable-codes list. |
 
+## Addressed in ticket 06 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T6-ST-2 | Standards (should-fix) | Idempotency cache compared deserialized `GameAction` values instead of canonical payload JSON. (`game.rs`) | Added `payload_json: String` to `CachedAction`; canonical JSON computed via `serde_json::to_string`, stored, and compared as strings. Mismatch returns `ActionError::ActionIdConflict`. |
+| T6-ST-3 | Standards (should-fix) | `expect` used on request paths (`played_card.expect`, `DeckDesign::for_seat(...).expect`). (`game.rs`) | Replaced `played_card.expect` with a `match` returning a no-op; `DeckDesign::for_seat` now uses `unwrap_or(DeckDesign::Pump)`. |
+| T6-SP-4 | Spec (should-fix) | No-op plays produce no activity event/record was not asserted. (`concurrency.rs`) | `invalid_play_is_a_silent_noop_and_records_no_activity` asserts `slot.activity()` and `slot.action_records()` unchanged. |
+| T6-SP-6 | Spec (nice-to-have) | Race outcome for the loser only partially covered. (`concurrency.rs`) | `concurrent_plays_for_the_same_dutch_card_apply_exactly_once` now also asserts the loser's blitz top is unchanged. |
+| T6-ST-1 | Standards (nice-to-have) | `cache_noop` accepted and discarded `before_view`/`before_version`. (`game.rs`) | Removed both parameters and updated all five call sites; recomputed payload JSON inside `cache_noop`. |
+
+## Deferred from ticket 06 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+
+| T6-ST-4 | nice-to-have | Per-game `std::sync::RwLock` held across async handlers can stall Tokio workers. | `crates/server/src/game.rs` | Migrate to `tokio::sync::RwLock` or the per-game actor. | Ticket 16 / actor migration. |
+| T6-ST-5 | nit | Ring-buffer capacities hardcoded (1024/256) instead of `DBZ_ACTIVITY_BUFFER`/`DBZ_ACTION_CACHE`. | `crates/server/src/game.rs` | Wire through `ServerConfig` with zero-rejection validation, or document fixed defaults. | Ticket 16. |
+| T6-ST-6 | nit | `ActionError::Internal` defined and mapped but never produced. | `game.rs`, `handlers.rs` | Remove dead arm or keep for future use. | Cleanup. |
+| T6-ST-7 | nit | README status line still says "Tickets 01–04". | `README.md` | Update to reflect current milestone. | Ticket 16 / docs. |
+| T6-SP-1 | should-fix (deferred) | "At most one in-flight action per player" not enforced via a per-player semaphore. | `registry.rs`, `game.rs` | Add per-`(game,player)` async mutex, or document that the per-game lock satisfies it. | Ticket 16. (Per-game lock already serializes within a game.) |
+| T6-SP-3 | nice-to-have | Empty-Blitz race and both-invalid race not covered. | `crates/server/tests/concurrency.rs` | Add tests for two players racing to empty Blitz and for two invalid plays racing. | Ticket 06 / 16. |
+| T6-SP-5 | nice-to-have | Race outcome for the loser only partially covered (blitz top now asserted). | `crates/server/tests/concurrency.rs` | Already addressed for blitz top; further coverage optional. | Ticket 16. |
+| T6-SP-7 | nit | `ActionSource::Post`/`Wood` and other `GameAction` variants declared but unimplemented. | `protocol/src/lib.rs`, `game.rs` | Implement in tickets 07/09. | Tickets 07, 09. |
+
 ## Addressed in ticket 05 review pass
 
 | ID | Axis | Finding | Resolution |
