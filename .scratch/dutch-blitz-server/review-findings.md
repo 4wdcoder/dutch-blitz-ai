@@ -25,6 +25,19 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | --- | --- | --- | --- | --- | --- |
 | T7-ST-4 | nit | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. | `crates/server/src/game.rs` | Extract a helper `dutch_accepts(dutch, top) -> bool`. | Cleanup. |
 
+## Addressed in ticket 09 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T9-ST-1 | Standards (nit) | DealWood activity details omitted the `source` field. (`game.rs`) | Added `"source": "hand"` to the DealWood details JSON. |
+
+## Deferred from ticket 09 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T9-ST-2 | medium | No test coverage for DealWood / Wood-source play and move. | `crates/server/tests/actions.rs` | Add integration tests for deal count, top ordering, empty-hand no-op, Wood-to-Dutch/Post reveal, hidden-card safety, retry. | Ticket 16 / test pass. |
+| T9-ST-3 | low | DealWood duplicates the activity/log/cache finalization block. | `crates/server/src/game.rs` | Extract a shared finalization helper. | Cleanup. |
+
 ## Addressed in ticket 08 review pass
 
 | ID | Axis | Finding | Resolution |

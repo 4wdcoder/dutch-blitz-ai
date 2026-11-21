@@ -354,6 +354,8 @@ pub enum GameAction {
         /// Zero-based index of the target Post Pile.
         target_post: u8,
     },
+    /// Deal the next group of cards from hand onto the Wood Pile.
+    DealWood,
 }
 
 /// Source of a card for an action.

@@ -374,10 +374,101 @@ impl GameSlot {
             }
         };
 
+        // DealWood is handled as its own action path.
+        if let GameAction::DealWood = &action {
+            let hand_len = hidden.players[player_index].hand.len();
+            if hand_len == 0 {
+                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+            }
+            let count = hand_len.min(3);
+            {
+                let player_state = &mut hidden.players[player_index];
+                for _ in 0..count {
+                    if let Some(card) = player_state.hand.pop() {
+                        player_state.wood.push(card);
+                    }
+                }
+            }
+
+            state.state_version += 1;
+            state.view = build_view(self.game_id, &self.config, &state);
+
+            let after_view = Arc::clone(&state.view);
+            let after_version = state.state_version;
+
+            let player_name = state
+                .players
+                .iter()
+                .find(|player| player.player_id == player_id)
+                .map(|player| player.name.clone())
+                .unwrap_or_default();
+
+            state.activity_seq += 1;
+            let event = ActivityEvent {
+                seq: state.activity_seq,
+                ts: rfc3339_now(),
+                game_id: self.game_id.to_string(),
+                round: state.round,
+                kind: "action".to_owned(),
+                state_version: after_version,
+                player: Some(ActivityPlayer {
+                    id: player_id.to_string(),
+                    name: player_name.clone(),
+                }),
+                summary: format!("{} dealt {} cards to Wood", player_name, count),
+                details: serde_json::json!({
+                    "action": "deal_wood",
+                    "source": "hand",
+                    "count": count,
+                }),
+            };
+            state.activity.push_back(event.clone());
+            if state.activity.len() > 1024 {
+                state.activity.pop_front();
+            }
+            let _ = self.activity_tx.send(event);
+
+            let record = ActionRecord {
+                ts: rfc3339_now(),
+                round: state.round,
+                state_version_before: before_version,
+                state_version_after: after_version,
+                player_id: player_id.to_string(),
+                action_id: action_id.clone(),
+                requested: action.clone(),
+                observation_before: before_view,
+                observation_after: Arc::clone(&after_view),
+            };
+            state.action_records.push_back(record);
+            if state.action_records.len() > 1024 {
+                state.action_records.pop_front();
+            }
+
+            let payload_json = serde_json::to_string(&action).unwrap_or_default();
+            let cache = state.action_cache.entry(player_id).or_default();
+            cache.push_back((
+                action_id,
+                CachedAction {
+                    payload_json,
+                    state_version: after_version,
+                    view: Arc::clone(&after_view),
+                },
+            ));
+            if cache.len() > 256 {
+                cache.pop_front();
+            }
+
+            return Ok(ActionOutcome {
+                state_version: after_version,
+                view: after_view,
+            });
+        }
+
         let mut played_card: Option<dutch_blitz_core::Card> = None;
         let mut dutch_index = 0usize;
         let mut is_valid = false;
         let mut source_post_index: Option<usize> = None;
+        let mut source_wood = false;
         let mut refilled = false;
         let mut is_move = false;
         let mut move_target_post: Option<u8> = None;
@@ -469,8 +560,46 @@ impl GameSlot {
                             }
                         }
                     }
-                    ActionSource::Wood => {}
+                    ActionSource::Wood => {
+                        let wood_top = hidden.players[player_index].wood.last().cloned();
+                        if let Some(top) = wood_top {
+                            if top.id == card_id {
+                                let card_color = match top.color {
+                                    dutch_blitz_core::Color::Blue => CardColor::Blue,
+                                    dutch_blitz_core::Color::Red => CardColor::Red,
+                                    dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+                                    dutch_blitz_core::Color::Green => CardColor::Green,
+                                };
+                                if card_color == target_color {
+                                    dutch_index = match target_color {
+                                        CardColor::Blue => 0,
+                                        CardColor::Red => 1,
+                                        CardColor::Yellow => 2,
+                                        CardColor::Green => 3,
+                                    };
+                                    let pile = hidden.dutch_piles.get(dutch_index);
+                                    let accepts = match pile {
+                                        Some(pile) if pile.is_empty() => top.number == 1,
+                                        Some(pile) => {
+                                            let top_number =
+                                                pile.last().map(|card| card.number).unwrap_or(0);
+                                            top_number != 10 && top.number == top_number + 1
+                                        }
+                                        None => false,
+                                    };
+                                    if accepts {
+                                        is_valid = true;
+                                        played_card = Some(top);
+                                        source_wood = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+            GameAction::DealWood => {
+                // Handled by the early return above.
             }
             GameAction::MoveToPost {
                 source: move_source,
@@ -602,6 +731,9 @@ impl GameSlot {
                         refilled = true;
                     }
                 }
+            } else if source_wood {
+                let player_state = &mut hidden.players[player_index];
+                player_state.wood.pop();
             } else {
                 let player_state = &mut hidden.players[player_index];
                 player_state.blitz.pop();
@@ -673,6 +805,7 @@ impl GameSlot {
         };
 
         let (action_name, source_str) = match &action {
+            GameAction::DealWood => ("deal_wood", "hand"),
             GameAction::PlayToDutch { source, .. } => (
                 "play_to_dutch",
                 match source {
