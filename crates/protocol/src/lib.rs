@@ -356,6 +356,8 @@ pub enum GameAction {
     },
     /// Deal the next group of cards from hand onto the Wood Pile.
     DealWood,
+    /// Recycle the Wood Pile into a new hand.
+    RecycleHand,
 }
 
 /// Source of a card for an action.

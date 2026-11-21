@@ -25,6 +25,19 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | --- | --- | --- | --- | --- | --- |
 | T7-ST-4 | nit | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. | `crates/server/src/game.rs` | Extract a helper `dutch_accepts(dutch, top) -> bool`. | Cleanup. |
 
+## Addressed in ticket 10 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T10-ST-1 | Standards (medium) | Recycle cloned the entire Wood Pile then cleared it instead of moving storage. (`game.rs`) | Replaced with `std::mem::take(&mut player_state.wood)`. |
+
+## Deferred from ticket 10 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T10-ST-2 | medium | No test coverage for recycle behaviour. | `crates/server/tests/actions.rs` | Add integration tests for legality, order preservation, subsequent deals, hidden-info safety, idempotency. | Ticket 16 / test pass. |
+| T10-SP-1 | high | M4 acceptance criteria for recycle remain unverified without tests. | `crates/server/tests/actions.rs` | Same as above. | Ticket 16 / test pass. |
+
 ## Addressed in ticket 09 review pass
 
 | ID | Axis | Finding | Resolution |

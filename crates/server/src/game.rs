@@ -464,6 +464,100 @@ impl GameSlot {
             });
         }
 
+        // RecycleHand is handled as its own action path.
+        if let GameAction::RecycleHand = &action {
+            let hand_empty = hidden.players[player_index].hand.is_empty();
+            let wood_nonempty = !hidden.players[player_index].wood.is_empty();
+            if !(hand_empty && wood_nonempty) {
+                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+            }
+
+            {
+                let player_state = &mut hidden.players[player_index];
+                player_state.hand = std::mem::take(&mut player_state.wood);
+            }
+
+            state.state_version += 1;
+            state.view = build_view(self.game_id, &self.config, &state);
+
+            let after_view = Arc::clone(&state.view);
+            let after_version = state.state_version;
+
+            let player_name = state
+                .players
+                .iter()
+                .find(|player| player.player_id == player_id)
+                .map(|player| player.name.clone())
+                .unwrap_or_default();
+
+            let wood_count_before = before_view
+                .players
+                .iter()
+                .find(|p| p.player_id == player_id.to_string())
+                .map(|p| p.wood_count)
+                .unwrap_or(0);
+
+            state.activity_seq += 1;
+            let event = ActivityEvent {
+                seq: state.activity_seq,
+                ts: rfc3339_now(),
+                game_id: self.game_id.to_string(),
+                round: state.round,
+                kind: "action".to_owned(),
+                state_version: after_version,
+                player: Some(ActivityPlayer {
+                    id: player_id.to_string(),
+                    name: player_name.clone(),
+                }),
+                summary: format!("{} recycled their Wood Pile", player_name),
+                details: serde_json::json!({
+                    "action": "recycle_hand",
+                    "source": "wood",
+                    "count": wood_count_before,
+                }),
+            };
+            state.activity.push_back(event.clone());
+            if state.activity.len() > 1024 {
+                state.activity.pop_front();
+            }
+            let _ = self.activity_tx.send(event);
+
+            let record = ActionRecord {
+                ts: rfc3339_now(),
+                round: state.round,
+                state_version_before: before_version,
+                state_version_after: after_version,
+                player_id: player_id.to_string(),
+                action_id: action_id.clone(),
+                requested: action.clone(),
+                observation_before: before_view,
+                observation_after: Arc::clone(&after_view),
+            };
+            state.action_records.push_back(record);
+            if state.action_records.len() > 1024 {
+                state.action_records.pop_front();
+            }
+
+            let payload_json = serde_json::to_string(&action).unwrap_or_default();
+            let cache = state.action_cache.entry(player_id).or_default();
+            cache.push_back((
+                action_id,
+                CachedAction {
+                    payload_json,
+                    state_version: after_version,
+                    view: Arc::clone(&after_view),
+                },
+            ));
+            if cache.len() > 256 {
+                cache.pop_front();
+            }
+
+            return Ok(ActionOutcome {
+                state_version: after_version,
+                view: after_view,
+            });
+        }
+
         let mut played_card: Option<dutch_blitz_core::Card> = None;
         let mut dutch_index = 0usize;
         let mut is_valid = false;
@@ -599,6 +693,9 @@ impl GameSlot {
                 }
             }
             GameAction::DealWood => {
+                // Handled by the early return above.
+            }
+            GameAction::RecycleHand => {
                 // Handled by the early return above.
             }
             GameAction::MoveToPost {
@@ -806,6 +903,7 @@ impl GameSlot {
 
         let (action_name, source_str) = match &action {
             GameAction::DealWood => ("deal_wood", "hand"),
+            GameAction::RecycleHand => ("recycle_hand", "wood"),
             GameAction::PlayToDutch { source, .. } => (
                 "play_to_dutch",
                 match source {
