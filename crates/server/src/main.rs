@@ -33,6 +33,7 @@ async fn main() -> Result<()> {
         log_dir = %config.log_dir().display(),
         start_timeout_ms = config.start_timeout().as_millis(),
         stall_grace_ms = config.stall_grace().as_millis(),
+        players = config.players(),
         seed_configured = config.default_seed().is_some(),
         "server starting"
     );

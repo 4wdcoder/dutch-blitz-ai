@@ -18,6 +18,7 @@ use crate::{config::ServerConfig, error::ApiError, handlers, registry::GameRegis
 pub struct AppState {
     config: Arc<ServerConfig>,
     registry: GameRegistry,
+    lobby: Arc<tokio::sync::Mutex<Option<uuid::Uuid>>>,
 }
 
 impl AppState {
@@ -26,6 +27,7 @@ impl AppState {
         Self {
             config: Arc::new(config),
             registry,
+            lobby: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 
@@ -38,6 +40,11 @@ impl AppState {
     pub const fn registry(&self) -> &GameRegistry {
         &self.registry
     }
+
+    /// Returns the handle to the current implicit lobby, if any.
+    pub fn lobby(&self) -> Arc<tokio::sync::Mutex<Option<uuid::Uuid>>> {
+        Arc::clone(&self.lobby)
+    }
 }
 
 /// Builds the HTTP router.
@@ -46,6 +53,7 @@ impl AppState {
 pub fn build_app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(handlers::health))
+        .route("/v1/join", post(handlers::join_lobby))
         .route("/v1/games", post(handlers::create_game))
         .route("/v1/games/{game_id}", get(handlers::get_game))
         .route("/v1/games/{game_id}/me", get(handlers::get_me))

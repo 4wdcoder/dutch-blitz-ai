@@ -19,6 +19,7 @@ fn app_with_timeout(start_timeout_ms: u64) -> Router {
         None,
         start_timeout_ms,
         1_000,
+        4,
     )
     .expect("valid test config");
     build_app(AppState::new(config, GameRegistry::new()))
@@ -446,6 +447,7 @@ async fn public_views_expose_no_tokens_or_card_data_after_join_and_start() {
         None,
         5_000,
         1_000,
+        4,
     )
     .expect("valid test config");
     let app = build_app(AppState::new(config, registry.clone()));
@@ -537,4 +539,85 @@ async fn join_requires_a_name_field() {
         json_body(response).await["error"]["code"],
         "invalid_request"
     );
+}
+
+fn app_with_players(players: u8, start_timeout_ms: u64) -> Router {
+    let config = ServerConfig::from_parts(
+        "127.0.0.1:0".parse().expect("valid test bind address"),
+        std::path::PathBuf::from("logs"),
+        None,
+        start_timeout_ms,
+        1_000,
+        players,
+    )
+    .expect("valid test config");
+    build_app(AppState::new(config, GameRegistry::new()))
+}
+
+async fn join_lobby(app: &Router, name: &str) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/join")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"name": name}).to_string()))
+                .expect("valid join request"),
+        )
+        .await
+        .expect("router should respond");
+    let status = response.status();
+    let body = json_body(response).await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn lobby_join_creates_one_game_for_two_players() {
+    let app = app_with_players(2, 30_000);
+
+    let (status1, body1) = join_lobby(&app, "Alice").await;
+    assert_eq!(status1, StatusCode::CREATED);
+    let game_id1 = body1["game_id"].as_str().unwrap().to_string();
+    assert_eq!(body1["seat"], 0);
+    let token1 = body1["player_token"].as_str().unwrap().to_string();
+
+    let (status2, body2) = join_lobby(&app, "Bob").await;
+    assert_eq!(status2, StatusCode::CREATED);
+    let game_id2 = body2["game_id"].as_str().unwrap().to_string();
+    assert_eq!(game_id1, game_id2);
+    assert_eq!(body2["seat"], 1);
+
+    // Roster is full: phase should be ready.
+    let view_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{game_id1}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    assert_eq!(view_response.status(), StatusCode::OK);
+    let view = json_body(view_response).await;
+    assert_eq!(view["phase"], "ready");
+
+    // /me works with the returned token.
+    let me_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{game_id1}/me"))
+                .header("authorization", format!("Bearer {token1}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    assert_eq!(me_response.status(), StatusCode::OK);
+    let me = json_body(me_response).await;
+    assert_eq!(me["you"], body1["player_id"]);
 }

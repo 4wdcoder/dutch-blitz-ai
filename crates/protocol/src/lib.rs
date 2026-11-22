@@ -4,6 +4,7 @@
 //! dealt before the start barrier, and hidden cards are never public.
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Request body for `POST /v1/games`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -65,7 +66,30 @@ pub struct JoinGameResponse {
     pub deck_design: DeckDesign,
 }
 
-use std::sync::Arc;
+/// Request body for `POST /v1/join` (server-configured lobby).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JoinLobbyRequest {
+    /// Display-only player name; names need not be unique.
+    pub name: String,
+}
+
+/// Response body for a successful `POST /v1/join`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JoinLobbyResponse {
+    /// Game identifier of the lobby the player joined.
+    pub game_id: String,
+    /// Unique player identifier.
+    pub player_id: String,
+    /// Opaque bearer token required by authenticated endpoints.
+    ///
+    /// The token is returned only here. It must never appear in public views,
+    /// activity events, or logs.
+    pub player_token: String,
+    /// Zero-based seat in join order.
+    pub seat: u8,
+    /// Deck design assigned from the seat.
+    pub deck_design: DeckDesign,
+}
 
 /// Response body for `GET /v1/games/{game_id}/me`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

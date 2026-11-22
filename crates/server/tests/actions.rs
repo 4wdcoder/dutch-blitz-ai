@@ -17,6 +17,7 @@ fn app_with_seed(seed: u64) -> Router {
         Some(seed),
         5_000,
         1_000,
+        4,
     )
     .expect("valid test config");
     build_app(AppState::new(config, GameRegistry::new()))
@@ -291,6 +292,7 @@ async fn no_hidden_card_data_in_action_response() {
         Some(6),
         5_000,
         1_000,
+        4,
     )
     .expect("valid test config");
     let app = build_app(AppState::new(config, registry.clone()));

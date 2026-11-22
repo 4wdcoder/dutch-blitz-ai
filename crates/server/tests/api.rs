@@ -15,6 +15,7 @@ fn test_config() -> ServerConfig {
         None,
         30_000,
         1_000,
+        4,
     )
     .expect("valid test config")
 }
@@ -313,6 +314,7 @@ async fn create_game_uses_configured_default_seed_when_request_omits_seed() {
         Some(4242),
         30_000,
         1_000,
+        4,
     )
     .expect("valid config");
     let app = build_app(AppState::new(config, registry.clone()));

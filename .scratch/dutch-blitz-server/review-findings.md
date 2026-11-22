@@ -24,6 +24,17 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 17 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T17-ST-1 | Standards (low) | Redundant validation and discarded binding in `create_implicit_lobby`. (`handlers.rs`) | Collapsed to a single `GameConfig::new` with `default_seed().unwrap_or_else(generated_seed)`. |
+| T17-ST-2 | Standards (medium) | No tests for `POST /v1/join`. (`join_start.rs`) | Added `lobby_join_creates_one_game_for_two_players`. |
+| T17-ST-3 | Standards (nit) | Misplaced `use std::sync::Arc` in protocol. (`protocol/src/lib.rs`) | Moved to the top import block. |
+| T17-SP-1 | Spec (high) | Lobby reuse created a second lobby instead of returning `game_full`/`not_accepting_players`. (`handlers.rs`) | Reuse only while `Waiting`; finished games yield a fresh lobby; other phases fall through to the join, which maps the error. |
+| T17-SP-2 | Spec (medium) | Retry loop created orphan lobbies and hid the full-case error. (`handlers.rs`) | Removed the loop; single pass propagates the mapped `JoinError`. |
+| T17-SP-3 | Spec (nit) | Internal ticket reference in a public doc comment. (`handlers.rs`) | Replaced with a behaviour description. |
+
 ## Deferred from ticket 16 review
 
 | ID | Severity | Finding | Location | Suggested fix | Suggested pickup |

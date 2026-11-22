@@ -19,6 +19,7 @@ fn app_with_seed(seed: u64) -> Arc<Router> {
         Some(seed),
         5_000,
         1_000,
+        4,
     )
     .expect("valid test config");
     Arc::new(build_app(AppState::new(config, GameRegistry::new())))
@@ -285,6 +286,7 @@ async fn invalid_play_is_a_silent_noop_and_records_no_activity() {
         Some(6),
         5_000,
         1_000,
+        4,
     )
     .expect("valid test config");
     let app = Arc::new(build_app(AppState::new(config, registry.clone())));

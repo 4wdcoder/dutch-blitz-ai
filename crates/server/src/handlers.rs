@@ -10,8 +10,8 @@ use axum::{
 use dutch_blitz_core::{GameConfig, DEFAULT_TARGET_SCORE};
 use dutch_blitz_protocol::{
     ActionRequest, ActionResponse, CreateGameRequest, CreateGameResponse, DerivedConfig, GamePhase,
-    HealthResponse, HealthStatus, JoinGameRequest, JoinGameResponse, MeResponse, PublicGameView,
-    StartGameResponse,
+    HealthResponse, HealthStatus, JoinGameRequest, JoinGameResponse, JoinLobbyRequest,
+    JoinLobbyResponse, MeResponse, PublicGameView, StartGameResponse,
 };
 use uuid::Uuid;
 
@@ -79,6 +79,91 @@ pub async fn create_game(
     };
 
     Ok((StatusCode::CREATED, Json(response)))
+}
+
+/// Joins the server-configured lobby, creating it on the first call.
+///
+/// The lobby is created lazily from the server configuration and reused while
+/// it is still waiting for players; full or started lobbies are not reused.
+pub async fn join_lobby(
+    State(state): State<AppState>,
+    request: Result<Json<JoinLobbyRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<JoinLobbyResponse>), ApiError> {
+    let request = request
+        .map_err(|rejection| ApiError::bad_request(rejection.to_string()))?
+        .0;
+
+    let lobby_handle = state.lobby();
+    let mut lobby_guard = lobby_handle.lock().await;
+
+    // Pick the lobby to join. Reuse it only while it is still waiting for
+    // players; a finished game yields a fresh lobby, and any other phase
+    // (ready / in progress / between rounds) is left alone so the join below
+    // surfaces the appropriate game_full / not_accepting_players error.
+    let game_id = match *lobby_guard {
+        Some(id) => {
+            let view = state.registry().get(id).map(|stored| stored.view());
+            match view {
+                Some(view) if view.phase == GamePhase::Waiting => id,
+                Some(view) if view.phase == GamePhase::Finished => {
+                    let new_id = create_implicit_lobby(&state)?;
+                    *lobby_guard = Some(new_id);
+                    new_id
+                }
+                _ => id,
+            }
+        }
+        None => {
+            let new_id = create_implicit_lobby(&state)?;
+            *lobby_guard = Some(new_id);
+            new_id
+        }
+    };
+
+    let slot = state
+        .registry()
+        .get_slot(game_id)
+        .ok_or_else(|| ApiError::internal("lobby game was not found"))?;
+
+    match slot.join(request.name.clone()) {
+        Ok(outcome) => {
+            tracing::info!(
+                game_id = %game_id,
+                player_id = %outcome.player_id,
+                seat = outcome.seat,
+                deck_design = ?outcome.deck_design,
+                "player joined implicit lobby"
+            );
+            Ok((
+                StatusCode::CREATED,
+                Json(JoinLobbyResponse {
+                    game_id: game_id.to_string(),
+                    player_id: outcome.player_id.to_string(),
+                    player_token: outcome.token.to_string(),
+                    seat: outcome.seat,
+                    deck_design: outcome.deck_design,
+                }),
+            ))
+        }
+        Err(error) => Err(match error {
+            JoinError::GameFull => ApiError::game_full("game is full"),
+            JoinError::NotAcceptingPlayers => {
+                ApiError::not_accepting_players("game is not accepting players")
+            }
+        }),
+    }
+}
+
+/// Creates a new implicit lobby from server configuration and returns its id.
+fn create_implicit_lobby(state: &AppState) -> Result<uuid::Uuid, ApiError> {
+    let seed = state.config().default_seed().unwrap_or_else(generated_seed);
+    let config = GameConfig::new(state.config().players(), DEFAULT_TARGET_SCORE, Some(seed))
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+
+    let record = state
+        .registry()
+        .create(config, Some(state.config().stall_grace()));
+    Ok(record.game_id())
 }
 
 /// Query parameters for the activity endpoint.

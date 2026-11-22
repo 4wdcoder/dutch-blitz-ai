@@ -13,6 +13,12 @@ pub enum ConfigError {
         /// Name of the invalid setting.
         name: &'static str,
     },
+    /// The configured player count is outside the supported range.
+    #[error("players must be between 2 and 4, got {value}")]
+    InvalidPlayers {
+        /// The invalid value.
+        value: u8,
+    },
     /// Command-line parsing failed.
     #[error("invalid command-line arguments: {message}")]
     CommandLine {
@@ -29,6 +35,7 @@ pub struct ServerConfig {
     default_seed: Option<u64>,
     start_timeout: Duration,
     stall_grace: Duration,
+    players: u8,
 }
 
 impl ServerConfig {
@@ -43,6 +50,7 @@ impl ServerConfig {
         default_seed: Option<u64>,
         start_timeout_ms: u64,
         stall_grace_ms: u64,
+        players: u8,
     ) -> Result<Self, ConfigError> {
         if start_timeout_ms == 0 {
             return Err(ConfigError::ZeroDuration {
@@ -54,6 +62,9 @@ impl ServerConfig {
                 name: "stall_grace_ms",
             });
         }
+        if !(2..=4).contains(&players) {
+            return Err(ConfigError::InvalidPlayers { value: players });
+        }
 
         Ok(Self {
             bind,
@@ -61,6 +72,7 @@ impl ServerConfig {
             default_seed,
             start_timeout: Duration::from_millis(start_timeout_ms),
             stall_grace: Duration::from_millis(stall_grace_ms),
+            players,
         })
     }
 
@@ -87,6 +99,11 @@ impl ServerConfig {
     /// Returns the stall grace period.
     pub fn stall_grace(&self) -> Duration {
         self.stall_grace
+    }
+
+    /// Returns the configured number of players for the implicit lobby.
+    pub const fn players(&self) -> u8 {
+        self.players
     }
 }
 
@@ -155,5 +172,12 @@ mod tests {
             config_from_args(&["--not-a-real-flag"]).expect_err("unknown flag should be rejected");
 
         assert!(matches!(error, ConfigError::CommandLine { .. }));
+    }
+
+    #[test]
+    fn config_rejects_invalid_players() {
+        let error = config_from_args(&["--players", "5"]).expect_err("invalid player count");
+
+        assert_eq!(error, ConfigError::InvalidPlayers { value: 5 });
     }
 }

@@ -43,6 +43,10 @@ pub struct Cli {
     /// Grace period before stall rotation in milliseconds.
     #[arg(long, env = "DBZ_STALL_GRACE_MS", default_value_t = 1_000)]
     pub stall_grace_ms: u64,
+
+    /// Number of players in the server-configured lobby.
+    #[arg(long, env = "DBZ_PLAYERS", default_value_t = 4)]
+    pub players: u8,
 }
 
 impl TryFrom<Cli> for ServerConfig {
@@ -55,6 +59,7 @@ impl TryFrom<Cli> for ServerConfig {
             cli.seed,
             cli.start_timeout_ms,
             cli.stall_grace_ms,
+            cli.players,
         )
     }
 }
