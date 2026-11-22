@@ -222,6 +222,7 @@ struct GameState {
     hidden: Option<HiddenGameState>,
     blitzer: Option<Uuid>,
     winners: Vec<Uuid>,
+    replaying: bool,
     cumulative_scores: Vec<i32>,
     round_scores: Vec<i32>,
     stall_epoch: u64,
@@ -279,6 +280,7 @@ impl GameSlot {
                 hidden: None,
                 blitzer: None,
                 winners: Vec::new(),
+                replaying: false,
                 cumulative_scores: Vec::new(),
                 round_scores: Vec::new(),
                 stall_epoch: 0,
@@ -645,10 +647,19 @@ impl GameSlot {
 
             let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
             let epoch = state.stall_epoch;
-            self.maybe_schedule_stall(epoch, has_legal);
+            if !state.replaying {
+                self.maybe_schedule_stall(epoch, has_legal);
+            }
 
             let after_view = Arc::clone(&state.view);
             let after_version = state.state_version;
+
+            if state.replaying {
+                return Ok(ActionOutcome {
+                    state_version: after_version,
+                    view: after_view,
+                });
+            }
 
             let player_name = state
                 .players
@@ -752,10 +763,19 @@ impl GameSlot {
 
             let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
             let epoch = state.stall_epoch;
-            self.maybe_schedule_stall(epoch, has_legal);
+            if !state.replaying {
+                self.maybe_schedule_stall(epoch, has_legal);
+            }
 
             let after_view = Arc::clone(&state.view);
             let after_version = state.state_version;
+
+            if state.replaying {
+                return Ok(ActionOutcome {
+                    state_version: after_version,
+                    view: after_view,
+                });
+            }
 
             let player_name = state
                 .players
@@ -1142,7 +1162,7 @@ impl GameSlot {
 
         let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
         let epoch = state.stall_epoch;
-        if !blitz_now_empty {
+        if !blitz_now_empty && !state.replaying {
             self.maybe_schedule_stall(epoch, has_legal);
         }
 
@@ -1259,6 +1279,13 @@ impl GameSlot {
 
         let after_view = Arc::clone(&state.view);
         let after_version = state.state_version;
+
+        if state.replaying {
+            return Ok(ActionOutcome {
+                state_version: after_version,
+                view: after_view,
+            });
+        }
 
         // Emit activity event.
         let player_name = state
@@ -1433,6 +1460,125 @@ impl GameSlot {
             state_version: version,
             view,
         }
+    }
+
+    /// Loads a round-start hidden snapshot into this slot for replay.
+    ///
+    /// Returns an error if any player id in the snapshot is not a valid UUID.
+    pub fn load_hidden_state(
+        &self,
+        hidden: dutch_blitz_core::HiddenGameState,
+    ) -> Result<(), String> {
+        // Validate player ids up front.
+        for hp in &hidden.players {
+            Uuid::parse_str(&hp.player_id).map_err(|err| err.to_string())?;
+        }
+
+        let mut state = self.lock_write();
+        state.phase = GamePhase::InProgress;
+        state.round = hidden.round;
+        state.hidden = Some(hidden.clone());
+        state.blitzer = None;
+        state.winners = Vec::new();
+        state.replaying = true;
+        state.stall_epoch = 0;
+        state.stall_rotation_count = 0;
+        state.stall_cycle_length = 1;
+
+        // Clear stale buffers/cache from earlier runs.
+        state.activity.clear();
+        state.action_records.clear();
+        state.action_cache.clear();
+        state.activity_seq = 0;
+        state.registered.clear();
+
+        let player_infos: Vec<(Uuid, String, u8)> = state
+            .hidden
+            .as_ref()
+            .map(|h| {
+                h.players
+                    .iter()
+                    .map(|hp| {
+                        (
+                            Uuid::parse_str(&hp.player_id).unwrap(),
+                            hp.player_id.clone(),
+                            hp.seat,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        state.players.clear();
+        state.cumulative_scores.clear();
+        state.round_scores.clear();
+        for (pid, name, seat) in player_infos {
+            state.players.push(PlayerRecord {
+                player_id: pid,
+                name,
+                seat,
+                deck_design: DeckDesign::for_seat(seat).unwrap_or(DeckDesign::Pump),
+                token: Uuid::nil(),
+            });
+            state.cumulative_scores.push(0);
+            state.round_scores.push(0);
+        }
+
+        state.state_version = 0;
+        state.started_at = None;
+        state.view = build_view(self.game_id, &self.config, &state);
+        Ok(())
+    }
+
+    /// Replays a sequence of logged actions on top of a round-start hidden
+    /// snapshot and returns the computed public view after each action.
+    ///
+    /// Returns an error with a diagnostic if an action cannot be applied.
+    pub fn replay(
+        &self,
+        hidden_start: dutch_blitz_core::HiddenGameState,
+        actions: &[(String, String, GameAction)],
+    ) -> Result<Vec<Arc<PublicGameView>>, String> {
+        self.load_hidden_state(hidden_start)?;
+        let mut views = Vec::with_capacity(actions.len());
+        for (player_id, action_id, action) in actions {
+            let pid = Uuid::parse_str(player_id).map_err(|err| err.to_string())?;
+            match self.apply_action(pid, action_id.clone(), action.clone()) {
+                Ok(outcome) => views.push(outcome.view),
+                Err(err) => {
+                    return Err(format!(
+                        "replay failed for player {player_id} action {action_id}: {err}"
+                    ))
+                }
+            }
+        }
+        Ok(views)
+    }
+
+    /// Replays and verifies that each computed view matches the expected
+    /// public after-view. Returns a diagnostic on the first mismatch.
+    pub fn replay_verify(
+        &self,
+        hidden_start: dutch_blitz_core::HiddenGameState,
+        actions: &[(String, String, GameAction)],
+        expected_after: &[Arc<PublicGameView>],
+    ) -> Result<(), String> {
+        let actual = self.replay(hidden_start, actions)?;
+        for (index, (got, want)) in actual.iter().zip(expected_after.iter()).enumerate() {
+            if got != want {
+                return Err(format!(
+                    "replay mismatch at action {index}: computed view differs from logged after-view"
+                ));
+            }
+        }
+        if actual.len() != expected_after.len() {
+            return Err(format!(
+                "replay length mismatch: {} computed vs {} expected",
+                actual.len(),
+                expected_after.len()
+            ));
+        }
+        Ok(())
     }
 
     /// Returns recent activity events (oldest first).
@@ -1623,7 +1769,9 @@ impl GameSlot {
 
                 let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
                 let epoch = state.stall_epoch;
-                self.maybe_schedule_stall(epoch, has_legal);
+                if !state.replaying {
+                    self.maybe_schedule_stall(epoch, has_legal);
+                }
 
                 tracing::info!(
                     game_id = %self.game_id,

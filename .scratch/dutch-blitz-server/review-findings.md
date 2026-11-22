@@ -25,6 +25,31 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | --- | --- | --- | --- | --- | --- |
 | T7-ST-4 | nit | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. | `crates/server/src/game.rs` | Extract a helper `dutch_accepts(dutch, top) -> bool`. | Cleanup. |
 
+## Addressed in ticket 14 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T14-ST-1 | Standards (medium) | Stale buffers/cache not cleared on load. (`game.rs`) | `load_hidden_state` clears activity, action_records, action_cache, activity_seq, registered. |
+| T14-ST-2 | Standards (medium) | Roster hardcoded Pump deck design and player-id names. (`game.rs`) | Deck design derived via `DeckDesign::for_seat`; names remain id (snapshot has no names). |
+| T14-ST-3 | Standards (medium) | Invalid player ids silently filtered. (`game.rs`) | `load_hidden_state` now returns `Result` and errors on invalid UUID. |
+| T14-ST-4 | Standards (medium) | Replay inherited side effects (activity, logs, broadcasts, stall). (`game.rs`) | Added `replaying` flag; side effects and stall scheduling suppressed during replay. |
+| T14-ST-5 | Standards (low) | `replay_verify` zip-before-length and terse diagnostic. (`game.rs`) | Length checked first; mismatch message names index. |
+| T14-ST-6 | Standards (low) | `registered` not cleared on load. (`game.rs`) | Cleared in `load_hidden_state`. |
+| T14-SP-4 | Spec (medium) | Replay exposed hidden data via side effects. (`game.rs`) | Side effects suppressed via `replaying` flag. |
+| T14-SP-6 | Spec (medium) | Idempotency cache not cleared on load. (`game.rs`) | `action_cache` cleared. |
+
+## Deferred from ticket 14 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T14-ST-7 | nit | `load_hidden_state` clones hidden snapshot. | `crates/server/src/game.rs` | Move/read needed fields before storing. | Cleanup. |
+| T14-ST-8 | low | No unit tests for replay methods. | `crates/server/src/game.rs` | Add replay-focused tests. | Ticket 16 / test pass. |
+| T14-SP-1 | high | state_version and started_at reset to 0/None, mismatching logged views. | `crates/server/src/game.rs` | Carry metadata in snapshot or params. | Ticket 14 follow-up. |
+| T14-SP-2 | high | Roster metadata (names/deck designs) not faithful. | `crates/server/src/game.rs` | Reconstruct from round-start public view. | Ticket 14 follow-up. |
+| T14-SP-3 | medium | Mismatch diagnostic lacks field-level details. | `crates/server/src/game.rs` | Include differing fields/values. | Ticket 14 follow-up. |
+| T14-SP-5 | high | Cumulative scores reset to 0, breaking multi-round replay. | `crates/server/src/game.rs` | Initialize from round-start snapshot. | Ticket 14 follow-up. |
+| T14-SP-7 | low | No replay tests. | `crates/server/tests/` | Add tests. | Ticket 16 / test pass. |
+
 ## Addressed in ticket 13 review pass
 
 | ID | Axis | Finding | Resolution |
