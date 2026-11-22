@@ -24,6 +24,16 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 20 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T20-ST-1 | Standards (high) | Unused `mut` in test binding broke clippy. (`join_start.rs`) | Removed `mut`. |
+| T20-SP-1 | Spec (medium) | Clippy lint gate red. (`join_start.rs`) | Fixed via T20-ST-1. |
+| T20-SP-2 | Spec (medium) | No explicit-vs-implicit race test. (`join_start.rs`) | Added `lobby_concurrent_explicit_vs_implicit_final_seat`. |
+| T20-SP-3 | Spec (low) | Final-seat test did not check roster size. (`join_start.rs`) | Added roster size assertion. |
+| T20-SP-4 | Spec (low) | No-`join_id` concurrent path untested. (`join_start.rs`) | Added `lobby_concurrent_first_joins_no_join_id`. |
+
 ## Addressed in ticket 19 review pass
 
 | ID | Axis | Finding | Resolution |

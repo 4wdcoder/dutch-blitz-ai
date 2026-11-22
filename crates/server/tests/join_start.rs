@@ -752,7 +752,7 @@ async fn lobby_started_returns_not_accepting_players() {
     let bob_token = b2["player_token"].as_str().unwrap().to_string();
 
     // Start both players to move the game to in_progress.
-    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
     let blocking_app = app.clone();
     let blocking_game_id = game_id.clone();
     let blocking_token = alice_token.clone();
@@ -922,4 +922,188 @@ async fn lobby_join_id_not_replayed_after_finish() {
     let new_id = b2["game_id"].as_str().unwrap().to_string();
     assert_ne!(new_id, old_id);
     assert_ne!(b2["player_id"].as_str().unwrap(), alice_player_id);
+}
+
+#[tokio::test]
+async fn lobby_concurrent_first_joins_one_lobby() {
+    let app = app_with_players(4, 30_000);
+
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let app = app.clone();
+        handles.push(tokio::spawn(async move {
+            join_lobby_with_id(&app, &format!("P{i}"), &format!("j{i}")).await
+        }));
+    }
+
+    let mut results = Vec::new();
+    for h in handles {
+        results.push(h.await.unwrap());
+    }
+
+    // All succeeded.
+    for (status, _) in &results {
+        assert_eq!(*status, StatusCode::CREATED);
+    }
+
+    // All share one game id.
+    let game_ids: std::collections::HashSet<_> = results
+        .iter()
+        .map(|(_, b)| b["game_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(game_ids.len(), 1);
+
+    // Seats are 0..4 distinct.
+    let mut seats: Vec<u64> = results
+        .iter()
+        .map(|(_, b)| b["seat"].as_u64().unwrap())
+        .collect();
+    seats.sort();
+    assert_eq!(seats, vec![0, 1, 2, 3]);
+}
+
+#[tokio::test]
+async fn lobby_concurrent_final_seat_one_success() {
+    let app = app_with_players(2, 30_000);
+
+    // Pre-fill one seat.
+    let (s0, _) = join_lobby(&app, "First").await;
+    assert_eq!(s0, StatusCode::CREATED);
+
+    // Two concurrent joins race for the last seat.
+    let app1 = app.clone();
+    let app2 = app.clone();
+    let h1 = tokio::spawn(async move { join_lobby_with_id(&app1, "A", "ja").await });
+    let h2 = tokio::spawn(async move { join_lobby_with_id(&app2, "B", "jb").await });
+
+    let r1 = h1.await.unwrap();
+    let r2 = h2.await.unwrap();
+
+    let statuses = [r1.0, r2.0];
+    let successes = statuses
+        .iter()
+        .filter(|s| **s == StatusCode::CREATED)
+        .count();
+    let conflicts = statuses
+        .iter()
+        .filter(|s| **s == StatusCode::CONFLICT)
+        .count();
+    assert_eq!(successes, 1);
+    assert_eq!(conflicts, 1);
+
+    // The conflict is game_full.
+    let conflict_body = if r1.0 == StatusCode::CONFLICT {
+        &r1.1
+    } else {
+        &r2.1
+    };
+    assert_eq!(conflict_body["error"]["code"], "game_full");
+
+    // The successful join's game roster did not exceed the configured player count.
+    let success_body = if r1.0 == StatusCode::CREATED {
+        &r1.1
+    } else {
+        &r2.1
+    };
+    let success_game_id = success_body["game_id"].as_str().unwrap();
+    let view_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{success_game_id}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    let view = json_body(view_response).await;
+    assert_eq!(view["players"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn lobby_concurrent_first_joins_no_join_id() {
+    let app = app_with_players(4, 30_000);
+
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let app = app.clone();
+        handles.push(tokio::spawn(async move {
+            join_lobby(&app, &format!("P{i}")).await
+        }));
+    }
+
+    let mut results = Vec::new();
+    for h in handles {
+        results.push(h.await.unwrap());
+    }
+
+    for (status, _) in &results {
+        assert_eq!(*status, StatusCode::CREATED);
+    }
+
+    let game_ids: std::collections::HashSet<_> = results
+        .iter()
+        .map(|(_, b)| b["game_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(game_ids.len(), 1);
+
+    let mut seats: Vec<u64> = results
+        .iter()
+        .map(|(_, b)| b["seat"].as_u64().unwrap())
+        .collect();
+    seats.sort();
+    assert_eq!(seats, vec![0, 1, 2, 3]);
+}
+
+#[tokio::test]
+async fn lobby_concurrent_explicit_vs_implicit_final_seat() {
+    // Pre-create an explicit game and fill it to one seat left, then race an
+    // explicit join against an implicit join. Both target different games, so
+    // neither should corrupt the other's roster.
+    let app = app_with_players(2, 30_000);
+
+    // Implicit lobby with one seat taken.
+    let (s0, _) = join_lobby(&app, "ImplFirst").await;
+    assert_eq!(s0, StatusCode::CREATED);
+
+    // Explicit game with one seat taken.
+    let explicit = create_game(&app, 2).await;
+    let explicit_id = explicit["game_id"].as_str().unwrap().to_string();
+    let join_resp = join(&app, &explicit_id, "ExplFirst").await;
+    assert_eq!(join_resp.status(), StatusCode::CREATED);
+
+    // Race: implicit join for the last implicit seat vs explicit join for the
+    // last explicit seat.
+    let app1 = app.clone();
+    let app2 = app.clone();
+    let explicit_id2 = explicit_id.clone();
+    let h_impl = tokio::spawn(async move { join_lobby(&app1, "ImplSecond").await });
+    let h_expl = tokio::spawn(async move {
+        let resp = join(&app2, &explicit_id2, "ExplSecond").await;
+        let status = resp.status();
+        let body = json_body(resp).await;
+        (status, body)
+    });
+
+    let r_impl = h_impl.await.unwrap();
+    let r_expl = h_expl.await.unwrap();
+    assert_eq!(r_impl.0, StatusCode::CREATED);
+    assert_eq!(r_expl.0, StatusCode::CREATED);
+
+    // Implicit roster stayed at 2.
+    let impl_game_id = r_impl.1["game_id"].as_str().unwrap();
+    let view_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{impl_game_id}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    let view = json_body(view_response).await;
+    assert_eq!(view["players"].as_array().unwrap().len(), 2);
 }
