@@ -49,6 +49,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/v1/games", post(handlers::create_game))
         .route("/v1/games/{game_id}", get(handlers::get_game))
         .route("/v1/games/{game_id}/me", get(handlers::get_me))
+        .route("/v1/games/{game_id}/activity", get(handlers::get_activity))
         .route("/v1/games/{game_id}/players", post(handlers::join_game))
         .route("/v1/games/{game_id}/start", post(handlers::start_game))
         .route("/v1/games/{game_id}/actions", post(handlers::submit_action))

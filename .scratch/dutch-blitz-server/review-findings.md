@@ -1,3 +1,21 @@
+## Addressed in ticket 16 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T16-ST-1 | Standards (nit) | Misplaced rustdoc on `ActivityQuery`. (`handlers.rs`) | Moved the doc comment above the struct. |
+| T16-SP-1 | Spec (high) | README advertised unimplemented monitoring endpoints. | Implemented `GET /activity` handler+route; marked SSE/monitor as not implemented. |
+| T16-SP-2 | Spec (high) | README claimed JSONL files written. | Documented stdout-only and reserved log dir. |
+| T16-SP-3 | Spec (medium) | `round_stalled` missing from record types; stdout vs activity kinds conflated. | Added `round_stalled`; separated stdout tracing vs activity kinds. |
+| T16-SP-4 | Spec (medium) | Status line overstated implementation. | Qualified status line. |
+| T16-SP-5 | Spec (low) | Action example omitted `index` for post source. | Fixed example. |
+| T16-SP-6 | Spec (nit) | README missing trailing newline. | Added. |
+
+## Deferred from ticket 16 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T16-SP-7 | medium | `round_started` activity kind documented but never emitted. | `README.md` | Removed from list. | n/a |
+
 # Review findings — ticket 01 (Rusty-reviewer pass 1)
 
 Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict was **no blocking findings**; the user approved a subset for immediate fixes and deferred the rest to this backlog.

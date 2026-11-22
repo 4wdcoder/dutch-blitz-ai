@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{rejection::JsonRejection, Path, State},
+    extract::{rejection::JsonRejection, Path, Query, State},
     http::{header::AUTHORIZATION, HeaderMap, Method, StatusCode, Uri},
     Json,
 };
@@ -19,7 +19,7 @@ use crate::{
     app::AppState,
     config::ServerConfig,
     error::ApiError,
-    game::{ActionError, JoinError, StartError},
+    game::{ActionError, ActivityEvent, JoinError, StartError},
 };
 
 /// Returns service liveness.
@@ -81,7 +81,42 @@ pub async fn create_game(
     Ok((StatusCode::CREATED, Json(response)))
 }
 
-/// Returns the public view of a game.
+/// Query parameters for the activity endpoint.
+#[derive(Debug, serde::Deserialize)]
+pub struct ActivityQuery {
+    /// Return events with seq greater than this value.
+    #[serde(default)]
+    pub after: Option<u64>,
+    /// Maximum number of events to return.
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Returns activity events for a game.
+pub async fn get_activity(
+    Path(raw_game_id): Path<String>,
+    State(state): State<AppState>,
+    Query(params): Query<ActivityQuery>,
+) -> Result<Json<Vec<ActivityEvent>>, ApiError> {
+    let game_id = parse_game_id(&raw_game_id)?;
+    let slot = state
+        .registry()
+        .get_slot(game_id)
+        .ok_or_else(|| ApiError::not_found(format!("game {game_id} was not found")))?;
+
+    let after = params.after.unwrap_or(0);
+    let limit = params.limit.unwrap_or(100).min(1000);
+    let events: Vec<ActivityEvent> = slot
+        .activity()
+        .into_iter()
+        .filter(|event| event.seq > after)
+        .take(limit)
+        .collect();
+
+    Ok(Json(events))
+}
+
+/// Returns the public view for a single game.
 ///
 /// The view is served straight from its `Arc` so the handler never deep-clones
 /// the shared snapshot.
