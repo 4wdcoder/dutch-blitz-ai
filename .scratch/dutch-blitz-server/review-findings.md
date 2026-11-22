@@ -24,6 +24,18 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 25 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T25-ST-1 | Standards (medium) | Gender as free function. (`policy`) | Added `CardColor::gender()` in protocol; removed helper. |
+| T25-ST-2 | Standards (low) | Stale lib doc. (`lib`) | Updated doc comment. |
+| T25-ST-3 | Standards (nit) | Speculative `impl Policy for ()`. (`policy`) | Removed. |
+| T25-SP-1 | Spec (high) | Dead `moved_playable` + unverified exposure. (`policy`) | Dropped moved_playable; exposure only from beneath card. |
+| T25-SP-2 | Spec (medium) | Local bool gender vs `Color::gender()`. (`policy`) | Uses `CardColor::gender()`. |
+| T25-SP-3 | Spec (low) | No-op not immediately recomputed. (`runner`) | Skip sleep + backoff on no-op. |
+| T25-SP-4 | Spec (low) | Non-409 HTTP errors not counted. (`runner`) | All submit errors now increment/threshold. |
+
 ## Addressed in ticket 24 review pass
 
 | ID | Axis | Finding | Resolution |

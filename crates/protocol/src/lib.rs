@@ -267,6 +267,16 @@ pub enum CardColor {
     Green,
 }
 
+impl CardColor {
+    /// Returns `true` for boy colors (blue/red), `false` for girl colors (yellow/green).
+    ///
+    /// Mirrors `dutch_blitz_core::Color::gender`.
+    #[must_use]
+    pub const fn gender(self) -> bool {
+        matches!(self, Self::Blue | Self::Red)
+    }
+}
+
 /// Public score for one player.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlayerScoreView {

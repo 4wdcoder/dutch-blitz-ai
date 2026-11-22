@@ -1,11 +1,12 @@
 //! Shared runtime for the Dutch Blitz bot clients.
 //!
-//! The bots never submit gameplay actions in this ticket; later tickets fill in
-//! the policy and pacing modules. This crate only joins the server-configured
-//! lobby, runs the start barrier, and polls until the round ends.
+//! The simple bot joins the server-configured lobby, runs the start barrier,
+//! and plays rounds using the simple sequential policy, submitting actions and
+//! polling until the round ends. The template bot exposes a `Policy` hook.
 
 pub mod api;
 pub mod cli;
+pub mod policy;
 pub mod render;
 pub mod runner;
 
