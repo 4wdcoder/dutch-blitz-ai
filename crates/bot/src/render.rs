@@ -1,0 +1,301 @@
+//! Console rendering for bot sessions.
+
+use dutch_blitz_protocol::{PublicCard, PublicGameView};
+use std::fmt::Write as _;
+
+/// Renders the full public board state for `you` into a string.
+pub fn board_string(view: &PublicGameView, you: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "===== state_version={} phase={:?} round={} target={} =====",
+        view.state_version, view.phase, view.round, view.target_score
+    );
+
+    let dutch = &view.dutch_piles;
+    let _ = writeln!(
+        out,
+        "DUTCH: blue={}{} red={}{} yellow={}{} green={}{}",
+        opt_top(dutch.blue.top),
+        if dutch.blue.complete { "*" } else { "" },
+        opt_top(dutch.red.top),
+        if dutch.red.complete { "*" } else { "" },
+        opt_top(dutch.yellow.top),
+        if dutch.yellow.complete { "*" } else { "" },
+        opt_top(dutch.green.top),
+        if dutch.green.complete { "*" } else { "" },
+    );
+
+    let _ = writeln!(out, "PLAYERS:");
+    for player in &view.players {
+        let you_marker = if player.player_id == you {
+            " (you)"
+        } else {
+            ""
+        };
+        let score = view
+            .scores
+            .iter()
+            .find(|s| s.player_id == player.player_id)
+            .map(|s| format!(" score={} (round={})", s.score, s.round_score))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  {}{} seat={} {:?} blitz={} ({}) wood={} ({}) hand={} posts=[{}]{}",
+            player.name,
+            you_marker,
+            player.seat,
+            player.deck_design,
+            player.blitz_count,
+            card_str(&player.blitz_top),
+            player.wood_count,
+            card_str(&player.wood_top),
+            player.hand_count,
+            post_summary(&player.post_piles),
+            score,
+        );
+    }
+
+    if let Some(blitzer) = &view.blitzer {
+        let _ = writeln!(out, "BLITZER: {blitzer}");
+    }
+    if !view.winners.is_empty() {
+        let _ = writeln!(out, "WINNERS: {}", view.winners.join(", "));
+    }
+    out
+}
+
+/// Prints the full public board state for `you`.
+pub fn board(view: &PublicGameView, you: &str) {
+    print!("{}", board_string(view, you));
+}
+
+/// Returns the action line.
+pub fn action_line_string(action: &str) -> String {
+    format!("ACTION {action}\n")
+}
+
+/// Prints the chosen action line.
+pub fn action_line(action: &str) {
+    print!("{}", action_line_string(action));
+}
+
+/// Returns a one-line server summary string.
+pub fn server_summary_string(summary: &str) -> String {
+    format!("SERVER {summary}\n")
+}
+
+/// Prints a one-line server summary.
+pub fn server_line(summary: &str) {
+    print!("{}", server_summary_string(summary));
+}
+
+/// Builds the applied/no-op/error summary text.
+pub fn server_outcome_string(
+    state_before: u64,
+    result: &Result<dutch_blitz_protocol::ActionResponse, crate::api::ClientError>,
+) -> String {
+    match result {
+        Ok(resp) => {
+            if resp.state_version == state_before {
+                format!("SERVER no-op state_version={}\n", resp.state_version)
+            } else {
+                format!("SERVER applied state_version={}\n", resp.state_version)
+            }
+        }
+        Err(err) => {
+            let code = match err {
+                crate::api::ClientError::Http { body, .. } => {
+                    serde_json::from_str::<dutch_blitz_protocol::ErrorResponse>(body)
+                        .map(|e| e.error.code)
+                        .unwrap_or_else(|_| "http_error".to_string())
+                }
+                crate::api::ClientError::Transport(_) => "transport_error".to_string(),
+                crate::api::ClientError::Parse(_) => "parse_error".to_string(),
+            };
+            format!("SERVER error {code}\n")
+        }
+    }
+}
+
+/// Prints the applied/no-op/error summary.
+pub fn server_outcome(
+    state_before: u64,
+    result: &Result<dutch_blitz_protocol::ActionResponse, crate::api::ClientError>,
+) {
+    print!("{}", server_outcome_string(state_before, result));
+}
+
+/// Renders the full step (current board, action, resulting board, server summary) into a string.
+pub fn step_string(
+    current: &PublicGameView,
+    you: &str,
+    action: &str,
+    result: &Result<dutch_blitz_protocol::ActionResponse, crate::api::ClientError>,
+    quiet: bool,
+) -> String {
+    let mut out = String::new();
+    if !quiet {
+        out.push_str(&board_string(current, you));
+    }
+    out.push_str(&action_line_string(action));
+    if let Ok(resp) = result {
+        if !quiet {
+            out.push_str(&board_string(&resp.view, you));
+        }
+    }
+    out.push_str(&server_outcome_string(current.state_version, result));
+    out
+}
+
+/// Convenience: prints current board, action, resulting board, and server summary.
+pub fn step(
+    current: &PublicGameView,
+    you: &str,
+    action: &str,
+    result: &Result<dutch_blitz_protocol::ActionResponse, crate::api::ClientError>,
+    quiet: bool,
+) {
+    print!("{}", step_string(current, you, action, result, quiet));
+}
+
+fn card_str(card: &Option<PublicCard>) -> String {
+    match card {
+        Some(card) => format!("{:?} {}", card.color, card.number).to_lowercase(),
+        None => "-".to_string(),
+    }
+}
+
+fn post_summary(piles: &[Vec<PublicCard>]) -> String {
+    piles
+        .iter()
+        .map(|pile| match pile.last() {
+            Some(card) => format!("{}:{}", pile.len(), card_short(card)),
+            None => "0:-".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn card_short(card: &PublicCard) -> String {
+    format!("{:?}{}", card.color, card.number).to_lowercase()
+}
+
+fn opt_top(value: Option<u8>) -> String {
+    value
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "-".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::ClientError;
+    use dutch_blitz_protocol::{
+        ActionResponse, CardColor, DeckDesign, DutchPileView, DutchPilesView, GamePhase,
+        PlayerView, PublicCard, PublicGameView,
+    };
+
+    fn sample_view() -> PublicGameView {
+        let mut view = PublicGameView::waiting("g-1", 75);
+        view.phase = GamePhase::InProgress;
+        view.round = 1;
+        view.state_version = 42;
+        view.dutch_piles = DutchPilesView {
+            blue: DutchPileView {
+                cards: vec![],
+                top: Some(5),
+                complete: false,
+            },
+            red: DutchPileView::empty(),
+            yellow: DutchPileView::empty(),
+            green: DutchPileView::empty(),
+        };
+        view.players = vec![PlayerView {
+            player_id: "p1".to_string(),
+            name: "Alice".to_string(),
+            seat: 0,
+            deck_design: DeckDesign::Pump,
+            post_piles: vec![vec![]],
+            blitz_count: 8,
+            blitz_top: Some(PublicCard {
+                id: "p1:blue:4".to_string(),
+                owner: "p1".to_string(),
+                color: CardColor::Blue,
+                number: 4,
+            }),
+            wood_count: 6,
+            wood_top: None,
+            hand_count: 9,
+        }];
+        view.scores = vec![dutch_blitz_protocol::PlayerScoreView {
+            player_id: "p1".to_string(),
+            name: "Alice".to_string(),
+            score: 10,
+            round_score: 3,
+        }];
+        view
+    }
+
+    #[test]
+    fn board_contains_key_substrings() {
+        let view = sample_view();
+        let rendered = board_string(&view, "p1");
+        assert!(rendered.contains("state_version=42"));
+        assert!(rendered.contains("blitz=8"));
+        assert!(rendered.contains("blue=5"));
+        assert!(rendered.contains("score=10 (round=3)"));
+    }
+
+    #[test]
+    fn step_ordering_and_quiet() {
+        let view = sample_view();
+        let mut result_view = sample_view();
+        result_view.state_version = 43;
+        let result = Ok(ActionResponse {
+            state_version: 43,
+            view: std::sync::Arc::new(result_view),
+        });
+        let full = step_string(
+            &view,
+            "p1",
+            "play_to_dutch blitz p1:blue:4 -> blue",
+            &result,
+            false,
+        );
+        let pos_board1 = full.find("state_version=42").unwrap();
+        let pos_action = full.find("ACTION ").unwrap();
+        let pos_board2 = full.find("===== state_version=43").unwrap();
+        let pos_server = full.find("SERVER applied").unwrap();
+        assert!(pos_board1 < pos_action);
+        assert!(pos_action < pos_board2);
+        assert!(pos_board2 < pos_server);
+
+        let quiet = step_string(&view, "p1", "x", &result, true);
+        assert!(!quiet.contains("====="));
+        assert!(quiet.contains("ACTION x"));
+        assert!(quiet.contains("SERVER applied"));
+    }
+
+    #[test]
+    fn server_outcome_noop_and_error() {
+        let noop_view = sample_view();
+        let noop = Ok(ActionResponse {
+            state_version: 42,
+            view: std::sync::Arc::new(noop_view),
+        });
+        let s = server_outcome_string(42, &noop);
+        assert!(s.contains("no-op state_version=42"));
+
+        let err = Err(ClientError::Http {
+            status: 409,
+            body: "{\"error\":{\"code\":\"round_over\",\"message\":\"x\"}}".to_string(),
+        });
+        let s = server_outcome_string(42, &err);
+        assert!(s.contains("SERVER error round_over"));
+
+        let parse_err = Err(ClientError::Parse("bad".to_string()));
+        let s = server_outcome_string(42, &parse_err);
+        assert!(s.contains("SERVER error parse_error"));
+    }
+}

@@ -41,6 +41,9 @@ pub fn run(cli: Cli) -> Result<(), ClientError> {
                     print_scores(&view);
                     return Ok(());
                 }
+                if !cli.quiet {
+                    crate::render::board(&view, &joined.player_id);
+                }
                 println!(
                     "POLL: state_version={} phase={:?} round={}",
                     view.state_version, view.phase, view.round

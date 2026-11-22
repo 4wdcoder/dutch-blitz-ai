@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod cli;
+pub mod render;
 pub mod runner;
 
 pub use api::ClientError;

@@ -22,6 +22,10 @@ pub struct Cli {
     #[arg(long, default_value_t = 250)]
     pub poll_ms: u64,
 
+    /// Suppress board prints; keep one-line summaries.
+    #[arg(long)]
+    pub quiet: bool,
+
     /// Actions per minute; 0 means as fast as possible.
     #[arg(long, default_value_t = 30)]
     pub apm: u32,

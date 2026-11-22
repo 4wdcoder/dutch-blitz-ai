@@ -24,6 +24,18 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 24 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T24-ST-1 | Standards (medium) | `writeln!().unwrap()` in library code. (`render`) | Replaced with `let _ = writeln!(...)`. |
+| T24-ST-2 | Standards (low) | `server_outcome` bypassed `server_line`. (`render`) | Now builds summary and prints via `server_line`. |
+| T24-ST-3 | Standards (nit) | Wildcard arm mislabeled parse errors. (`render`) | Explicit match on `Http`/`Transport`/`Parse`. |
+| T24-ST-4 | Standards (low) | Only `board_string` tested. (`render`) | Added step/outcome tests. |
+| T24-SP-1 | Spec (low) | `--quiet` inert. (`cli`/`runner`) | Wired into runner poll print; fuller use in ticket 25. |
+| T24-SP-2 | Spec (nit) | Round score omitted from player line. (`render`) | Appended `(round={})`. |
+| T24-SP-3 | Spec (low) | No step ordering/quiet tests. (`render`) | Added `step_ordering_and_quiet`. |
+
 ## Addressed in ticket 23 review pass
 
 | ID | Axis | Finding | Resolution |
