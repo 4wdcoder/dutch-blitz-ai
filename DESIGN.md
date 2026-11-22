@@ -500,6 +500,7 @@ Authorization: Bearer <player_token>
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/healthz` | none | Health check |
+| `POST` | `/v1/join` | none | Join the server-configured lobby |
 | `POST` | `/v1/games` | none | Create a game |
 | `GET` | `/v1/games/{game_id}` | none | Public game view |
 | `POST` | `/v1/games/{game_id}/players` | none | Join a game |
@@ -656,9 +657,10 @@ Stable codes:
 - `round_over`
 - `game_finished`
 - `action_id_conflict`
+- `join_id_conflict`
 - `internal`
 
-Actions after round end or game end return `409` with `round_over` or `game_finished` plus the current view.
+Actions after round end or game end return `409` with `round_over` or `game_finished` plus the current view. `join_id_conflict` is a `409` returned when a `join_id` is reused with a different name.
 
 ### 6.6 Public game view
 
@@ -769,6 +771,33 @@ Example:
 ```
 
 Silently ignored rule-invalid actions do not appear here. Public activity events never contain seeds or hidden card data.
+
+### 6.8 Server-configured lobby
+
+The server may be started with a lobby player count (`--players` / `DBZ_PLAYERS`, default 4, range 2–4). In that mode clients do not create or address games directly; instead every client calls:
+
+```http
+POST /v1/join
+
+{ "name": "Alice", "join_id": "optional-client-key" }
+```
+
+Response `201`:
+
+```json
+{
+  "game_id": "uuid",
+  "player_id": "uuid",
+  "player_token": "opaque-token",
+  "seat": 0,
+  "deck_design": "pump"
+}
+```
+
+- The first caller lazily creates the lobby using the server seed (or a generated one) and the default target score of 75; later callers join the same lobby until it is full.
+- `join_id` is an optional client-generated idempotency key. Repeating it with the same name returns the original credentials without consuming a seat or changing `state_version`; reusing it with a different name returns `409 join_id_conflict`.
+- One implicit lobby exists at a time. While it has room it accepts players; once full it returns `game_full`; once started or between rounds it returns `not_accepting_players`. When the game finishes, the next join creates a fresh lobby with a new game ID, and the finished game stays queryable by its old ID. A configured seed is reused by each new lobby.
+- The implicit route never selects an explicitly created game. The explicit `POST /v1/games`, `POST /v1/games/{game_id}/players`, and `POST /v1/games/{game_id}/start` endpoints remain available for direct control and tests.
 
 ---
 
@@ -1065,6 +1094,7 @@ Suggested environment variables:
 | `DBZ_LOG_DIR` | `logs` | JSONL log root |
 | `DBZ_START_TIMEOUT_MS` | `30000` | Start barrier timeout |
 | `DBZ_STALL_GRACE_MS` | `1000` | Delay before forced Wood rotation |
+| `DBZ_PLAYERS` | `4` | Player count for the server-configured lobby |
 | `DBZ_ACTIVITY_BUFFER` | `1024` | In-memory activity ring size |
 | `DBZ_ACTION_CACHE` | `256` | Per-player idempotency cache size |
 | `DBZ_REDEAL_MAX_ATTEMPTS` | `1000` | Safety cap for the redeal loop |

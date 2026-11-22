@@ -2,7 +2,8 @@
 
 Server-authoritative REST API for Dutch Blitz (2–4 players).
 
-Current status: **Tickets 01–16 — round/game flow, in-memory activity, stdout tracing, and replay helpers.**
+Current status: **Tickets 01–22 — round/game flow, in-memory activity, stdout tracing, replay helpers,
+and server-configured lobby join.**
 Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect, four-player load test, property/fuzz tests.
 
 ## Workspace layout
@@ -12,7 +13,7 @@ Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect
 | `crates/core` | Pure rules engine and validated configuration; no HTTP, Tokio, or I/O |
 | `crates/protocol` | JSON request/response DTOs shared by server and clients |
 | `crates/server` | Axum HTTP server, in-memory registry, runtime configuration, tracing |
-| `crates/test-client` | Print-only CLI client that creates or joins a game, starts it, and polls public state |
+| `crates/test-client` | Print-only CLI client that joins the server-configured lobby, starts it, and polls public state |
 
 ## Run
 
@@ -34,10 +35,14 @@ Every setting can be supplied as a CLI flag or environment variable. CLI flags w
 | Default RNG seed | `--seed` | `DBZ_SEED` | generated per game |
 | Start barrier timeout | `--start-timeout-ms` | `DBZ_START_TIMEOUT_MS` | `30000` |
 | Stall grace period | `--stall-grace-ms` | `DBZ_STALL_GRACE_MS` | `1000` |
+| Lobby player count | `--players` | `DBZ_PLAYERS` | `4` |
 
 `DBZ_LOG_DIR` is created on startup and reserved for future JSONL training logs; no files are
 written yet. Set `RUST_LOG` to change the structured log filter, e.g.
 `RUST_LOG=dutch_blitz_server=debug`.
+
+`--players` (2–4) configures the server's single open lobby. A configured `--seed` is reused by
+every new lobby created after a game finishes.
 
 ## API overview
 
@@ -46,6 +51,7 @@ Base path `/v1`. Player endpoints require `Authorization: Bearer <token>`.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/healthz` | Liveness check |
+| `POST` | `/v1/join` | Join the server-configured lobby (no game ID) |
 | `POST` | `/v1/games` | Create a game |
 | `GET` | `/v1/games/{game_id}` | Public game view |
 | `POST` | `/v1/games/{game_id}/players` | Join a game |
@@ -70,6 +76,35 @@ curl -s -X POST http://127.0.0.1:8080/v1/games/<game_id>/players \
 ```
 
 `player_count` must be 2, 3, or 4. `seed` and `target_score` (default 75) are optional.
+
+## Lobby join (server-configured)
+
+For simpler client code, the server can own the lobby. Start the server with `--players N`
+(default 4) and have every client call:
+
+```sh
+curl -s -X POST http://127.0.0.1:8080/v1/join \
+  -H 'content-type: application/json' \
+  -d '{"name":"Alice"}'
+
+# With an optional retry key:
+curl -s -X POST http://127.0.0.1:8080/v1/join \
+  -H 'content-type: application/json' \
+  -d '{"name":"Alice","join_id":"client-key"}'
+```
+
+The first caller creates the lobby and every caller receives the same `game_id` plus their
+`player_id`, `player_token`, `seat`, and `deck_design`. An optional `join_id` makes the request
+retry-safe: repeating it with the same name returns the original credentials without consuming
+another seat. Reusing a `join_id` with a different name returns `409 join_id_conflict`.
+
+One lobby exists at a time. While it still has room it accepts players; once full it returns
+`game_full`; once started or between rounds it returns `not_accepting_players`. When the game
+finishes, the next join creates a fresh lobby with a new game ID, while the finished game stays
+queryable by its old ID. The implicit route never selects an explicitly created game.
+
+The explicit `POST /v1/games`, `POST /v1/games/{game_id}/players`, and
+`POST /v1/games/{game_id}/start` endpoints remain available for direct control.
 
 ## Start
 
@@ -115,7 +150,7 @@ diagnostic. Replay never exposes hidden card data.
 
 `game_not_found`, `route_not_found`, `method_not_allowed`, `game_full`, `not_accepting_players`,
 `not_a_player`, `invalid_request`, `start_not_ready`, `start_timeout`, `already_started`,
-`round_over`, `game_finished`, `action_id_conflict`, `internal`.
+`round_over`, `game_finished`, `action_id_conflict`, `join_id_conflict`, `internal`.
 
 ## Silent no-op behavior
 
@@ -125,10 +160,14 @@ unchanged `state_version`. No reason, training-log record, or monitor event is e
 ## Test client
 
 ```sh
-cargo run -p dutch-blitz-test-client -- --server http://127.0.0.1:8080 --create --name Alice --players 4
+# One command per player; the server must run with --players N.
+cargo run -p dutch-blitz-test-client -- --server http://127.0.0.1:8080 --name Alice
 ```
 
-The client never submits gameplay actions; it prints only public state.
+The client joins the server-configured lobby in one call, prints the game ID and player
+ID, calls the start barrier (retrying until the roster fills), and then polls and
+prints public state. It never submits gameplay actions. The old `--create`, `--join`,
+`--players`, `--target-score`, and `--seed` flags are no longer supported.
 
 ## Checks
 

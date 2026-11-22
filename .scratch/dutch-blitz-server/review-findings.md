@@ -24,6 +24,32 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 23 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T23-ST-1 | Standards (low) | `into_string().unwrap_or_default()` discarded read failures. (`api`) | Propagate as `ClientError::Transport`. |
+| T23-ST-2 | Standards (low) | No retry/poll tests. (`api`/`runner`) | Added `round_ended` unit test; retry-counter tests deferred. |
+| T23-ST-3 | Standards (nit) | Public helpers lacked rustdoc. (`api`) | Added doc comments. |
+| T23-ST-4 | Standards (nit) | `std::process::exit(1)` instead of `ExitCode`. (bins) | Return `ExitCode`. |
+| T23-SP-1 | Spec (low) | No `action_url` helper. (`api`) | Added `action_url`. |
+| T23-SP-2 | Spec (nit) | 50 ms poll floor vs 100 ms elsewhere. (`runner`) | Aligned to 100 ms. |
+
+## Deferred from ticket 23 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T23-ST-2b | low | Retry-counter and transport-failure exit behavior untested. | `api`/`runner` | Add mock-based tests or a trait seam. | Tickets 24–28. |
+
+## Addressed in ticket 22 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T22-SP-1 | Spec (medium) | `join_id_conflict` missing from DESIGN.md §6.5 stable codes. (`DESIGN.md`) | Added to the list. |
+| T22-SP-2 | Spec (low) | Test client workspace description stale. (`README.md`) | Updated to "joins the server-configured lobby...". |
+| T22-SP-3 | Spec (low) | "prints game ID and player credentials" overstated output. (`README.md`) | Reworded to "player ID". |
+| T22-SP-4 | Spec (nit) | Lobby walkthrough omitted `join_id` example. (`README.md`) | Added second curl example. |
+
 ## Addressed in ticket 21 review pass
 
 | ID | Axis | Finding | Resolution |
