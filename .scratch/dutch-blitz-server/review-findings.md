@@ -24,6 +24,15 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 19 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T19-ST-1 | Standards (nit) | Needless clones when caching a join outcome. (`handlers.rs`) | Took `join_id` via `take()` and moved `name` into the store call. |
+| T19-SP-1 | Spec (medium) | Idempotent retry test omitted `deck_design` and `state_version` checks. (`join_start.rs`) | Added `deck_design` equality and before/after `state_version` assertion. |
+| T19-SP-2 | Spec (low) | Conflict test did not verify side effects. (`join_start.rs`) | Added player-count and `state_version` unchanged assertions. |
+| T19-SP-3 | Spec (low) | No test for `join_id` scoping across lobbies. (`join_start.rs`) | Added `lobby_join_id_not_replayed_after_finish`. |
+
 ## Addressed in ticket 18 review pass
 
 | ID | Axis | Finding | Resolution |

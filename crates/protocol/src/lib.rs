@@ -71,6 +71,9 @@ pub struct JoinGameResponse {
 pub struct JoinLobbyRequest {
     /// Display-only player name; names need not be unique.
     pub name: String,
+    /// Optional client-generated idempotency key.
+    #[serde(default)]
+    pub join_id: Option<String>,
 }
 
 /// Response body for a successful `POST /v1/join`.

@@ -89,7 +89,7 @@ pub async fn join_lobby(
     State(state): State<AppState>,
     request: Result<Json<JoinLobbyRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<JoinLobbyResponse>), ApiError> {
-    let request = request
+    let mut request = request
         .map_err(|rejection| ApiError::bad_request(rejection.to_string()))?
         .0;
 
@@ -127,8 +127,32 @@ pub async fn join_lobby(
         .get_slot(game_id)
         .ok_or_else(|| ApiError::internal("lobby game was not found"))?;
 
+    // Idempotent retry handling (ticket 19).
+    if let Some(join_id) = request.join_id.as_ref() {
+        if let Some((cached_name, cached_outcome)) = slot.join_id_lookup(join_id) {
+            if cached_name == request.name {
+                return Ok((
+                    StatusCode::CREATED,
+                    Json(JoinLobbyResponse {
+                        game_id: game_id.to_string(),
+                        player_id: cached_outcome.player_id.to_string(),
+                        player_token: cached_outcome.token.to_string(),
+                        seat: cached_outcome.seat,
+                        deck_design: cached_outcome.deck_design,
+                    }),
+                ));
+            }
+            return Err(ApiError::join_id_conflict(
+                "join_id was already used with a different name",
+            ));
+        }
+    }
+
     match slot.join(request.name.clone()) {
         Ok(outcome) => {
+            if let Some(join_id) = request.join_id.take() {
+                slot.join_id_store(join_id, request.name, outcome);
+            }
             tracing::info!(
                 game_id = %game_id,
                 player_id = %outcome.player_id,

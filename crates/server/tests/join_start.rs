@@ -555,6 +555,15 @@ fn app_with_players(players: u8, start_timeout_ms: u64) -> Router {
 }
 
 async fn join_lobby(app: &Router, name: &str) -> (StatusCode, Value) {
+    join_lobby_with_id(app, name, "").await
+}
+
+async fn join_lobby_with_id(app: &Router, name: &str, join_id: &str) -> (StatusCode, Value) {
+    let body = if join_id.is_empty() {
+        json!({"name": name})
+    } else {
+        json!({"name": name, "join_id": join_id})
+    };
     let response = app
         .clone()
         .oneshot(
@@ -562,7 +571,7 @@ async fn join_lobby(app: &Router, name: &str) -> (StatusCode, Value) {
                 .method("POST")
                 .uri("/v1/join")
                 .header("content-type", "application/json")
-                .body(Body::from(json!({"name": name}).to_string()))
+                .body(Body::from(body.to_string()))
                 .expect("valid join request"),
         )
         .await
@@ -762,6 +771,114 @@ async fn lobby_started_returns_not_accepting_players() {
 }
 
 #[tokio::test]
+async fn lobby_join_idempotent_retry_returns_original() {
+    let app = app_with_players(2, 30_000);
+
+    let (s1, b1) = join_lobby_with_id(&app, "Alice", "join-1").await;
+    assert_eq!(s1, StatusCode::CREATED);
+    let game_id = b1["game_id"].as_str().unwrap().to_string();
+    let player_id = b1["player_id"].as_str().unwrap().to_string();
+    let token = b1["player_token"].as_str().unwrap().to_string();
+
+    let (s2, _) = join_lobby_with_id(&app, "Bob", "join-2").await;
+    assert_eq!(s2, StatusCode::CREATED);
+
+    // Retry Alice with the same join_id and name.
+    // Capture state_version before retry.
+    let before_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{game_id}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    let before_view = json_body(before_response).await;
+    let before_version = before_view["state_version"].as_u64().unwrap();
+    let before_deck = b1["deck_design"].clone();
+
+    let (s3, b3) = join_lobby_with_id(&app, "Alice", "join-1").await;
+    assert_eq!(s3, StatusCode::CREATED);
+    assert_eq!(b3["game_id"].as_str().unwrap(), game_id);
+    assert_eq!(b3["player_id"].as_str().unwrap(), player_id);
+    assert_eq!(b3["player_token"].as_str().unwrap(), token);
+    assert_eq!(b3["seat"], 0);
+    assert_eq!(b3["deck_design"], before_deck);
+
+    // No extra seat consumed and state_version unchanged.
+    let after_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{game_id}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    let after_view = json_body(after_response).await;
+    assert_eq!(
+        after_view["state_version"].as_u64().unwrap(),
+        before_version
+    );
+    assert_eq!(after_view["players"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn lobby_join_id_conflict_on_different_name() {
+    let app = app_with_players(2, 30_000);
+
+    let (s1, b1) = join_lobby_with_id(&app, "Alice", "join-x").await;
+    assert_eq!(s1, StatusCode::CREATED);
+    let game_id = b1["game_id"].as_str().unwrap().to_string();
+
+    let before_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{game_id}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    let before_view = json_body(before_response).await;
+    let before_version = before_view["state_version"].as_u64().unwrap();
+    let before_count = before_view["players"].as_array().unwrap().len();
+
+    let (s2, b2) = join_lobby_with_id(&app, "Bob", "join-x").await;
+    assert_eq!(s2, StatusCode::CONFLICT);
+    assert_eq!(b2["error"]["code"], "join_id_conflict");
+
+    // No side effects: player count and state_version unchanged.
+    let after_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{game_id}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    let after_view = json_body(after_response).await;
+    assert_eq!(
+        after_view["state_version"].as_u64().unwrap(),
+        before_version
+    );
+    assert_eq!(
+        after_view["players"].as_array().unwrap().len(),
+        before_count
+    );
+}
+
+#[tokio::test]
 async fn explicit_game_flows_work_while_implicit_lobby_waits() {
     let app = app_with_players(2, 30_000);
 
@@ -782,4 +899,27 @@ async fn explicit_game_flows_work_while_implicit_lobby_waits() {
     let (s2, b2) = join_lobby(&app, "Bob").await;
     assert_eq!(s2, StatusCode::CREATED);
     assert_ne!(b2["game_id"].as_str().unwrap(), explicit_id);
+}
+
+#[tokio::test]
+async fn lobby_join_id_not_replayed_after_finish() {
+    let (app, registry) = app_with_players_and_registry(2);
+
+    let (s1, b1) = join_lobby_with_id(&app, "Alice", "old-id").await;
+    assert_eq!(s1, StatusCode::CREATED);
+    let old_id = b1["game_id"].as_str().unwrap().to_string();
+    let alice_player_id = b1["player_id"].as_str().unwrap().to_string();
+
+    // Finish the lobby.
+    let slot = registry
+        .get_slot(Uuid::parse_str(&old_id).unwrap())
+        .unwrap();
+    slot.finish_for_testing();
+
+    // A join with the old join_id creates a new lobby and a new player.
+    let (s2, b2) = join_lobby_with_id(&app, "Alice", "old-id").await;
+    assert_eq!(s2, StatusCode::CREATED);
+    let new_id = b2["game_id"].as_str().unwrap().to_string();
+    assert_ne!(new_id, old_id);
+    assert_ne!(b2["player_id"].as_str().unwrap(), alice_player_id);
 }

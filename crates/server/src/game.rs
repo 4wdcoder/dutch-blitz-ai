@@ -240,6 +240,7 @@ pub struct GameSlot {
     state: RwLock<GameState>,
     start_tx: watch::Sender<StartSignal>,
     activity_tx: broadcast::Sender<ActivityEvent>,
+    join_id_cache: std::sync::Mutex<std::collections::HashMap<String, (String, JoinOutcome)>>,
 }
 
 impl GameSlot {
@@ -266,6 +267,7 @@ impl GameSlot {
             config,
             stall_grace,
             self_ref: std::sync::Mutex::new(None),
+            join_id_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             state: RwLock::new(GameState {
                 phase: GamePhase::Waiting,
                 round: 0,
@@ -521,6 +523,23 @@ impl GameSlot {
     /// Returns the current game phase.
     pub fn phase(&self) -> GamePhase {
         self.lock_read().phase
+    }
+
+    /// Looks up a cached idempotent join result for `join_id`, if any.
+    pub fn join_id_lookup(&self, join_id: &str) -> Option<(String, JoinOutcome)> {
+        self.join_id_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(join_id)
+            .cloned()
+    }
+
+    /// Stores an idempotent join result for `join_id`.
+    pub fn join_id_store(&self, join_id: String, name: String, outcome: JoinOutcome) {
+        self.join_id_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(join_id, (name, outcome));
     }
 
     /// Test helper: forces the game into the finished phase.

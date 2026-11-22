@@ -133,6 +133,15 @@ impl ApiError {
         }
     }
 
+    /// Returns a 409 error with the `join_id_conflict` code.
+    pub fn join_id_conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "join_id_conflict",
+            message: message.into(),
+        }
+    }
+
     /// Returns a 500 error with the `internal` code.
     pub fn internal(message: impl Into<String>) -> Self {
         Self {
