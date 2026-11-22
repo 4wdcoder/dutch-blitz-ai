@@ -10,6 +10,20 @@
 | T16-SP-5 | Spec (low) | Action example omitted `index` for post source. | Fixed example. |
 | T16-SP-6 | Spec (nit) | README missing trailing newline. | Added. |
 
+## Addressed in cleanup pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T7-ST-4 | Standards (nit) | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. (`game.rs`) | Extracted `dutch_accepts(dutch, top) -> bool` helper; used in Blitz/Post/Wood arms and `has_legal_play`. |
+| T9-ST-3 | Standards (low) | DealWood duplicates the activity/log/cache finalization block. (`game.rs`) | Extracted shared `finalize_action_tail` helper used by DealWood and RecycleHand. |
+| T6-ST-6 | Standards (nit) | `ActionError::Internal` defined and mapped but never produced. (`game.rs`, `handlers.rs`) | Removed dead variant and handlers match arm. |
+| ST-7 | Standards (nit) | Narrowing cast `started.elapsed().as_millis() as u64` (u128→u64). (`app.rs`) | Used `u64::try_from(...).unwrap_or(u64::MAX)`. |
+| ST-8 | Standards (nit) | Request log records `uri().path()` only. (`app.rs`) | Added `query` field to request log. |
+| T6-ST-7 | Standards (nit) | README status line still says "Tickets 01–04". (`README.md`) | Verified status line now reads "Tickets 01–16". |
+| T14-ST-7 | Standards (nit) | `load_hidden_state` clones hidden snapshot. (`game.rs`) | Moved hidden into state instead of cloning. |
+| T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
+| T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
+
 ## Deferred from ticket 16 review
 
 | ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
@@ -36,12 +50,6 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | T7-ST-2 | Standards (nice-to-have) | `pile.last().cloned().unwrap()` at the Post validation top and `player_state.blitz.pop().unwrap()` in the refill path could panic on a violated invariant. (`game.rs`) | Replaced with `if let Some(...)` so a violated invariant degrades to a no-op instead of panicking. |
 | T7-ST-3 | Standards (nit) | Wood arm left `source_str` at its initial value, mislabeling any future Wood play. (`game.rs`) | `source_str` is now derived from the source variant via a match, with `"wood"` for `ActionSource::Wood`. |
 | T7-SP-1 | Spec (nit) | Activity event for a Post-source play did not record whether a Blitz refill occurred. (`game.rs`) | Added `let mut refilled = false;`, set it `true` in the refill branch, and conditionally include a boolean `"refilled"` field in the activity details when the source was a Post Pile. |
-
-## Deferred from ticket 07 review
-
-| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
-| --- | --- | --- | --- | --- | --- |
-| T7-ST-4 | nit | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. | `crates/server/src/game.rs` | Extract a helper `dutch_accepts(dutch, top) -> bool`. | Cleanup. |
 
 ## Addressed in ticket 15 review pass
 
@@ -78,7 +86,7 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 
 | ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
 | --- | --- | --- | --- | --- | --- |
-| T14-ST-7 | nit | `load_hidden_state` clones hidden snapshot. | `crates/server/src/game.rs` | Move/read needed fields before storing. | Cleanup. |
+
 | T14-ST-8 | low | No unit tests for replay methods. | `crates/server/src/game.rs` | Add replay-focused tests. | Ticket 16 / test pass. |
 | T14-SP-1 | high | state_version and started_at reset to 0/None, mismatching logged views. | `crates/server/src/game.rs` | Carry metadata in snapshot or params. | Ticket 14 follow-up. |
 | T14-SP-2 | high | Roster metadata (names/deck designs) not faithful. | `crates/server/src/game.rs` | Reconstruct from round-start public view. | Ticket 14 follow-up. |
@@ -159,8 +167,6 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
 | --- | --- | --- | --- | --- | --- |
 | T9-ST-2 | medium | No test coverage for DealWood / Wood-source play and move. | `crates/server/tests/actions.rs` | Add integration tests for deal count, top ordering, empty-hand no-op, Wood-to-Dutch/Post reveal, hidden-card safety, retry. | Ticket 16 / test pass. |
-| T9-ST-3 | low | DealWood duplicates the activity/log/cache finalization block. | `crates/server/src/game.rs` | Extract a shared finalization helper. | Cleanup. |
-
 ## Addressed in ticket 08 review pass
 
 | ID | Axis | Finding | Resolution |
@@ -194,8 +200,8 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 
 | T6-ST-4 | nice-to-have | Per-game `std::sync::RwLock` held across async handlers can stall Tokio workers. | `crates/server/src/game.rs` | Migrate to `tokio::sync::RwLock` or the per-game actor. | Ticket 16 / actor migration. |
 | T6-ST-5 | nit | Ring-buffer capacities hardcoded (1024/256) instead of `DBZ_ACTIVITY_BUFFER`/`DBZ_ACTION_CACHE`. | `crates/server/src/game.rs` | Wire through `ServerConfig` with zero-rejection validation, or document fixed defaults. | Ticket 16. |
-| T6-ST-6 | nit | `ActionError::Internal` defined and mapped but never produced. | `game.rs`, `handlers.rs` | Remove dead arm or keep for future use. | Cleanup. |
-| T6-ST-7 | nit | README status line still says "Tickets 01–04". | `README.md` | Update to reflect current milestone. | Ticket 16 / docs. |
+
+
 | T6-SP-1 | should-fix (deferred) | "At most one in-flight action per player" not enforced via a per-player semaphore. | `registry.rs`, `game.rs` | Add per-`(game,player)` async mutex, or document that the per-game lock satisfies it. | Ticket 16. (Per-game lock already serializes within a game.) |
 | T6-SP-3 | nice-to-have | Empty-Blitz race and both-invalid race not covered. | `crates/server/tests/concurrency.rs` | Add tests for two players racing to empty Blitz and for two invalid plays racing. | Ticket 06 / 16. |
 | T6-SP-5 | nice-to-have | Race outcome for the loser only partially covered (blitz top now asserted). | `crates/server/tests/concurrency.rs` | Already addressed for blitz top; further coverage optional. | Ticket 16. |
@@ -235,9 +241,9 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | T4-ST-4 | nice-to-have | `cli.name` cloned in both create/join branches though `cli` is consumed afterward. | `crates/test-client/src/main.rs` | Move `cli.name` directly into `JoinGameRequest { name: cli.name }`. | Any edit to `main`. |
 | T4-ST-5 | nice-to-have | `ClientError` hand-implemented instead of using workspace `thiserror`. | `crates/test-client/src/main.rs` | Add `thiserror = { workspace = true }` and derive. | Ticket 16 / cleanup. |
 | T4-ST-6 | nice-to-have | Only arg parsing and URL helpers tested; no HTTP or hidden-info coverage. | `crates/test-client/src/main.rs` | Add error-code extraction unit test and a server smoke test. | Ticket 16. |
-| T4-ST-7 | nice-to-have | `ureq` `json` feature enabled but never used. | `crates/test-client/Cargo.toml` | Drop `features = ["json"]`. | Ticket 16. |
+
 | T4-SP-2 | nice-to-have | No automated check for "four clients release together with the same initial state." | `crates/test-client/src/main.rs` | Add an end-to-end test spawning a server + four clients. | Ticket 16. |
-| T4-NIT-1 | nit | `Cargo.toml` has no trailing newline. | `crates/test-client/Cargo.toml` | Add final newline. | Ticket 16. |
+
 | T4-NIT-2 | nit | URL helpers re-run `normalize_server` on already-normalized input. | `crates/test-client/src/main.rs` | Skip re-normalization (optional). | Any edit. |
 
 ## Addressed in ticket 03 review pass
@@ -277,8 +283,7 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | ST-4 | nice-to-have | Config validated twice; the first `GameConfig` is discarded, the re-extracted accessors just repeat the request fields, and the second `map_err` is unreachable. | `crates/server/src/handlers.rs` (`create_game`) | One `GameConfig::new` call after seed resolution. | Next edit to `create_game` (any ticket touching game creation). |
 | ST-5 | nice-to-have | API test gaps: (a) 5-player and `target_score: 0` rejections assert only status, never `error.code == "invalid_request"`; (b) seed precedence never tested with both a request seed *and* `DBZ_SEED` present; (c) no test for missing `player_count` or wrong `content-type`; (d) `/healthz` content-type unasserted; (e) 4-player `config.post_piles == 3` unasserted at API level. | `crates/server/tests/api.rs` | Add the assertions/tests listed above. | Tickets 06 and 16 (error/protocol and property test passes). |
 | ST-6 | nit | `ApiError` is not a `std::error::Error`; only implements `IntoResponse`, so it can't compose with `?`/logging later (`thiserror` already a dependency). | `crates/server/src/error.rs` | Derive `thiserror::Error` with a `#[error("{code}: {message}")]` display. | Ticket 05+ (when handler errors start composing). |
-| ST-7 | nit | Narrowing cast `started.elapsed().as_millis() as u64` (u128→u64). | `crates/server/src/app.rs` (`log_requests`) | `u64::try_from(...).unwrap_or(u64::MAX)`. | Any edit to `app.rs`. |
-| ST-8 | nit | Request log records `uri().path()` only, so query strings (e.g. activity `?after=&limit=`) will be invisible in logs. | `crates/server/src/app.rs` (`log_requests`) | Log the full `request.uri()` or add a `query` field. | Before any endpoint takes query params (monitor/activity pagination). |
+
 | ST-9 | nit | Workspace lint config is minimal (`unsafe_code = "deny"` only); `scripts/check.sh` compensates with `-D warnings` but editors/CI don't see it. | `Cargo.toml` | Add a `[workspace.lints.clippy]` section. | Ticket 16. |
 
 ### Spec axis

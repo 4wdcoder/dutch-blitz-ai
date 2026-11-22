@@ -130,9 +130,6 @@ pub enum ActionError {
     /// The request is not valid in the current phase.
     #[error("the request is not valid in the current phase")]
     InvalidRequest,
-    /// Internal failure.
-    #[error("internal failure")]
-    Internal,
 }
 
 /// Public activity event broadcast to monitors.
@@ -543,6 +540,86 @@ impl GameSlot {
     /// Returns [`ActionError`] for protocol or phase problems. A rule-invalid
     /// move is not an error: it returns [`ActionOutcome`] with an unchanged
     /// state version and no activity event.
+    /// Shared tail for the simple action paths (DealWood, RecycleHand): bumps
+    /// the activity sequence, records an activity event and an action record,
+    /// updates the action cache, and returns the resulting outcome. Assumes
+    /// replay has already been handled by the caller.
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_action_tail(
+        &self,
+        state: &mut GameState,
+        player_id: Uuid,
+        action_id: String,
+        action: GameAction,
+        before_version: u64,
+        before_view: Arc<PublicGameView>,
+        after_view: Arc<PublicGameView>,
+        after_version: u64,
+        summary: String,
+        details: serde_json::Value,
+    ) -> ActionOutcome {
+        state.activity_seq += 1;
+        let event = ActivityEvent {
+            seq: state.activity_seq,
+            ts: rfc3339_now(),
+            game_id: self.game_id.to_string(),
+            round: state.round,
+            kind: "action".to_owned(),
+            state_version: after_version,
+            player: Some(ActivityPlayer {
+                id: player_id.to_string(),
+                name: state
+                    .players
+                    .iter()
+                    .find(|player| player.player_id == player_id)
+                    .map(|player| player.name.clone())
+                    .unwrap_or_default(),
+            }),
+            summary,
+            details,
+        };
+        state.activity.push_back(event.clone());
+        if state.activity.len() > 1024 {
+            state.activity.pop_front();
+        }
+        let _ = self.activity_tx.send(event);
+
+        let record = ActionRecord {
+            ts: rfc3339_now(),
+            round: state.round,
+            state_version_before: before_version,
+            state_version_after: after_version,
+            player_id: player_id.to_string(),
+            action_id: action_id.clone(),
+            requested: action.clone(),
+            observation_before: before_view,
+            observation_after: Arc::clone(&after_view),
+        };
+        state.action_records.push_back(record);
+        if state.action_records.len() > 1024 {
+            state.action_records.pop_front();
+        }
+
+        let payload_json = serde_json::to_string(&action).unwrap_or_default();
+        let cache = state.action_cache.entry(player_id).or_default();
+        cache.push_back((
+            action_id,
+            CachedAction {
+                payload_json,
+                state_version: after_version,
+                view: Arc::clone(&after_view),
+            },
+        ));
+        if cache.len() > 256 {
+            cache.pop_front();
+        }
+
+        ActionOutcome {
+            state_version: after_version,
+            view: after_view,
+        }
+    }
+
     pub fn apply_action(
         &self,
         player_id: Uuid,
@@ -661,72 +738,33 @@ impl GameSlot {
                 });
             }
 
-            let player_name = state
-                .players
-                .iter()
-                .find(|player| player.player_id == player_id)
-                .map(|player| player.name.clone())
-                .unwrap_or_default();
-
-            state.activity_seq += 1;
-            let event = ActivityEvent {
-                seq: state.activity_seq,
-                ts: rfc3339_now(),
-                game_id: self.game_id.to_string(),
-                round: state.round,
-                kind: "action".to_owned(),
-                state_version: after_version,
-                player: Some(ActivityPlayer {
-                    id: player_id.to_string(),
-                    name: player_name.clone(),
-                }),
-                summary: format!("{} dealt {} cards to Wood", player_name, count),
-                details: serde_json::json!({
-                    "action": "deal_wood",
-                    "source": "hand",
-                    "count": count,
-                }),
-            };
-            state.activity.push_back(event.clone());
-            if state.activity.len() > 1024 {
-                state.activity.pop_front();
-            }
-            let _ = self.activity_tx.send(event);
-
-            let record = ActionRecord {
-                ts: rfc3339_now(),
-                round: state.round,
-                state_version_before: before_version,
-                state_version_after: after_version,
-                player_id: player_id.to_string(),
-                action_id: action_id.clone(),
-                requested: action.clone(),
-                observation_before: before_view,
-                observation_after: Arc::clone(&after_view),
-            };
-            state.action_records.push_back(record);
-            if state.action_records.len() > 1024 {
-                state.action_records.pop_front();
-            }
-
-            let payload_json = serde_json::to_string(&action).unwrap_or_default();
-            let cache = state.action_cache.entry(player_id).or_default();
-            cache.push_back((
-                action_id,
-                CachedAction {
-                    payload_json,
-                    state_version: after_version,
-                    view: Arc::clone(&after_view),
-                },
-            ));
-            if cache.len() > 256 {
-                cache.pop_front();
-            }
-
-            return Ok(ActionOutcome {
-                state_version: after_version,
-                view: after_view,
+            let summary = format!(
+                "{} dealt {} cards to Wood",
+                state
+                    .players
+                    .iter()
+                    .find(|player| player.player_id == player_id)
+                    .map(|player| player.name.clone())
+                    .unwrap_or_default(),
+                count
+            );
+            let details = serde_json::json!({
+                "action": "deal_wood",
+                "source": "hand",
+                "count": count,
             });
+            return Ok(self.finalize_action_tail(
+                &mut state,
+                player_id,
+                action_id,
+                action,
+                before_version,
+                before_view,
+                after_view,
+                after_version,
+                summary,
+                details,
+            ));
         }
 
         // RecycleHand is handled as its own action path.
@@ -791,65 +829,24 @@ impl GameSlot {
                 .map(|p| p.wood_count)
                 .unwrap_or(0);
 
-            state.activity_seq += 1;
-            let event = ActivityEvent {
-                seq: state.activity_seq,
-                ts: rfc3339_now(),
-                game_id: self.game_id.to_string(),
-                round: state.round,
-                kind: "action".to_owned(),
-                state_version: after_version,
-                player: Some(ActivityPlayer {
-                    id: player_id.to_string(),
-                    name: player_name.clone(),
-                }),
-                summary: format!("{} recycled their Wood Pile", player_name),
-                details: serde_json::json!({
-                    "action": "recycle_hand",
-                    "source": "wood",
-                    "count": wood_count_before,
-                }),
-            };
-            state.activity.push_back(event.clone());
-            if state.activity.len() > 1024 {
-                state.activity.pop_front();
-            }
-            let _ = self.activity_tx.send(event);
-
-            let record = ActionRecord {
-                ts: rfc3339_now(),
-                round: state.round,
-                state_version_before: before_version,
-                state_version_after: after_version,
-                player_id: player_id.to_string(),
-                action_id: action_id.clone(),
-                requested: action.clone(),
-                observation_before: before_view,
-                observation_after: Arc::clone(&after_view),
-            };
-            state.action_records.push_back(record);
-            if state.action_records.len() > 1024 {
-                state.action_records.pop_front();
-            }
-
-            let payload_json = serde_json::to_string(&action).unwrap_or_default();
-            let cache = state.action_cache.entry(player_id).or_default();
-            cache.push_back((
-                action_id,
-                CachedAction {
-                    payload_json,
-                    state_version: after_version,
-                    view: Arc::clone(&after_view),
-                },
-            ));
-            if cache.len() > 256 {
-                cache.pop_front();
-            }
-
-            return Ok(ActionOutcome {
-                state_version: after_version,
-                view: after_view,
+            let summary = format!("{} recycled their Wood Pile", player_name);
+            let details = serde_json::json!({
+                "action": "recycle_hand",
+                "source": "wood",
+                "count": wood_count_before,
             });
+            return Ok(self.finalize_action_tail(
+                &mut state,
+                player_id,
+                action_id,
+                action,
+                before_version,
+                before_view,
+                after_view,
+                after_version,
+                summary,
+                details,
+            ));
         }
 
         let mut played_card: Option<dutch_blitz_core::Card> = None;
@@ -888,16 +885,8 @@ impl GameSlot {
                                         CardColor::Yellow => 2,
                                         CardColor::Green => 3,
                                     };
-                                    let pile = hidden.dutch_piles.get(dutch_index);
-                                    let accepts = match pile {
-                                        Some(pile) if pile.is_empty() => top.number == 1,
-                                        Some(pile) => {
-                                            let top_number =
-                                                pile.last().map(|card| card.number).unwrap_or(0);
-                                            top_number != 10 && top.number == top_number + 1
-                                        }
-                                        None => false,
-                                    };
+                                    let accepts =
+                                        dutch_accepts(hidden.dutch_piles.get(dutch_index), &top);
                                     if accepts {
                                         is_valid = true;
                                         played_card = Some(top);
@@ -926,18 +915,10 @@ impl GameSlot {
                                             CardColor::Yellow => 2,
                                             CardColor::Green => 3,
                                         };
-                                        let dutch = hidden.dutch_piles.get(dutch_index);
-                                        let accepts = match dutch {
-                                            Some(pile) if pile.is_empty() => top.number == 1,
-                                            Some(pile) => {
-                                                let top_number = pile
-                                                    .last()
-                                                    .map(|card| card.number)
-                                                    .unwrap_or(0);
-                                                top_number != 10 && top.number == top_number + 1
-                                            }
-                                            None => false,
-                                        };
+                                        let accepts = dutch_accepts(
+                                            hidden.dutch_piles.get(dutch_index),
+                                            &top,
+                                        );
                                         if accepts {
                                             is_valid = true;
                                             played_card = Some(top);
@@ -965,16 +946,8 @@ impl GameSlot {
                                         CardColor::Yellow => 2,
                                         CardColor::Green => 3,
                                     };
-                                    let pile = hidden.dutch_piles.get(dutch_index);
-                                    let accepts = match pile {
-                                        Some(pile) if pile.is_empty() => top.number == 1,
-                                        Some(pile) => {
-                                            let top_number =
-                                                pile.last().map(|card| card.number).unwrap_or(0);
-                                            top_number != 10 && top.number == top_number + 1
-                                        }
-                                        None => false,
-                                    };
+                                    let accepts =
+                                        dutch_accepts(hidden.dutch_piles.get(dutch_index), &top);
                                     if accepts {
                                         is_valid = true;
                                         played_card = Some(top);
@@ -1477,7 +1450,7 @@ impl GameSlot {
         let mut state = self.lock_write();
         state.phase = GamePhase::InProgress;
         state.round = hidden.round;
-        state.hidden = Some(hidden.clone());
+        state.hidden = Some(hidden);
         state.blitzer = None;
         state.winners = Vec::new();
         state.replaying = true;
@@ -2030,19 +2003,37 @@ fn has_legal_play(hidden: &dutch_blitz_core::HiddenGameState) -> bool {
     for player in &hidden.players {
         // Dutch plays.
         if let Some(top) = player.blitz.last() {
-            if dutch_accepts(hidden, top) {
+            let color_idx = match top.color {
+                dutch_blitz_core::Color::Blue => 0,
+                dutch_blitz_core::Color::Red => 1,
+                dutch_blitz_core::Color::Yellow => 2,
+                dutch_blitz_core::Color::Green => 3,
+            };
+            if dutch_accepts(hidden.dutch_piles.get(color_idx), top) {
                 return true;
             }
         }
         for pile in &player.post_piles {
             if let Some(top) = pile.last() {
-                if dutch_accepts(hidden, top) {
+                let color_idx = match top.color {
+                    dutch_blitz_core::Color::Blue => 0,
+                    dutch_blitz_core::Color::Red => 1,
+                    dutch_blitz_core::Color::Yellow => 2,
+                    dutch_blitz_core::Color::Green => 3,
+                };
+                if dutch_accepts(hidden.dutch_piles.get(color_idx), top) {
                     return true;
                 }
             }
         }
         if let Some(top) = player.wood.last() {
-            if dutch_accepts(hidden, top) {
+            let color_idx = match top.color {
+                dutch_blitz_core::Color::Blue => 0,
+                dutch_blitz_core::Color::Red => 1,
+                dutch_blitz_core::Color::Yellow => 2,
+                dutch_blitz_core::Color::Green => 3,
+            };
+            if dutch_accepts(hidden.dutch_piles.get(color_idx), top) {
                 return true;
             }
         }
@@ -2088,22 +2079,20 @@ fn has_legal_play(hidden: &dutch_blitz_core::HiddenGameState) -> bool {
     false
 }
 
+/// Returns whether `top` may be played onto the Dutch pile described by
+/// `dutch` (an `Option` over that pile's cards). A `None` or missing pile
+/// never accepts; an empty pile accepts only a `1`.
 fn dutch_accepts(
-    hidden: &dutch_blitz_core::HiddenGameState,
-    card: &dutch_blitz_core::Card,
+    dutch: Option<&Vec<dutch_blitz_core::Card>>,
+    top: &dutch_blitz_core::Card,
 ) -> bool {
-    let color_idx = match card.color {
-        dutch_blitz_core::Color::Blue => 0,
-        dutch_blitz_core::Color::Red => 1,
-        dutch_blitz_core::Color::Yellow => 2,
-        dutch_blitz_core::Color::Green => 3,
-    };
-    let pile = &hidden.dutch_piles[color_idx];
-    if pile.is_empty() {
-        card.number == 1
-    } else {
-        let top_number = pile.last().map(|c| c.number).unwrap_or(0);
-        top_number != 10 && card.number == top_number + 1
+    match dutch {
+        Some(pile) if pile.is_empty() => top.number == 1,
+        Some(pile) => {
+            let top_number = pile.last().map(|c| c.number).unwrap_or(0);
+            top_number != 10 && top.number == top_number + 1
+        }
+        None => false,
     }
 }
 

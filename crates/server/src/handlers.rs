@@ -276,7 +276,6 @@ pub async fn submit_action(
             ActionError::GameFinished => ApiError::game_finished(error.to_string()),
             ActionError::ActionIdConflict => ApiError::action_id_conflict(error.to_string()),
             ActionError::InvalidRequest => ApiError::bad_request(error.to_string()),
-            ActionError::Internal => ApiError::internal(error.to_string()),
         })?;
 
     Ok(Json(ActionResponse {

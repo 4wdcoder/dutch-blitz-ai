@@ -63,16 +63,19 @@ pub fn build_app(state: AppState) -> Router {
 
 async fn log_requests(request: Request, next: Next) -> Response {
     let method = request.method().clone();
-    let path = request.uri().path().to_owned();
+    let uri = request.uri().clone();
+    let path = uri.path().to_owned();
+    let query = uri.query().map(str::to_owned);
     let started = Instant::now();
 
     let response = next.run(request).await;
     let status = response.status();
-    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     tracing::info!(
         method = %method,
         path = %path,
+        query = query.as_deref(),
         status = status.as_u16(),
         elapsed_ms,
         "http request"
