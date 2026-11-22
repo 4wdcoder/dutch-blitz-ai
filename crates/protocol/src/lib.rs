@@ -67,6 +67,15 @@ pub struct JoinGameResponse {
 
 use std::sync::Arc;
 
+/// Response body for `GET /v1/games/{game_id}/me`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MeResponse {
+    /// Authenticated player identifier.
+    pub you: String,
+    /// Current public view.
+    pub view: Arc<PublicGameView>,
+}
+
 /// Response body for a released start barrier.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StartGameResponse {

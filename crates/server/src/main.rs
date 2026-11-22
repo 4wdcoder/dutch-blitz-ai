@@ -5,11 +5,18 @@ use tokio::{net::TcpListener, signal};
 use tracing::{info, warn};
 use tracing_subscriber::{fmt, EnvFilter};
 
-use dutch_blitz_server::{build_app, config_from_args, AppState, GameRegistry};
+use dutch_blitz_server::{build_app, AppState, GameRegistry, ServerConfig};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config = config_from_args(std::env::args())?;
+    use clap::Parser;
+    use dutch_blitz_server::Cli;
+
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
+    let config = ServerConfig::try_from(cli).map_err(|error| anyhow::anyhow!(error))?;
     init_tracing();
 
     tokio::fs::create_dir_all(config.log_dir())

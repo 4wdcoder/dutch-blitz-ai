@@ -25,6 +25,24 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | --- | --- | --- | --- | --- | --- |
 | T7-ST-4 | nit | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. | `crates/server/src/game.rs` | Extract a helper `dutch_accepts(dutch, top) -> bool`. | Cleanup. |
 
+## Addressed in ticket 15 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T15-ST-1 | Standards (high) | `config_from_args` swallowed clap help/version handling in main. (`main.rs`) | `main` now uses `Cli::try_parse()` and `error.exit()` for clap errors. |
+| T15-ST-3 | Standards (low) | `config_from_args` doc omitted `CommandLine` variant. (`lib.rs`) | Documented both `ZeroDuration` and `CommandLine`. |
+| T15-ST-4 | Standards (low) | No test for `CommandLine` variant. (`config.rs`) | Added `config_rejects_unknown_flag`. |
+| T15-SP-4 | Spec (medium) | `GET /me` not routed. (`app.rs`, `handlers.rs`) | Added `get_me` handler and route returning `{ you, view }`. |
+
+## Deferred from ticket 15 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T15-ST-2 | medium | Stall tasks not tracked/cancelled during shutdown. | `crates/server/src/game.rs` | Track join handles / cancellation token. | Cleanup / shutdown hardening. |
+| T15-SP-1 | high | Idempotency retries for deal_wood/recycle_hand untested. | `crates/server/tests/` | Add integration tests. | Ticket 16 / test pass. |
+| T15-SP-2 | medium | Dropped start caller state recovery untested. | `crates/server/tests/` | Add test. | Ticket 16 / test pass. |
+| T15-SP-3 | medium | Graceful shutdown flush/close unverified. | `crates/server/src/main.rs` | Add smoke test or implement hooks. | Ticket 16 / test pass. |
+
 ## Addressed in ticket 14 review pass
 
 | ID | Axis | Finding | Resolution |

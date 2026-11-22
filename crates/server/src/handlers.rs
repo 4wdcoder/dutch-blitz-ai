@@ -10,7 +10,7 @@ use axum::{
 use dutch_blitz_core::{GameConfig, DEFAULT_TARGET_SCORE};
 use dutch_blitz_protocol::{
     ActionRequest, ActionResponse, CreateGameRequest, CreateGameResponse, DerivedConfig, GamePhase,
-    HealthResponse, HealthStatus, JoinGameRequest, JoinGameResponse, PublicGameView,
+    HealthResponse, HealthStatus, JoinGameRequest, JoinGameResponse, MeResponse, PublicGameView,
     StartGameResponse,
 };
 use uuid::Uuid;
@@ -98,6 +98,30 @@ pub async fn get_game(
     tracing::debug!(game_id = %game_id, "public game view requested");
 
     Ok(Json(stored.view()))
+}
+
+/// Returns the authenticated player's view plus their identity.
+pub async fn get_me(
+    Path(raw_game_id): Path<String>,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<MeResponse>, ApiError> {
+    let game_id = parse_game_id(&raw_game_id)?;
+    let token = bearer_token(&headers)
+        .ok_or_else(|| ApiError::not_a_player("missing or malformed bearer token"))?;
+    let slot = state
+        .registry()
+        .get_slot(game_id)
+        .ok_or_else(|| ApiError::not_found(format!("game {game_id} was not found")))?;
+
+    let you = slot
+        .player_id_for_token(token)
+        .ok_or_else(|| ApiError::not_a_player("player token does not belong to this game"))?;
+
+    Ok(Json(MeResponse {
+        you: you.to_string(),
+        view: slot.view(),
+    }))
 }
 
 /// Joins a game and returns the player's credentials.

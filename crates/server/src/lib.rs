@@ -63,10 +63,13 @@ impl TryFrom<Cli> for ServerConfig {
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError`] when a timeout is zero.
+/// Returns [`ConfigError::ZeroDuration`] when a timeout is zero, or
+/// [`ConfigError::CommandLine`] when argument parsing fails.
 pub fn config_from_args(
     args: impl IntoIterator<Item = String>,
 ) -> Result<ServerConfig, ConfigError> {
-    let cli = Cli::parse_from(args);
+    let cli = Cli::try_parse_from(args).map_err(|error| ConfigError::CommandLine {
+        message: error.to_string(),
+    })?;
     ServerConfig::try_from(cli)
 }

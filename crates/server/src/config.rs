@@ -13,6 +13,12 @@ pub enum ConfigError {
         /// Name of the invalid setting.
         name: &'static str,
     },
+    /// Command-line parsing failed.
+    #[error("invalid command-line arguments: {message}")]
+    CommandLine {
+        /// Parser error message.
+        message: String,
+    },
 }
 
 /// Runtime settings for the HTTP server.
@@ -141,5 +147,13 @@ mod tests {
                 name: "stall_grace_ms"
             }
         );
+    }
+
+    #[test]
+    fn config_rejects_unknown_flag() {
+        let error =
+            config_from_args(&["--not-a-real-flag"]).expect_err("unknown flag should be rejected");
+
+        assert!(matches!(error, ConfigError::CommandLine { .. }));
     }
 }
