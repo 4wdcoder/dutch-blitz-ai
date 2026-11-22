@@ -1,17 +1,18 @@
 //! Print-only test client for a Dutch Blitz game.
 //!
-//! The client never submits gameplay actions. It creates or joins a game, calls
-//! the start barrier, and then polls and prints the public view for its player.
+//! The client never submits gameplay actions. It joins the server-configured
+//! lobby with a single call, calls the start barrier, and then polls and prints
+//! the public view for its player.
 
 use std::thread;
 use std::time::Duration;
 
 use clap::Parser;
 use dutch_blitz_protocol::{
-    CreateGameRequest, CreateGameResponse, ErrorResponse, JoinGameRequest, JoinGameResponse,
-    PublicGameView, StartGameResponse,
+    ErrorResponse, JoinLobbyRequest, JoinLobbyResponse, PublicGameView, StartGameResponse,
 };
 use serde::Serialize;
+use uuid::Uuid;
 
 /// Print-only Dutch Blitz test client.
 #[derive(Debug, Parser)]
@@ -28,26 +29,6 @@ struct Cli {
     /// Polling interval in milliseconds.
     #[arg(long, default_value_t = 1000)]
     poll_ms: u64,
-
-    /// Create a new game instead of joining one.
-    #[arg(long)]
-    create: bool,
-
-    /// Join an existing game by ID.
-    #[arg(long)]
-    join: Option<String>,
-
-    /// Number of players (required with --create).
-    #[arg(long)]
-    players: Option<u8>,
-
-    /// Optional target score (used with --create).
-    #[arg(long)]
-    target_score: Option<u32>,
-
-    /// Optional RNG seed (used with --create).
-    #[arg(long)]
-    seed: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -80,44 +61,47 @@ fn main() {
 fn run(cli: Cli) -> Result<(), ClientError> {
     let server = normalize_server(&cli.server);
 
-    let (game_id, player_id, token) = if cli.create {
-        if cli.join.is_some() {
-            return Err(ClientError::Parse(
-                "use either --create or --join, not both".to_string(),
-            ));
-        }
-        let players = cli
-            .players
-            .ok_or_else(|| ClientError::Parse("--players is required with --create".to_string()))?;
-        let request = CreateGameRequest {
-            player_count: players,
-            seed: cli.seed,
-            target_score: cli.target_score,
-        };
-        let url = create_url(&server);
-        let response: CreateGameResponse = post_json(&url, &request, None)?;
-        println!("created game: {}", response.game_id);
+    const JOIN_MAX_ATTEMPTS: usize = 5;
+    const JOIN_RETRY_DELAY_MS: u64 = 500;
 
-        let join_url = join_url(&server, &response.game_id);
-        let join_request = JoinGameRequest {
-            name: cli.name.clone(),
-        };
-        let joined: JoinGameResponse = post_json(&join_url, &join_request, None)?;
-        print_join(&joined);
-        (response.game_id, joined.player_id, joined.player_token)
-    } else if let Some(game_id) = cli.join {
-        let join_url = join_url(&server, &game_id);
-        let join_request = JoinGameRequest {
-            name: cli.name.clone(),
-        };
-        let joined: JoinGameResponse = post_json(&join_url, &join_request, None)?;
-        print_join(&joined);
-        (game_id, joined.player_id, joined.player_token)
-    } else {
-        return Err(ClientError::Parse(
-            "either --create or --join <game_id> is required".to_string(),
-        ));
+    // Join the server-configured lobby in one call. A generated join_id makes
+    // the request safe to retry after a dropped response.
+    let join_id = Uuid::new_v4().to_string();
+    let join_url = lobby_join_url(&server);
+
+    let request_body = JoinLobbyRequest {
+        name: cli.name.clone(),
+        join_id: Some(join_id.clone()),
     };
+
+    // Retry the join on transport failures, reusing the same join_id so the
+    // server returns the original credentials instead of creating a new seat.
+    let mut last_error = None;
+    let mut attempts = 0;
+    let joined: JoinLobbyResponse = loop {
+        if attempts >= JOIN_MAX_ATTEMPTS {
+            return Err(
+                last_error.unwrap_or_else(|| ClientError::Transport("join failed".to_string()))
+            );
+        }
+        attempts += 1;
+        match post_json(&join_url, &request_body, None) {
+            Ok(response) => break response,
+            Err(ClientError::Transport(message)) => {
+                last_error = Some(ClientError::Transport(message));
+                thread::sleep(Duration::from_millis(JOIN_RETRY_DELAY_MS));
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    println!("joined game: {}", joined.game_id);
+    println!("join_id: {join_id}");
+    print_join(&joined);
+
+    let game_id = joined.game_id;
+    let player_id = joined.player_id;
+    let token = joined.player_token;
 
     // Call the blocking start barrier. Retry while the roster is still filling
     // so clients launched at different times can converge on the same barrier.
@@ -146,7 +130,8 @@ fn run(cli: Cli) -> Result<(), ClientError> {
     print_view(&released.view, &player_id);
 
     // Poll and print the public view. Runs until interrupted (Ctrl+C).
-    let poll_interval = Duration::from_millis(cli.poll_ms.max(100));
+    const MIN_POLL_MS: u64 = 100;
+    let poll_interval = Duration::from_millis(cli.poll_ms.max(MIN_POLL_MS));
     loop {
         let url = game_url(&server, &game_id);
         match get_json::<PublicGameView>(&url) {
@@ -157,10 +142,10 @@ fn run(cli: Cli) -> Result<(), ClientError> {
     }
 }
 
-fn print_join(joined: &JoinGameResponse) {
+fn print_join(joined: &JoinLobbyResponse) {
     println!(
-        "JOINED: player_id={} seat={} deck_design={:?}",
-        joined.player_id, joined.seat, joined.deck_design
+        "JOINED: game_id={} player_id={} seat={} deck_design={:?}",
+        joined.game_id, joined.player_id, joined.seat, joined.deck_design
     );
 }
 
@@ -276,12 +261,8 @@ fn normalize_server(server: &str) -> String {
     server.trim_end_matches('/').to_owned()
 }
 
-fn create_url(server: &str) -> String {
-    format!("{}/v1/games", normalize_server(server))
-}
-
-fn join_url(server: &str, game_id: &str) -> String {
-    format!("{}/v1/games/{}/players", normalize_server(server), game_id)
+fn lobby_join_url(server: &str) -> String {
+    format!("{}/v1/join", normalize_server(server))
 }
 
 fn start_url(server: &str, game_id: &str) -> String {
@@ -389,11 +370,7 @@ mod tests {
     #[test]
     fn builds_expected_urls() {
         let server = "http://127.0.0.1:8080";
-        assert_eq!(create_url(server), "http://127.0.0.1:8080/v1/games");
-        assert_eq!(
-            join_url(server, "abc"),
-            "http://127.0.0.1:8080/v1/games/abc/players"
-        );
+        assert_eq!(lobby_join_url(server), "http://127.0.0.1:8080/v1/join");
         assert_eq!(
             start_url(server, "abc"),
             "http://127.0.0.1:8080/v1/games/abc/start"
@@ -405,49 +382,35 @@ mod tests {
     }
 
     #[test]
-    fn parses_create_flags() {
-        let cli = Cli::try_parse_from([
-            "dutch-blitz-test-client",
-            "--server",
-            "http://127.0.0.1:9090",
-            "--name",
-            "Alice",
-            "--create",
-            "--players",
-            "4",
-            "--seed",
-            "1234",
-            "--target-score",
-            "50",
-        ])
-        .expect("valid create invocation");
-        assert_eq!(cli.server, "http://127.0.0.1:9090");
-        assert_eq!(cli.name, "Alice");
-        assert!(cli.create);
-        assert_eq!(cli.players, Some(4));
-        assert_eq!(cli.target_score, Some(50));
-        assert_eq!(cli.seed, Some(1234));
-    }
-
-    #[test]
-    fn parses_join_flags() {
-        let cli = Cli::try_parse_from([
-            "dutch-blitz-test-client",
-            "--name",
-            "Bob",
-            "--join",
-            "11111111-2222-3333-4444-555555555555",
-        ])
-        .expect("valid join invocation");
-        assert_eq!(
-            cli.join.as_deref(),
-            Some("11111111-2222-3333-4444-555555555555")
-        );
-    }
-
-    #[test]
     fn rejects_missing_name() {
-        let result = Cli::try_parse_from(["dutch-blitz-test-client", "--create", "--players", "4"]);
+        // The client requires --name; clap enforces it.
+        let result = Cli::try_parse_from(["dutch-blitz-test-client"]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_removed_flags() {
+        for args in [
+            vec!["dutch-blitz-test-client", "--name", "Alice", "--create"],
+            vec!["dutch-blitz-test-client", "--name", "Alice", "--join", "g"],
+            vec![
+                "dutch-blitz-test-client",
+                "--name",
+                "Alice",
+                "--players",
+                "4",
+            ],
+            vec![
+                "dutch-blitz-test-client",
+                "--name",
+                "Alice",
+                "--target-score",
+                "50",
+            ],
+            vec!["dutch-blitz-test-client", "--name", "Alice", "--seed", "1"],
+        ] {
+            let result = Cli::try_parse_from(args);
+            assert!(result.is_err(), "removed flag should be rejected");
+        }
     }
 }

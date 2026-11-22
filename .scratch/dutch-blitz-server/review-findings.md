@@ -24,6 +24,25 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 21 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T21-ST-1 | Standards (medium) | Ad-hoc JSON request body instead of `JoinLobbyRequest`. (`test-client`) | Switched to the shared DTO. |
+| T21-ST-2 | Standards (medium) | No tests for removed flags. (`test-client`) | Added `rejects_removed_flags`. |
+| T21-ST-3 | Standards (low) | Join retry not actually performed. (`test-client`) | Added bounded retry loop on transport errors. |
+| T21-ST-4 | Standards (nit) | Inline magic numbers. (`test-client`) | Introduced named constants. |
+| T21-SP-4 | Spec (low) | `join_id` not surfaced. (`test-client`) | Printed `join_id` for retry/crash recovery. |
+
+## Deferred from ticket 21 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T21-SP-1 | medium | No end-to-end two-client coverage. | `test-client` | Add ignored smoke test or document manual. | Ticket 22 / later. |
+| T21-SP-2 | medium | `join_id` not accept override for crash recovery. | `test-client` | Add `--join-id` flag. | Later. |
+| T21-SP-3 | medium | `print_join` omits `player_token` and untested. | `test-client` | Add fields + unit test. | Later. |
+| T21-ST-5 | nit | `ClientError` hand-rolled instead of thiserror. | `test-client` | Derive thiserror. | Deferred cleanup. |
+
 ## Addressed in ticket 20 review pass
 
 | ID | Axis | Finding | Resolution |
