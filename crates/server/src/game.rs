@@ -221,6 +221,12 @@ struct GameState {
     view: Arc<PublicGameView>,
     hidden: Option<HiddenGameState>,
     blitzer: Option<Uuid>,
+    winners: Vec<Uuid>,
+    cumulative_scores: Vec<i32>,
+    round_scores: Vec<i32>,
+    stall_epoch: u64,
+    stall_rotation_count: u32,
+    stall_cycle_length: u32,
     activity_seq: u64,
     activity: VecDeque<ActivityEvent>,
     action_records: VecDeque<ActionRecord>,
@@ -231,6 +237,8 @@ struct GameState {
 pub struct GameSlot {
     game_id: Uuid,
     config: GameConfig,
+    stall_grace: Duration,
+    self_ref: std::sync::Mutex<Option<Arc<Self>>>,
     state: RwLock<GameState>,
     start_tx: watch::Sender<StartSignal>,
     activity_tx: broadcast::Sender<ActivityEvent>,
@@ -239,6 +247,14 @@ pub struct GameSlot {
 impl GameSlot {
     /// Creates an empty waiting game with no players.
     pub fn new(config: GameConfig) -> Self {
+        Self::new_with_stall_grace(config, Duration::from_millis(1000))
+    }
+
+    /// Creates a game slot with an explicit stall grace period.
+    ///
+    /// Callers that obtain the slot through an `Arc` must invoke
+    /// [`GameSlot::set_self_ref`] so background stall tasks can reach it.
+    pub fn new_with_stall_grace(config: GameConfig, stall_grace: Duration) -> Self {
         let game_id = Uuid::new_v4();
         let view = Arc::new(PublicGameView::waiting(
             game_id.to_string(),
@@ -250,6 +266,8 @@ impl GameSlot {
         Self {
             game_id,
             config,
+            stall_grace,
+            self_ref: std::sync::Mutex::new(None),
             state: RwLock::new(GameState {
                 phase: GamePhase::Waiting,
                 round: 0,
@@ -260,6 +278,12 @@ impl GameSlot {
                 view,
                 hidden: None,
                 blitzer: None,
+                winners: Vec::new(),
+                cumulative_scores: Vec::new(),
+                round_scores: Vec::new(),
+                stall_epoch: 0,
+                stall_rotation_count: 0,
+                stall_cycle_length: 1,
                 activity_seq: 0,
                 activity: VecDeque::new(),
                 action_records: VecDeque::new(),
@@ -278,6 +302,216 @@ impl GameSlot {
     /// Returns the validated game configuration.
     pub const fn config(&self) -> GameConfig {
         self.config
+    }
+
+    /// Stores a strong reference to this slot so background stall tasks can
+    /// reach it. Called by the registry after wrapping the slot in an `Arc`.
+    pub fn set_self_ref(&self, self_ref: Arc<Self>) {
+        *self.self_ref.lock().unwrap_or_else(|p| p.into_inner()) = Some(self_ref);
+    }
+
+    /// Returns the configured stall grace period.
+    pub const fn stall_grace(&self) -> Duration {
+        self.stall_grace
+    }
+
+    fn maybe_schedule_stall(&self, epoch: u64, has_legal: bool) {
+        if has_legal {
+            return;
+        }
+        let Some(slot) = self
+            .self_ref
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let grace = self.stall_grace;
+        tokio::spawn(async move {
+            tokio::time::sleep(grace).await;
+            slot.try_rotate(epoch).await;
+        });
+    }
+
+    /// Attempts a stall rotation for the given epoch. No-op if the epoch has
+    /// changed or the game is no longer in progress.
+    pub async fn try_rotate(&self, epoch: u64) {
+        let should_schedule_next = {
+            let mut state = self.lock_write();
+            if state.stall_epoch != epoch {
+                return;
+            }
+            if state.phase != GamePhase::InProgress {
+                return;
+            }
+            let hidden = match state.hidden.as_ref() {
+                Some(h) => h,
+                None => return,
+            };
+            if has_legal_play(hidden) {
+                return;
+            }
+
+            let mut rotated = false;
+            let mut rotated_players: Vec<String> = Vec::new();
+            let mut new_tops: Vec<serde_json::Value> = Vec::new();
+            if let Some(hidden) = state.hidden.as_mut() {
+                for player in &mut hidden.players {
+                    if player.wood.len() > 1 {
+                        if let Some(top) = player.wood.pop() {
+                            player.wood.insert(0, top);
+                            rotated = true;
+                            rotated_players.push(player.player_id.clone());
+                        }
+                    }
+                }
+                // Capture new public tops after rotation.
+                for pid in &rotated_players {
+                    if let Some(p) = hidden.players.iter().find(|p| &p.player_id == pid) {
+                        if let Some(top) = p.wood.last() {
+                            new_tops.push(serde_json::json!({
+                                "player_id": pid,
+                                "top": {
+                                    "id": top.id,
+                                    "owner": top.owner,
+                                    "color": top.color,
+                                    "number": top.number,
+                                }
+                            }));
+                        }
+                    }
+                }
+            }
+
+            if rotated {
+                state.state_version += 1;
+                state.view = build_view(self.game_id, &self.config, &state);
+                state.activity_seq += 1;
+                let player_none: Option<ActivityPlayer> = None;
+                let event = ActivityEvent {
+                    seq: state.activity_seq,
+                    ts: rfc3339_now(),
+                    game_id: self.game_id.to_string(),
+                    round: state.round,
+                    kind: "stall_rotated".to_owned(),
+                    state_version: state.state_version,
+                    player: player_none,
+                    summary: "Stall rotation".to_owned(),
+                    details: serde_json::json!({
+                        "rotated": true,
+                        "players": rotated_players,
+                        "wood_tops": new_tops,
+                    }),
+                };
+                state.activity.push_back(event.clone());
+                if state.activity.len() > 1024 {
+                    state.activity.pop_front();
+                }
+                let _ = self.activity_tx.send(event);
+            }
+
+            state.stall_rotation_count += 1;
+
+            let still_stalled = state
+                .hidden
+                .as_ref()
+                .map(|h| !has_legal_play(h))
+                .unwrap_or(false);
+
+            if !still_stalled {
+                false
+            } else if !rotated {
+                // No rotation possible; end the round as a stall.
+                state.state_version += 1;
+                state.phase = GamePhase::RoundOver;
+                state.blitzer = None;
+                score_round(&mut state);
+                state.view = build_view(self.game_id, &self.config, &state);
+                state.activity_seq += 1;
+                let event = ActivityEvent {
+                    seq: state.activity_seq,
+                    ts: rfc3339_now(),
+                    game_id: self.game_id.to_string(),
+                    round: state.round,
+                    kind: "round_stalled".to_owned(),
+                    state_version: state.state_version,
+                    player: None,
+                    summary: "Round stalled".to_owned(),
+                    details: serde_json::json!({ "blitzer": null }),
+                };
+                state.activity.push_back(event.clone());
+                if state.activity.len() > 1024 {
+                    state.activity.pop_front();
+                }
+                let _ = self.activity_tx.send(event);
+
+                tracing::info!(
+                    game_id = %self.game_id,
+                    round = state.round,
+                    blitzer = "null",
+                    round_scores = ?state.round_scores,
+                cumulative_scores = ?state.cumulative_scores,
+                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize hidden state for round_end");
+                        String::new()
+                    }),
+                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize public view for round_end");
+                        String::new()
+                    }),
+                    "round_end"
+                );
+                false
+            } else if state.stall_rotation_count >= state.stall_cycle_length {
+                state.state_version += 1;
+                state.phase = GamePhase::RoundOver;
+                state.blitzer = None;
+                score_round(&mut state);
+                state.view = build_view(self.game_id, &self.config, &state);
+                state.activity_seq += 1;
+                let event = ActivityEvent {
+                    seq: state.activity_seq,
+                    ts: rfc3339_now(),
+                    game_id: self.game_id.to_string(),
+                    round: state.round,
+                    kind: "round_stalled".to_owned(),
+                    state_version: state.state_version,
+                    player: None,
+                    summary: "Round stalled".to_owned(),
+                    details: serde_json::json!({ "blitzer": null }),
+                };
+                state.activity.push_back(event.clone());
+                if state.activity.len() > 1024 {
+                    state.activity.pop_front();
+                }
+                let _ = self.activity_tx.send(event);
+
+                tracing::info!(
+                    game_id = %self.game_id,
+                    round = state.round,
+                    blitzer = "null",
+                    round_scores = ?state.round_scores,
+                cumulative_scores = ?state.cumulative_scores,
+                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize hidden state for round_end");
+                        String::new()
+                    }),
+                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize public view for round_end");
+                        String::new()
+                    }),
+                    "round_end"
+                );
+                false
+            } else {
+                true
+            }
+        };
+
+        if should_schedule_next {
+            self.maybe_schedule_stall(epoch, false);
+        }
     }
 
     /// Returns the latest public view.
@@ -393,6 +627,26 @@ impl GameSlot {
             state.state_version += 1;
             state.view = build_view(self.game_id, &self.config, &state);
 
+            state.stall_epoch = state.stall_epoch.wrapping_add(1);
+            state.stall_rotation_count = 0;
+            state.stall_cycle_length = {
+                let mut max_wood = 0u32;
+                if let Some(hidden) = state.hidden.as_ref() {
+                    for player in &hidden.players {
+                        max_wood = max_wood.max(player.wood.len() as u32);
+                    }
+                }
+                if max_wood == 0 {
+                    1
+                } else {
+                    max_wood
+                }
+            };
+
+            let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
+            let epoch = state.stall_epoch;
+            self.maybe_schedule_stall(epoch, has_legal);
+
             let after_view = Arc::clone(&state.view);
             let after_version = state.state_version;
 
@@ -479,6 +733,26 @@ impl GameSlot {
 
             state.state_version += 1;
             state.view = build_view(self.game_id, &self.config, &state);
+
+            state.stall_epoch = state.stall_epoch.wrapping_add(1);
+            state.stall_rotation_count = 0;
+            state.stall_cycle_length = {
+                let mut max_wood = 0u32;
+                if let Some(hidden) = state.hidden.as_ref() {
+                    for player in &hidden.players {
+                        max_wood = max_wood.max(player.wood.len() as u32);
+                    }
+                }
+                if max_wood == 0 {
+                    1
+                } else {
+                    max_wood
+                }
+            };
+
+            let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
+            let epoch = state.stall_epoch;
+            self.maybe_schedule_stall(epoch, has_legal);
 
             let after_view = Arc::clone(&state.view);
             let after_version = state.state_version;
@@ -849,11 +1123,138 @@ impl GameSlot {
         state.state_version += 1;
         state.view = build_view(self.game_id, &self.config, &state);
 
+        // Reset the stall epoch on a successful player action.
+        state.stall_epoch = state.stall_epoch.wrapping_add(1);
+        state.stall_rotation_count = 0;
+        state.stall_cycle_length = {
+            let mut max_wood = 0u32;
+            if let Some(hidden) = state.hidden.as_ref() {
+                for player in &hidden.players {
+                    max_wood = max_wood.max(player.wood.len() as u32);
+                }
+            }
+            if max_wood == 0 {
+                1
+            } else {
+                max_wood
+            }
+        };
+
+        let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
+        let epoch = state.stall_epoch;
+        if !blitz_now_empty {
+            self.maybe_schedule_stall(epoch, has_legal);
+        }
+
         // Round-end guard: if Blitz is now empty, end the round.
         if blitz_now_empty {
-            state.phase = GamePhase::RoundOver;
             state.blitzer = Some(player_id);
-            state.view = build_view(self.game_id, &self.config, &state);
+            score_round(&mut state);
+
+            let target = self.config.target_score() as i32;
+            let finished = state.cumulative_scores.iter().any(|s| *s >= target);
+
+            if finished {
+                state.phase = GamePhase::Finished;
+                // Qualified players are those who reached the target score.
+                let qualified: Vec<usize> = state
+                    .cumulative_scores
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| **s >= target)
+                    .map(|(i, _)| i)
+                    .collect();
+                let max_score = qualified
+                    .iter()
+                    .map(|i| state.cumulative_scores[*i])
+                    .max()
+                    .unwrap_or(0);
+                state.winners = qualified
+                    .iter()
+                    .filter(|i| state.cumulative_scores.get(**i).copied().unwrap_or(0) == max_score)
+                    .map(|i| state.players[*i].player_id)
+                    .collect();
+
+                state.view = build_view(self.game_id, &self.config, &state);
+
+                state.activity_seq += 1;
+                let event = ActivityEvent {
+                    seq: state.activity_seq,
+                    ts: rfc3339_now(),
+                    game_id: self.game_id.to_string(),
+                    round: state.round,
+                    kind: "game_ended".to_owned(),
+                    state_version: state.state_version,
+                    player: None,
+                    summary: "Game ended".to_owned(),
+                    details: serde_json::json!({
+                        "winners": state.winners.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+                    }),
+                };
+                state.activity.push_back(event.clone());
+                if state.activity.len() > 1024 {
+                    state.activity.pop_front();
+                }
+                let _ = self.activity_tx.send(event);
+
+                tracing::info!(
+                    game_id = %self.game_id,
+                    round = state.round,
+                    winners = ?state.winners,
+                    round_scores = ?state.round_scores,
+                    cumulative_scores = ?state.cumulative_scores,
+                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize hidden state for game_end");
+                        String::new()
+                    }),
+                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize public view for game_end");
+                        String::new()
+                    }),
+                    "game_end"
+                );
+            } else {
+                state.phase = GamePhase::RoundOver;
+                state.winners = Vec::new();
+                state.view = build_view(self.game_id, &self.config, &state);
+
+                state.activity_seq += 1;
+                let event = ActivityEvent {
+                    seq: state.activity_seq,
+                    ts: rfc3339_now(),
+                    game_id: self.game_id.to_string(),
+                    round: state.round,
+                    kind: "round_ended".to_owned(),
+                    state_version: state.state_version,
+                    player: None,
+                    summary: "Round ended".to_owned(),
+                    details: serde_json::json!({
+                        "blitzer": player_id.to_string(),
+                    }),
+                };
+                state.activity.push_back(event.clone());
+                if state.activity.len() > 1024 {
+                    state.activity.pop_front();
+                }
+                let _ = self.activity_tx.send(event);
+
+                tracing::info!(
+                    game_id = %self.game_id,
+                    round = state.round,
+                    blitzer = %player_id,
+                    round_scores = ?state.round_scores,
+                    cumulative_scores = ?state.cumulative_scores,
+                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize hidden state for round_end");
+                        String::new()
+                    }),
+                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
+                        tracing::warn!(error = %err, "failed to serialize public view for round_end");
+                        String::new()
+                    }),
+                    "round_end"
+                );
+            }
         }
 
         let after_view = Arc::clone(&state.view);
@@ -1109,6 +1510,8 @@ impl GameSlot {
             deck_design,
             token,
         });
+        state.cumulative_scores.push(0);
+        state.round_scores.push(0);
         state.state_version += 1;
         if state.players.len() == player_count {
             state.phase = GamePhase::Ready;
@@ -1182,6 +1585,9 @@ impl GameSlot {
                 state.state_version += 1;
                 state.started_at = Some(started_at.clone());
                 state.registered.clear();
+                state.blitzer = None;
+                state.winners = Vec::new();
+                state.round_scores = vec![0; state.players.len()];
 
                 // Deal the round deterministically from the resolved seed.
                 let seed = self.config.seed().unwrap_or(0);
@@ -1197,6 +1603,27 @@ impl GameSlot {
                     self.config.post_piles(),
                 ));
                 state.view = build_view(self.game_id, &self.config, &state);
+
+                // Reset stall epoch for the new round.
+                state.stall_epoch = state.stall_epoch.wrapping_add(1);
+                state.stall_rotation_count = 0;
+                state.stall_cycle_length = {
+                    let mut max_wood = 0u32;
+                    if let Some(hidden) = state.hidden.as_ref() {
+                        for player in &hidden.players {
+                            max_wood = max_wood.max(player.wood.len() as u32);
+                        }
+                    }
+                    if max_wood == 0 {
+                        1
+                    } else {
+                        max_wood
+                    }
+                };
+
+                let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
+                let epoch = state.stall_epoch;
+                self.maybe_schedule_stall(epoch, has_legal);
 
                 tracing::info!(
                     game_id = %self.game_id,
@@ -1333,11 +1760,12 @@ fn build_view(game_id: Uuid, config: &GameConfig, state: &GameState) -> Arc<Publ
     let scores = state
         .players
         .iter()
-        .map(|player| PlayerScoreView {
+        .enumerate()
+        .map(|(index, player)| PlayerScoreView {
             player_id: player.player_id.to_string(),
             name: player.name.clone(),
-            score: 0,
-            round_score: 0,
+            score: state.cumulative_scores.get(index).copied().unwrap_or(0),
+            round_score: state.round_scores.get(index).copied().unwrap_or(0),
         })
         .collect();
 
@@ -1352,7 +1780,7 @@ fn build_view(game_id: Uuid, config: &GameConfig, state: &GameState) -> Arc<Publ
         dutch_piles,
         players,
         blitzer: state.blitzer.map(|id| id.to_string()),
-        winners: Vec::new(),
+        winners: state.winners.iter().map(|id| id.to_string()).collect(),
     })
 }
 
@@ -1415,6 +1843,120 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let year = if month <= 2 { year + 1 } else { year };
 
     (year, month as u32, day as u32)
+}
+
+/// Scores the current round into `state.round_scores` and accumulates into
+/// `state.cumulative_scores`. Sets nothing else.
+fn score_round(state: &mut GameState) {
+    let n = state.players.len();
+    let mut round_scores = vec![0i32; n];
+    if let Some(hidden) = state.hidden.as_ref() {
+        for pile in &hidden.dutch_piles {
+            for card in pile {
+                if let Some(index) = state
+                    .players
+                    .iter()
+                    .position(|player| player.player_id.to_string() == card.owner)
+                {
+                    round_scores[index] += 1;
+                }
+            }
+        }
+        for (index, player) in state.players.iter().enumerate() {
+            if let Some(hidden_player) = hidden
+                .players
+                .iter()
+                .find(|candidate| candidate.player_id == player.player_id.to_string())
+            {
+                round_scores[index] -= 2 * (hidden_player.blitz.len() as i32);
+            }
+        }
+    }
+    state.round_scores = round_scores.clone();
+    for index in 0..n {
+        state.cumulative_scores[index] += round_scores[index];
+    }
+}
+
+fn has_legal_play(hidden: &dutch_blitz_core::HiddenGameState) -> bool {
+    for player in &hidden.players {
+        // Dutch plays.
+        if let Some(top) = player.blitz.last() {
+            if dutch_accepts(hidden, top) {
+                return true;
+            }
+        }
+        for pile in &player.post_piles {
+            if let Some(top) = pile.last() {
+                if dutch_accepts(hidden, top) {
+                    return true;
+                }
+            }
+        }
+        if let Some(top) = player.wood.last() {
+            if dutch_accepts(hidden, top) {
+                return true;
+            }
+        }
+
+        // Post moves.
+        if let Some(top) = player.blitz.last() {
+            for target in &player.post_piles {
+                if !target.is_empty() {
+                    if let Some(tt) = target.last() {
+                        if top.number + 1 == tt.number && top.color.gender() != tt.color.gender() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        for (si, src) in player.post_piles.iter().enumerate() {
+            if let Some(top) = src.last() {
+                for (ti, target) in player.post_piles.iter().enumerate() {
+                    if si == ti || target.is_empty() {
+                        continue;
+                    }
+                    if let Some(tt) = target.last() {
+                        if top.number + 1 == tt.number && top.color.gender() != tt.color.gender() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(top) = player.wood.last() {
+            for target in &player.post_piles {
+                if !target.is_empty() {
+                    if let Some(tt) = target.last() {
+                        if top.number + 1 == tt.number && top.color.gender() != tt.color.gender() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn dutch_accepts(
+    hidden: &dutch_blitz_core::HiddenGameState,
+    card: &dutch_blitz_core::Card,
+) -> bool {
+    let color_idx = match card.color {
+        dutch_blitz_core::Color::Blue => 0,
+        dutch_blitz_core::Color::Red => 1,
+        dutch_blitz_core::Color::Yellow => 2,
+        dutch_blitz_core::Color::Green => 3,
+    };
+    let pile = &hidden.dutch_piles[color_idx];
+    if pile.is_empty() {
+        card.number == 1
+    } else {
+        let top_number = pile.last().map(|c| c.number).unwrap_or(0);
+        top_number != 10 && card.number == top_number + 1
+    }
 }
 
 #[cfg(test)]

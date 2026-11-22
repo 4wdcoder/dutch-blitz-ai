@@ -25,6 +25,55 @@ Two-axis review of ticket 01's code against `DESIGN.md` and the ticket. Verdict 
 | --- | --- | --- | --- | --- | --- |
 | T7-ST-4 | nit | Dutch-pile acceptance validation duplicated between the Blitz and Post arms. | `crates/server/src/game.rs` | Extract a helper `dutch_accepts(dutch, top) -> bool`. | Cleanup. |
 
+## Addressed in ticket 13 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T13-ST-1 | Standards (medium) | Winner filter indexed `cumulative_scores` directly. (`game.rs`) | Used `.get(...).copied().unwrap_or(0)`. |
+| T13-ST-3 | Standards (nit) | Non-finishing round-end left stale winners. (`game.rs`) | Clear `state.winners` in the `else` branch. |
+| T13-SP-1 | Spec (medium) | Winner qualification was implicit. (`game.rs`) | Explicitly filter qualified players (cumulative ≥ target) before taking the max. |
+
+## Deferred from ticket 13 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T13-ST-2 | medium | No test coverage for game-finish, winners, ties, rejection, hidden safety. | `crates/server/tests/` | Add integration tests reaching target score, shared ties, finished-phase rejection, hidden-card absence. | Ticket 16 / test pass. |
+| T13-SP-2 | medium | Same as T13-ST-2. | `crates/server/tests/` | Same. | Ticket 16 / test pass. |
+
+## Addressed in ticket 12 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T12-ST-1 | Standards (low) | `score_round` doc copy-pasted a legal-play description. (`game.rs`) | Replaced with a description of `score_round`. |
+| T12-ST-2 | Standards (low) | `round_end` logs swallowed serialization errors. (`game.rs`) | Used `unwrap_or_else` with `tracing::warn!` for hidden/public serialization. |
+| T12-ST-4 | Standards (nit) | `score_round` silently skipped accumulation on length mismatch. (`game.rs`) | Index directly. |
+| T12-SP-1 | Spec (medium) | Normal round end did not emit a `round_ended` activity event. (`game.rs`) | Push and broadcast a `round_ended` event with the blitzer. |
+| T12-SP-2 | Spec (low) | `round_end` log recorded only round scores. (`game.rs`) | Log both `round_scores` and `cumulative_scores`. |
+
+## Deferred from ticket 12 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T12-ST-3 | medium | No test coverage for scoring/multi-round behavior. | `crates/server/tests/` | Add tests for scoring formula, cumulative preservation, reset, barrier, stalled scoring, hidden safety. | Ticket 16 / test pass. |
+| T12-SP-3 | nit | Game finish deferred to ticket 13; round-end sets `RoundOver` unconditionally. | `crates/server/src/game.rs` | Replace with target-score check. | Ticket 13. |
+
+## Addressed in ticket 11 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T11-ST-2 | Standards (low) | Public stall APIs lacked doc comments. (`game.rs`) | Added `///` docs to `new_with_stall_grace`, `set_self_ref`, `try_rotate`, and `stall_grace`. |
+| T11-ST-3 | Standards (nit) | `has_legal_play` carried an unused `_post_piles` parameter. (`game.rs`) | Dropped the parameter and updated all call sites. |
+| T11-SP-1 | Spec (high) | Stall termination did not emit `round_stalled`. (`game.rs`) | Both termination branches now push and broadcast a `round_stalled` activity event. |
+| T11-SP-2 | Spec (medium) | `!rotated` termination branch did not bump `state_version`. (`game.rs`) | Increment `state.state_version` before rebuilding the view. |
+| T11-SP-3 | Spec (medium) | `stall_rotated` details incomplete. (`game.rs`) | Details now include rotated player ids and new wood tops. |
+| T11-SP-4 | Spec (low) | Round-start scheduling duplicated `maybe_schedule_stall`. (`game.rs`) | Replaced inline spawn with `self.maybe_schedule_stall(epoch, has_legal)`. |
+
+## Deferred from ticket 11 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T11-ST-1 | medium | No test coverage for stall detection, timing, cancellation, rotation, termination. | `crates/server/tests/` | Add unit/integration tests using `GameSlot::new_with_stall_grace` with a tiny grace and `set_self_ref`. | Ticket 16 / test pass. |
+
 ## Addressed in ticket 10 review pass
 
 | ID | Axis | Finding | Resolution |

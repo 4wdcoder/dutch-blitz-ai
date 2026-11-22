@@ -5,6 +5,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use std::time::Duration;
+
 use dutch_blitz_core::GameConfig;
 use dutch_blitz_protocol::PublicGameView;
 use uuid::Uuid;
@@ -26,8 +28,12 @@ impl GameRegistry {
     }
 
     /// Stores a newly created game and returns its snapshot.
-    pub fn create(&self, config: GameConfig) -> StoredGame {
-        let slot = Arc::new(GameSlot::new(config));
+    pub fn create(&self, config: GameConfig, stall_grace: Option<Duration>) -> StoredGame {
+        let slot = Arc::new(GameSlot::new_with_stall_grace(
+            config,
+            stall_grace.unwrap_or_else(|| Duration::from_millis(1000)),
+        ));
+        slot.set_self_ref(Arc::clone(&slot));
         let snapshot = slot.snapshot();
 
         // Recover the map from a poisoned lock: values are inserted whole, so the

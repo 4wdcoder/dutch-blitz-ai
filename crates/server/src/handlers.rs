@@ -53,7 +53,9 @@ pub async fn create_game(
     )
     .map_err(|error| ApiError::bad_request(error.to_string()))?;
 
-    let record = state.registry().create(config);
+    let record = state
+        .registry()
+        .create(config, Some(state.config().stall_grace()));
     let config = record.config();
 
     tracing::info!(
