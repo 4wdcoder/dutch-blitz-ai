@@ -7,7 +7,7 @@
 **Status:** ready-for-agent
 
 - [ ] Joining a full lobby returns `game_full` with the stable error envelope.
-- [ ] Joining a lobby whose game is `in_progress`, `round_over`, or `finished` returns `not_accepting_players`.
+- [ ] Joining a lobby whose game is `in_progress` or `round_over` returns `not_accepting_players`. A finished game instead yields a fresh lobby on the implicit route; an explicit `POST /v1/games/{id}/players` to a finished game returns `not_accepting_players`.
 - [ ] No second implicit lobby is created while the current one exists, whether waiting, ready, or in progress.
 - [ ] After the current game finishes, the next `POST /v1/join` creates a new lobby with a new game ID.
 - [ ] The finished game remains readable at `GET /v1/games/{old_id}`, and its `/me` and activity behavior is unchanged.

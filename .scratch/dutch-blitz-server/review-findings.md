@@ -24,6 +24,17 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 18 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T18-ST-1 | Standards (medium) | `finish_for_testing` shipped in every build. (`game.rs`) | Gated with `#[cfg(debug_assertions)]`. |
+| T18-ST-2 | Standards (medium) | `finish_for_testing` did not bump `state_version`. (`game.rs`) | Added `state.state_version += 1` before `build_view`. |
+| T18-ST-3 | Standards (medium) | Test coverage gaps for lifecycle edge cases. (`join_start.rs`) | Added full→game_full, explicit-flow, finished→new-lobby (with phase/`/me`/activity), started→not_accepting_players tests. |
+| T18-SP-1 | Spec (medium) | Conflicting acceptance wording (finished returns not_accepting vs creates new lobby). (`issue 18`) | Clarified ticket: finished → new lobby on implicit route; explicit join by id on finished → not_accepting_players. |
+| T18-SP-2 | Spec (medium) | `finish_for_testing` did not model a real finished game. (`game.rs`) | Bumped version and rebuilt view; documented as minimal transition helper. |
+| T18-SP-3 | Spec (low) | Finished test only checked 200. (`join_start.rs`) | Extended with phase/`/me`/activity assertions. |
+
 ## Addressed in ticket 17 review pass
 
 | ID | Axis | Finding | Resolution |

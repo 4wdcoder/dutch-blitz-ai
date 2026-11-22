@@ -621,3 +621,165 @@ async fn lobby_join_creates_one_game_for_two_players() {
     let me = json_body(me_response).await;
     assert_eq!(me["you"], body1["player_id"]);
 }
+
+#[tokio::test]
+async fn lobby_join_full_returns_game_full() {
+    let app = app_with_players(2, 30_000);
+    let (s1, b1) = join_lobby(&app, "Alice").await;
+    assert_eq!(s1, StatusCode::CREATED);
+    let (s2, _) = join_lobby(&app, "Bob").await;
+    assert_eq!(s2, StatusCode::CREATED);
+    let (s3, b3) = join_lobby(&app, "Carol").await;
+    assert_eq!(s3, StatusCode::CONFLICT);
+    assert_eq!(b3["error"]["code"], "game_full");
+    let _ = b1;
+}
+
+#[tokio::test]
+async fn lobby_join_does_not_select_explicit_game() {
+    let app = app_with_players(2, 30_000);
+    // Create an explicit waiting game.
+    let explicit = create_game(&app, 2).await;
+    let explicit_id = explicit["game_id"].as_str().unwrap();
+
+    // Implicit join creates a different lobby.
+    let (status, body) = join_lobby(&app, "Alice").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let implicit_id = body["game_id"].as_str().unwrap();
+    assert_ne!(implicit_id, explicit_id);
+}
+
+fn app_with_players_and_registry(players: u8) -> (Router, GameRegistry) {
+    let config = ServerConfig::from_parts(
+        "127.0.0.1:0".parse().expect("valid test bind address"),
+        std::path::PathBuf::from("logs"),
+        None,
+        30_000,
+        1_000,
+        players,
+    )
+    .expect("valid test config");
+    let registry = GameRegistry::new();
+    let app = build_app(AppState::new(config, registry.clone()));
+    (app, registry)
+}
+
+#[tokio::test]
+async fn lobby_finished_creates_new_lobby_and_keeps_old() {
+    let (app, registry) = app_with_players_and_registry(2);
+    let (s1, b1) = join_lobby(&app, "Alice").await;
+    assert_eq!(s1, StatusCode::CREATED);
+    let old_id = b1["game_id"].as_str().unwrap().to_string();
+    let alice_token = b1["player_token"].as_str().unwrap().to_string();
+    let old_uuid = Uuid::parse_str(&old_id).unwrap();
+
+    // Force the lobby to finished without playing a full game.
+    let slot = registry.get_slot(old_uuid).expect("slot");
+    slot.finish_for_testing();
+
+    // Next join creates a fresh lobby.
+    let (s2, b2) = join_lobby(&app, "Bob").await;
+    assert_eq!(s2, StatusCode::CREATED);
+    let new_id = b2["game_id"].as_str().unwrap().to_string();
+    assert_ne!(new_id, old_id);
+
+    // The finished game remains queryable with finished phase.
+    let view_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{old_id}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    assert_eq!(view_response.status(), StatusCode::OK);
+    let old_view = json_body(view_response).await;
+    assert_eq!(old_view["phase"], "finished");
+
+    // /me still works on the finished game.
+    let me_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{old_id}/me"))
+                .header("authorization", format!("Bearer {alice_token}"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    assert_eq!(me_response.status(), StatusCode::OK);
+
+    // Activity endpoint still works.
+    let activity_response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/games/{old_id}/activity"))
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("router should respond");
+    assert_eq!(activity_response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn lobby_started_returns_not_accepting_players() {
+    let (app, _registry) = app_with_players_and_registry(2);
+
+    let (s1, b1) = join_lobby(&app, "Alice").await;
+    assert_eq!(s1, StatusCode::CREATED);
+    let alice_token = b1["player_token"].as_str().unwrap().to_string();
+    let game_id = b1["game_id"].as_str().unwrap().to_string();
+
+    let (s2, b2) = join_lobby(&app, "Bob").await;
+    assert_eq!(s2, StatusCode::CREATED);
+    let bob_token = b2["player_token"].as_str().unwrap().to_string();
+
+    // Start both players to move the game to in_progress.
+    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+    let blocking_app = app.clone();
+    let blocking_game_id = game_id.clone();
+    let blocking_token = alice_token.clone();
+    tokio::spawn(async move {
+        let _ = start(&blocking_app, &blocking_game_id, &blocking_token).await;
+        let _ = done_tx.send(());
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _ = start(&app, &game_id, &bob_token).await;
+    let _ = done_rx.await;
+
+    // Now a third join is rejected.
+    let (s3, b3) = join_lobby(&app, "Carol").await;
+    assert_eq!(s3, StatusCode::CONFLICT);
+    assert_eq!(b3["error"]["code"], "not_accepting_players");
+}
+
+#[tokio::test]
+async fn explicit_game_flows_work_while_implicit_lobby_waits() {
+    let app = app_with_players(2, 30_000);
+
+    // Implicit lobby waiting.
+    let (s, b) = join_lobby(&app, "Alice").await;
+    assert_eq!(s, StatusCode::CREATED);
+    let _ = b;
+
+    // Explicit create still works.
+    let explicit = create_game(&app, 2).await;
+    let explicit_id = explicit["game_id"].as_str().unwrap();
+
+    // Explicit join-by-id works.
+    let join_resp = join(&app, explicit_id, "Eve").await;
+    assert_eq!(join_resp.status(), StatusCode::CREATED);
+
+    // Implicit lobby is untouched: still the same waiting lobby.
+    let (s2, b2) = join_lobby(&app, "Bob").await;
+    assert_eq!(s2, StatusCode::CREATED);
+    assert_ne!(b2["game_id"].as_str().unwrap(), explicit_id);
+}

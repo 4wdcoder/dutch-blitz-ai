@@ -518,6 +518,24 @@ impl GameSlot {
         self.lock_read().view.clone()
     }
 
+    /// Returns the current game phase.
+    pub fn phase(&self) -> GamePhase {
+        self.lock_read().phase
+    }
+
+    /// Test helper: forces the game into the finished phase.
+    ///
+    /// Intended for integration tests that need to exercise the
+    /// finished-game lifecycle without playing a full game. Not part of the
+    /// normal game flow. Only available in debug builds.
+    #[cfg(debug_assertions)]
+    pub fn finish_for_testing(&self) {
+        let mut state = self.lock_write();
+        state.phase = GamePhase::Finished;
+        state.state_version += 1;
+        state.view = build_view(self.game_id, &self.config, &state);
+    }
+
     /// Returns an immutable snapshot of the game.
     pub fn snapshot(&self) -> StoredGame {
         let state = self.lock_read();

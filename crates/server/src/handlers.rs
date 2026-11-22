@@ -101,18 +101,20 @@ pub async fn join_lobby(
     // (ready / in progress / between rounds) is left alone so the join below
     // surfaces the appropriate game_full / not_accepting_players error.
     let game_id = match *lobby_guard {
-        Some(id) => {
-            let view = state.registry().get(id).map(|stored| stored.view());
-            match view {
-                Some(view) if view.phase == GamePhase::Waiting => id,
-                Some(view) if view.phase == GamePhase::Finished => {
-                    let new_id = create_implicit_lobby(&state)?;
-                    *lobby_guard = Some(new_id);
-                    new_id
-                }
-                _ => id,
+        Some(id) => match state.registry().get_slot(id) {
+            Some(slot) if slot.phase() == GamePhase::Waiting => id,
+            Some(slot) if slot.phase() == GamePhase::Finished => {
+                let new_id = create_implicit_lobby(&state)?;
+                *lobby_guard = Some(new_id);
+                new_id
             }
-        }
+            Some(_) => id,
+            None => {
+                let new_id = create_implicit_lobby(&state)?;
+                *lobby_guard = Some(new_id);
+                new_id
+            }
+        },
         None => {
             let new_id = create_implicit_lobby(&state)?;
             *lobby_guard = Some(new_id);
