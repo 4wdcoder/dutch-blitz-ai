@@ -24,6 +24,23 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 27 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T27-ST-1 | Standards (medium) | `candidates()` ignored phase. (`policy`) | Return empty unless `InProgress`. |
+| T27-ST-2 | Standards (low) | `candidates()` undocumented. (`policy`) | Added rustdoc. |
+| T27-ST-3 | Standards (low) | `_obs` param name. (`policy`) | Renamed to `obs`. |
+| T27-ST-4 | Standards (nit) | Missing derives on policy structs. (`policy`) | Added `Debug/Clone/Copy`. |
+| T27-SP-2 | Spec (medium) | NoopPolicy delegation vs "returns None". (`policy`) | Documented delegation; added default-hook test. |
+| T27-SP-3 | Spec (low) | No candidate-list tests. (`policy`) | Added candidate branch tests. |
+
+## Deferred from ticket 27 review
+
+| ID | Severity | Finding | Location | Suggested fix | Suggested pickup |
+| --- | --- | --- | --- | --- | --- |
+| T27-SP-1 | medium | Custom-policy submission not asserted. | `policy`/`runner` | Integration test driving a canned policy through `run`. | Ticket 28. |
+
 ## Addressed in ticket 26 review pass
 
 | ID | Axis | Finding | Resolution |

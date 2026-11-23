@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Err(error) = run(cli) {
+    if let Err(error) = run(cli, dutch_blitz_bot::policy::SimplePolicy) {
         eprintln!("error: {error}");
         return ExitCode::FAILURE;
     }

@@ -12,7 +12,7 @@ use crate::policy::{self, Observation};
 use crate::render;
 
 /// Runs the bot: join, start, play until the round ends.
-pub fn run(cli: Cli) -> Result<(), ClientError> {
+pub fn run<P: crate::policy::Policy>(cli: Cli, mut policy: P) -> Result<(), ClientError> {
     let server = api::normalize_server(&cli.server);
     let join_id = cli.resolved_join_id();
 
@@ -55,11 +55,13 @@ pub fn run(cli: Cli) -> Result<(), ClientError> {
             return Ok(());
         }
 
+        let cands = policy::candidates(&you, &view);
         let obs = Observation {
             you: you.clone(),
             view: view.clone(),
+            candidates: cands,
         };
-        let action = match policy::simple::choose(&obs) {
+        let action = match policy.choose(&obs).or_else(|| policy::simple::choose(&obs)) {
             Some(a) => a,
             None => {
                 if !cli.quiet {

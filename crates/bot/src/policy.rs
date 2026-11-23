@@ -11,6 +11,8 @@ pub struct Observation {
     pub you: String,
     /// The current public view.
     pub view: PublicGameView,
+    /// Client-computed candidate actions.
+    pub candidates: Vec<Candidate>,
 }
 
 /// A single candidate action with a human-readable label.
@@ -75,7 +77,7 @@ pub mod simple {
         last_resort_move(me, dutch)
     }
 
-    fn dutch_play(
+    pub fn dutch_play(
         card: &PublicCard,
         source: &ActionSource,
         dutch: &dutch_blitz_protocol::DutchPilesView,
@@ -176,12 +178,142 @@ pub mod simple {
     }
 }
 
+/// Computes all legal candidate actions for the current view.
+///
+/// Returns an empty list unless the game is `InProgress`. Candidates are
+/// ordered: Dutch plays (Blitz, then Posts, then Wood), `deal_wood`,
+/// `recycle_hand`, then legal `move_to_post` moves.
+pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
+    if view.phase != GamePhase::InProgress {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let me = match view.players.iter().find(|p| p.player_id == you) {
+        Some(m) => m,
+        None => return out,
+    };
+    let dutch = &view.dutch_piles;
+
+    // Dutch plays.
+    if let Some(card) = &me.blitz_top {
+        if let Some(action) = simple::dutch_play(card, &ActionSource::Blitz, dutch) {
+            out.push(Candidate {
+                action,
+                label: format!("play_to_dutch blitz {}", card.id),
+            });
+        }
+    }
+    for (i, pile) in me.post_piles.iter().enumerate() {
+        if let Some(card) = pile.last() {
+            let src = ActionSource::Post { index: i as u8 };
+            if let Some(action) = simple::dutch_play(card, &src, dutch) {
+                out.push(Candidate {
+                    action,
+                    label: format!("play_to_dutch post {} {}", i, card.id),
+                });
+            }
+        }
+    }
+    if let Some(card) = &me.wood_top {
+        if let Some(action) = simple::dutch_play(card, &ActionSource::Wood, dutch) {
+            out.push(Candidate {
+                action,
+                label: format!("play_to_dutch wood {}", card.id),
+            });
+        }
+    }
+
+    if me.hand_count > 0 {
+        out.push(Candidate {
+            action: GameAction::DealWood,
+            label: "deal_wood".to_string(),
+        });
+    }
+    if me.wood_count > 0 && me.hand_count == 0 {
+        out.push(Candidate {
+            action: GameAction::RecycleHand,
+            label: "recycle_hand".to_string(),
+        });
+    }
+
+    // Legal move_to_post moves (all, not just useful ones).
+    let mut sources: Vec<(ActionSource, &PublicCard)> = Vec::new();
+    if let Some(card) = &me.blitz_top {
+        sources.push((ActionSource::Blitz, card));
+    }
+    for (i, pile) in me.post_piles.iter().enumerate() {
+        if let Some(card) = pile.last() {
+            sources.push((ActionSource::Post { index: i as u8 }, card));
+        }
+    }
+    if let Some(card) = &me.wood_top {
+        sources.push((ActionSource::Wood, card));
+    }
+    for (source, card) in &sources {
+        for (target_post, target_pile) in me.post_piles.iter().enumerate() {
+            if let ActionSource::Post { index } = source {
+                if *index as usize == target_post {
+                    continue;
+                }
+            }
+            if target_pile.is_empty() {
+                continue;
+            }
+            let target_top = match target_pile.last() {
+                Some(t) => t,
+                None => continue,
+            };
+            let one_lower = card.number + 1 == target_top.number;
+            let gender_diff = card.color.gender() != target_top.color.gender();
+            if one_lower && gender_diff {
+                out.push(Candidate {
+                    action: GameAction::MoveToPost {
+                        source: source.clone(),
+                        card_id: card.id.clone(),
+                        target_post: target_post as u8,
+                    },
+                    label: format!(
+                        "move_to_post {:?} {} -> post {}",
+                        source, card.id, target_post
+                    ),
+                });
+            }
+        }
+    }
+
+    out
+}
+
+/// A policy that delegates to the simple sequential policy.
+#[derive(Debug, Clone, Copy)]
+pub struct SimplePolicy;
+
+impl Policy for SimplePolicy {
+    fn choose(&mut self, obs: &Observation) -> Option<GameAction> {
+        simple::choose(obs)
+    }
+}
+
+/// Model decision hook. Replace this body with real inference.
+///
+/// Example:
+/// ```ignore
+/// let features = encode(obs);
+/// let action_index = model.predict(&features);
+/// return decode(action_index, &obs.candidates);
+/// ```
+pub fn model_decision(obs: &Observation) -> Option<GameAction> {
+    let _ = obs;
+    None
+}
+
 /// A no-op policy used as the default for the template bot.
+#[derive(Debug, Clone, Copy)]
 pub struct NoopPolicy;
 
 impl Policy for NoopPolicy {
-    fn choose(&mut self, _obs: &Observation) -> Option<GameAction> {
-        None
+    fn choose(&mut self, obs: &Observation) -> Option<GameAction> {
+        model_decision(obs)
     }
 }
 
@@ -237,9 +369,11 @@ mod tests {
         let mut view = base_view();
         let blitz_top = Some(card("p1:blue:1", CardColor::Blue, 1));
         view.players = vec![player_with(blitz_top, 5, None, 0, 0, vec![vec![]])];
+        let cands = candidates("p1", &view);
         let obs = Observation {
             you: "p1".to_string(),
             view,
+            candidates: cands,
         };
         let action = simple::choose(&obs).unwrap();
         match action {
@@ -256,9 +390,11 @@ mod tests {
         // no legal dutch play (blitz top 5, dutch empty)
         let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
         view.players = vec![player_with(blitz_top, 5, None, 0, 3, vec![vec![]])];
+        let cands = candidates("p1", &view);
         let obs = Observation {
             you: "p1".to_string(),
             view,
+            candidates: cands,
         };
         assert!(matches!(simple::choose(&obs), Some(GameAction::DealWood)));
     }
@@ -275,9 +411,11 @@ mod tests {
             0,
             vec![vec![]],
         )];
+        let cands = candidates("p1", &view);
         let obs = Observation {
             you: "p1".to_string(),
             view,
+            candidates: cands,
         };
         assert!(matches!(
             simple::choose(&obs),
@@ -301,12 +439,85 @@ mod tests {
             0,
             vec![vec![target_top], vec![beneath, source_top]],
         )];
+        let cands = candidates("p1", &view);
         let obs = Observation {
             you: "p1".to_string(),
             view,
+            candidates: cands,
         };
         let action = simple::choose(&obs).unwrap();
         assert!(matches!(action, GameAction::MoveToPost { .. }));
+    }
+
+    struct CannedPolicy(GameAction);
+
+    impl Policy for CannedPolicy {
+        fn choose(&mut self, _obs: &Observation) -> Option<GameAction> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn noop_policy_returns_none_by_default() {
+        let view = base_view();
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        let mut policy = NoopPolicy;
+        assert!(policy.choose(&obs).is_none());
+    }
+
+    #[test]
+    fn candidates_empty_outside_in_progress() {
+        let mut view = base_view();
+        view.phase = GamePhase::Waiting;
+        let cands = candidates("p1", &view);
+        assert!(cands.is_empty());
+    }
+
+    #[test]
+    fn candidates_include_deal_wood() {
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
+        view.players = vec![player_with(blitz_top, 5, None, 0, 3, vec![vec![]])];
+        let cands = candidates("p1", &view);
+        assert!(cands
+            .iter()
+            .any(|c| matches!(c.action, GameAction::DealWood)));
+    }
+
+    #[test]
+    fn candidates_include_recycle_hand() {
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
+        view.players = vec![player_with(
+            blitz_top,
+            5,
+            Some(card("p1:red:2", CardColor::Red, 2)),
+            4,
+            0,
+            vec![vec![]],
+        )];
+        let cands = candidates("p1", &view);
+        assert!(cands
+            .iter()
+            .any(|c| matches!(c.action, GameAction::RecycleHand)));
+    }
+
+    #[test]
+    fn custom_policy_returns_canned_action() {
+        let view = base_view();
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        let mut policy = CannedPolicy(GameAction::DealWood);
+        assert!(matches!(policy.choose(&obs), Some(GameAction::DealWood)));
     }
 
     #[test]
@@ -316,9 +527,11 @@ mod tests {
         let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
         let post_top = card("p1:blue:7", CardColor::Blue, 7); // same gender as blue -> not legal move
         view.players = vec![player_with(blitz_top, 1, None, 0, 0, vec![vec![post_top]])];
+        let cands = candidates("p1", &view);
         let obs = Observation {
             you: "p1".to_string(),
             view,
+            candidates: cands,
         };
         assert!(simple::choose(&obs).is_none());
     }
