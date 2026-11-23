@@ -24,6 +24,13 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 32 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T32-ST-1 | Rust (nit) | Fully-qualified `dutch_blitz_protocol::PlayerScoreView`. (`render.rs`, `test-client`) | Imported `PlayerScoreView` and used unqualified name. |
+| T32-SP-1 | Spec (medium) | Board `WINNERS:` still printed raw UUIDs. (`render.rs`) | Mapped winners through `view.player_name`. |
+
 ## Addressed in ticket 31 review pass
 
 | ID | Axis | Finding | Resolution |

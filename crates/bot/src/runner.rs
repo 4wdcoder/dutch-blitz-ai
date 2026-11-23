@@ -219,17 +219,8 @@ pub fn round_ended(phase: GamePhase) -> bool {
 }
 
 fn print_scores(view: &PublicGameView) {
-    if !view.scores.is_empty() {
-        let scores: Vec<String> = view
-            .scores
-            .iter()
-            .map(|s| format!("{}={} (round={})", s.player_id, s.score, s.round_score))
-            .collect();
-        println!("SCORES: {}", scores.join(", "));
-    }
-    if !view.winners.is_empty() {
-        println!("WINNERS: {}", view.winners.join(", "));
-    }
+    print!("{}", render::scores_string(view));
+    print!("{}", render::winner_string(view));
 }
 
 fn describe_action(action: &dutch_blitz_protocol::GameAction) -> String {

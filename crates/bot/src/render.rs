@@ -1,6 +1,6 @@
 //! Console rendering for bot sessions.
 
-use dutch_blitz_protocol::{PublicCard, PublicGameView};
+use dutch_blitz_protocol::{PlayerScoreView, PublicCard, PublicGameView};
 use std::fmt::Write as _;
 
 /// Renders the full public board state for `you` into a string.
@@ -53,10 +53,11 @@ pub fn board_string(view: &PublicGameView, you: &str) -> String {
     }
 
     if let Some(blitzer) = &view.blitzer {
-        let _ = writeln!(out, "BLITZER: {blitzer}");
+        let _ = writeln!(out, "BLITZER: {}", view.player_name(blitzer));
     }
     if !view.winners.is_empty() {
-        let _ = writeln!(out, "WINNERS: {}", view.winners.join(", "));
+        let names: Vec<String> = view.winners.iter().map(|w| view.player_name(w)).collect();
+        let _ = writeln!(out, "WINNERS: {}", names.join(", "));
     }
     out
 }
@@ -64,6 +65,49 @@ pub fn board_string(view: &PublicGameView, you: &str) -> String {
 /// Prints the full public board state for `you`.
 pub fn board(view: &PublicGameView, you: &str) {
     print!("{}", board_string(view, you));
+}
+
+/// Renders per-player scores, one line per score, ordered by seat.
+pub fn scores_string(view: &PublicGameView) -> String {
+    let mut ordered: Vec<&PlayerScoreView> = view.scores.iter().collect();
+    ordered.sort_by(|a, b| {
+        let seat_a = view
+            .players
+            .iter()
+            .find(|p| p.player_id == a.player_id)
+            .map(|p| p.seat);
+        let seat_b = view
+            .players
+            .iter()
+            .find(|p| p.player_id == b.player_id)
+            .map(|p| p.seat);
+        match (seat_a, seat_b) {
+            (Some(sa), Some(sb)) => sa.cmp(&sb),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.player_id.cmp(&b.player_id),
+        }
+    });
+
+    let mut out = String::new();
+    for score in ordered {
+        let name = view.player_name(&score.player_id);
+        let _ = writeln!(
+            out,
+            "SCORES: {name}:{} => {}",
+            score.round_score, score.score
+        );
+    }
+    out
+}
+
+/// Renders the winner line, or an empty string when there are no winners.
+pub fn winner_string(view: &PublicGameView) -> String {
+    if view.winners.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = view.winners.iter().map(|w| view.player_name(w)).collect();
+    format!("WINNER: {}\n", names.join(" & "))
 }
 
 /// Returns the action line.
@@ -239,7 +283,7 @@ mod tests {
             wood_top: None,
             hand_count: 9,
         }];
-        view.scores = vec![dutch_blitz_protocol::PlayerScoreView {
+        view.scores = vec![PlayerScoreView {
             player_id: "p1".to_string(),
             name: "Alice".to_string(),
             score: 10,
@@ -256,6 +300,89 @@ mod tests {
         assert!(rendered.contains("blitz=8"));
         assert!(rendered.contains("blue=5"));
         assert!(rendered.contains("score=10 (round=3)"));
+    }
+
+    #[test]
+    fn scores_string_uuid_absent() {
+        let mut view = sample_view();
+        // add a second score whose player_id is a UUID but name resolves via player
+        view.players.push(PlayerView {
+            player_id: "11111111-2222-3333-4444-555555555555".to_string(),
+            name: "Bob".to_string(),
+            seat: 1,
+            deck_design: DeckDesign::Carriage,
+            post_piles: vec![],
+            blitz_count: 0,
+            blitz_top: None,
+            wood_count: 0,
+            wood_top: None,
+            hand_count: 0,
+        });
+        view.scores.push(PlayerScoreView {
+            player_id: "11111111-2222-3333-4444-555555555555".to_string(),
+            name: String::new(),
+            score: 5,
+            round_score: 1,
+        });
+        let out = scores_string(&view);
+        assert!(!out.contains("11111111-2222-3333-4444-555555555555"));
+        assert!(out.contains("Bob"));
+    }
+
+    #[test]
+    fn scores_string_alice_bob_present() {
+        let mut view = sample_view();
+        view.players.push(PlayerView {
+            player_id: "p2".to_string(),
+            name: "Bob".to_string(),
+            seat: 1,
+            deck_design: DeckDesign::Carriage,
+            post_piles: vec![],
+            blitz_count: 0,
+            blitz_top: None,
+            wood_count: 0,
+            wood_top: None,
+            hand_count: 0,
+        });
+        view.scores.push(PlayerScoreView {
+            player_id: "p2".to_string(),
+            name: "Bob".to_string(),
+            score: 7,
+            round_score: 2,
+        });
+        let out = scores_string(&view);
+        assert!(out.contains("Alice"));
+        assert!(out.contains("Bob"));
+    }
+
+    #[test]
+    fn winner_string_multi_join() {
+        let mut view = sample_view();
+        view.players.push(PlayerView {
+            player_id: "p2".to_string(),
+            name: "Bob".to_string(),
+            seat: 1,
+            deck_design: DeckDesign::Carriage,
+            post_piles: vec![],
+            blitz_count: 0,
+            blitz_top: None,
+            wood_count: 0,
+            wood_top: None,
+            hand_count: 0,
+        });
+        view.winners = vec!["p1".to_string(), "p2".to_string()];
+        let out = winner_string(&view);
+        assert_eq!(out, "WINNER: Alice & Bob\n");
+    }
+
+    #[test]
+    fn scores_string_seat_fallback() {
+        let mut view = sample_view();
+        // empty names -> seat fallback
+        view.players[0].name = String::new();
+        view.scores[0].name = String::new();
+        let out = scores_string(&view);
+        assert!(out.contains("seat 0"));
     }
 
     #[test]

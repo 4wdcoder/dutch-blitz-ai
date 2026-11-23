@@ -159,6 +159,22 @@ pub struct PublicGameView {
 }
 
 impl PublicGameView {
+    /// Returns the display name for `player_id`, using the documented fallback chain.
+    pub fn player_name(&self, player_id: &str) -> String {
+        if let Some(score) = self.scores.iter().find(|s| s.player_id == player_id) {
+            if !score.name.is_empty() {
+                return score.name.clone();
+            }
+        }
+        if let Some(player) = self.players.iter().find(|p| p.player_id == player_id) {
+            if !player.name.is_empty() {
+                return player.name.clone();
+            }
+            return format!("seat {}", player.seat);
+        }
+        player_id.to_string()
+    }
+
     /// Returns the public view for a newly created, not-yet-started game.
     pub fn waiting(game_id: impl Into<String>, target_score: u32) -> Self {
         Self {
@@ -543,6 +559,44 @@ mod tests {
         assert_eq!(value["state_version"], 3);
         assert_eq!(value["view"]["game_id"], "game-1");
         assert!(value.get("error").is_none());
+    }
+
+    #[test]
+    fn player_name_fallback_chain() {
+        use super::{DeckDesign, PlayerScoreView, PlayerView};
+
+        // score name
+        let mut view = PublicGameView::waiting("g", 75);
+        view.scores = vec![PlayerScoreView {
+            player_id: "p1".to_string(),
+            name: "ScoreName".to_string(),
+            score: 0,
+            round_score: 0,
+        }];
+        view.players = vec![PlayerView {
+            player_id: "p1".to_string(),
+            name: "PlayerName".to_string(),
+            seat: 2,
+            deck_design: DeckDesign::Pail,
+            post_piles: vec![],
+            blitz_count: 0,
+            blitz_top: None,
+            wood_count: 0,
+            wood_top: None,
+            hand_count: 0,
+        }];
+        assert_eq!(view.player_name("p1"), "ScoreName");
+
+        // player name (empty score name)
+        view.scores[0].name = String::new();
+        assert_eq!(view.player_name("p1"), "PlayerName");
+
+        // seat fallback (empty player name)
+        view.players[0].name = String::new();
+        assert_eq!(view.player_name("p1"), "seat 2");
+
+        // raw id (no matching player)
+        assert_eq!(view.player_name("unknown-id"), "unknown-id");
     }
 
     #[test]

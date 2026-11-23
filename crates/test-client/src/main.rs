@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use clap::Parser;
 use dutch_blitz_protocol::{
-    ErrorResponse, JoinLobbyRequest, JoinLobbyResponse, PublicGameView, StartGameResponse,
+    ErrorResponse, JoinLobbyRequest, JoinLobbyResponse, PlayerScoreView, PublicGameView,
+    StartGameResponse,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -258,24 +259,37 @@ fn print_view(view: &PublicGameView, you: &str) {
     );
 
     if !view.scores.is_empty() {
-        let scores: Vec<String> = view
-            .scores
-            .iter()
-            .map(|score| {
-                format!(
-                    "{}={} (round={})",
-                    score.player_id, score.score, score.round_score
-                )
-            })
-            .collect();
-        println!("SCORES: {}", scores.join(", "));
+        let mut ordered: Vec<&PlayerScoreView> = view.scores.iter().collect();
+        ordered.sort_by(|a, b| {
+            let seat_a = view
+                .players
+                .iter()
+                .find(|p| p.player_id == a.player_id)
+                .map(|p| p.seat);
+            let seat_b = view
+                .players
+                .iter()
+                .find(|p| p.player_id == b.player_id)
+                .map(|p| p.seat);
+            match (seat_a, seat_b) {
+                (Some(sa), Some(sb)) => sa.cmp(&sb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.player_id.cmp(&b.player_id),
+            }
+        });
+        for score in ordered {
+            let name = view.player_name(&score.player_id);
+            println!("SCORES: {name}:{} => {}", score.round_score, score.score);
+        }
     }
 
     if let Some(blitzer) = &view.blitzer {
-        println!("BLITZER: {blitzer}");
+        println!("BLITZER: {}", view.player_name(blitzer));
     }
     if !view.winners.is_empty() {
-        println!("WINNER: {}", view.winners.join(", "));
+        let names: Vec<String> = view.winners.iter().map(|w| view.player_name(w)).collect();
+        println!("WINNER: {}", names.join(" & "));
     }
 }
 
