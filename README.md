@@ -191,15 +191,17 @@ cargo run -p dutch-blitz-bot --bin bot-template -- \
 
 Shared flags: `--server`, `--name` (required), `--join-id`, `--poll-ms` (default
 250), `--apm` (default 30, 0 = as fast as possible), `--jitter-pct` (default 50),
-`--seed` (deterministic jitter), `--rounds` (default 0 = play until the game finishes).
+`--seed` (deterministic jitter), `--rounds` (default 0 = play until the game finishes),
+`--verbosity` (default normal).
 
-Each step prints the current board, the chosen action, the resulting board, and a
-one-line server summary (`SERVER: applied state_version=N` / `SERVER: no-op state_version=N` / `SERVER: error <code>`, with expected lifecycle states rendered as `SERVER: round_over` and `SERVER: game_finished`). `--quiet` suppresses the board
-prints while keeping the summaries. Bots play round after round: when a round ends they
-print the round and cumulative scores, then re-register for the next start barrier. They
-exit 0 when the game finishes (`finished`), or after `--rounds N` completed rounds when
-it is set. Use the same `--rounds` value on every bot in a game. `--rounds` defaults to 0,
-which means play until the game finishes.
+In `debug` mode each step prints the current board, the chosen action, the resulting board, and a
+one-line server summary (`SERVER: applied state_version=N` / `SERVER: no-op state_version=N` / `SERVER: error <code>`, with expected lifecycle states rendered as `SERVER: round_over` and `SERVER: game_finished`). `--verbosity {quiet,normal,debug}` (default `normal`)
+controls output: `quiet` prints only the combined action/server line, `normal` adds the
+`DUTCH:` line and the bot's own state, `debug` prints full before/after boards.
+Bots play round after round: when a round ends they print the round and cumulative scores,
+then re-register for the next start barrier. They exit 0 when the game finishes (`finished`),
+or after `--rounds N` completed rounds when it is set. Use the same `--rounds` value on
+every bot in a game. `--rounds` defaults to 0, which means play until the game finishes.
 
 The simple policy scans accessible cards in the order Blitz top, Post Piles 0..N,
 Wood top. When no Dutch play exists it deals wood (if the hand is non-empty),

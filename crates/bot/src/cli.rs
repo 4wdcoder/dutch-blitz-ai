@@ -3,6 +3,17 @@
 use clap::Parser;
 use uuid::Uuid;
 
+/// Logging verbosity for bot output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Verbosity {
+    /// Only the combined action/server line.
+    Quiet,
+    /// Dutch content, the bot's own state, and the combined action/server line.
+    Normal,
+    /// Full before/after boards with separate action and server lines.
+    Debug,
+}
+
 /// Common arguments shared by every bot binary.
 #[derive(Debug, Parser)]
 pub struct Cli {
@@ -22,9 +33,9 @@ pub struct Cli {
     #[arg(long, default_value_t = 250)]
     pub poll_ms: u64,
 
-    /// Suppress board prints; keep one-line summaries.
-    #[arg(long)]
-    pub quiet: bool,
+    /// Logging verbosity: quiet, normal (default), or debug.
+    #[arg(long, value_enum, default_value_t = Verbosity::Normal)]
+    pub verbosity: Verbosity,
 
     /// Actions per minute; 0 means as fast as possible.
     #[arg(long, default_value_t = 30)]
@@ -82,6 +93,18 @@ mod tests {
         assert_eq!(cli.resolved_join_id(), "key-1");
         assert_eq!(cli.poll_ms, 100);
         assert_eq!(cli.rounds, 0);
+        assert_eq!(cli.verbosity, Verbosity::Normal);
+    }
+
+    #[test]
+    fn verbosity_flag_parses() {
+        let cli = Cli::try_parse_from(["dutch-blitz-bot", "--name", "Bob", "--verbosity", "quiet"])
+            .expect("valid");
+        assert_eq!(cli.verbosity, Verbosity::Quiet);
+
+        let cli = Cli::try_parse_from(["dutch-blitz-bot", "--name", "Bob", "--verbosity", "debug"])
+            .expect("valid");
+        assert_eq!(cli.verbosity, Verbosity::Debug);
     }
 
     #[test]

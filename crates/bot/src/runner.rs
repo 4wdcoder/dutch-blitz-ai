@@ -7,7 +7,7 @@ use dutch_blitz_protocol::{GamePhase, PublicGameView, StartGameResponse};
 use uuid::Uuid;
 
 use crate::api::{self, ClientError};
-use crate::cli::Cli;
+use crate::cli::{Cli, Verbosity};
 use crate::policy::{self, Observation};
 use crate::render;
 
@@ -146,7 +146,7 @@ fn play_round<P: crate::policy::Policy>(
         let action = match policy.choose(&obs).or_else(|| policy::simple::choose(&obs)) {
             Some(a) => a,
             None => {
-                if !cli.quiet {
+                if cli.verbosity == Verbosity::Debug {
                     render::board(&view, you);
                 }
                 thread::sleep(poll_interval);
@@ -159,7 +159,7 @@ fn play_round<P: crate::policy::Policy>(
         let action_id = Uuid::new_v4().to_string();
         let result = api::submit_action(server, game_id, token, &action_id, &action);
 
-        render::step(&view, you, &action_str, &result, cli.quiet);
+        render::step(&view, you, &action_str, &result, cli.verbosity);
 
         let mut skip_sleep = false;
         match result {
@@ -222,18 +222,55 @@ fn print_scores(view: &PublicGameView) {
 }
 
 fn describe_action(action: &dutch_blitz_protocol::GameAction) -> String {
-    use dutch_blitz_protocol::GameAction;
+    use dutch_blitz_protocol::{ActionSource, GameAction};
+    fn source_str(source: &ActionSource) -> String {
+        match source {
+            ActionSource::Post { index } => format!("post{index}"),
+            ActionSource::Blitz => "blitz".to_string(),
+            ActionSource::Wood => "wood".to_string(),
+        }
+    }
+    fn card_str(card_id: &str) -> String {
+        let parts: Vec<&str> = card_id.split(':').collect();
+        if parts.len() >= 2 {
+            let color = parts[parts.len() - 2];
+            let number = parts[parts.len() - 1];
+            let initial = color
+                .chars()
+                .next()
+                .map(|c| c.to_ascii_uppercase())
+                .unwrap_or('?');
+            format!("{initial}-{number}")
+        } else {
+            card_id.to_string()
+        }
+    }
     match action {
         GameAction::PlayToDutch {
             source,
             card_id,
             target_color,
-        } => format!("play_to_dutch {source:?} {card_id} -> {target_color:?}").to_lowercase(),
+        } => format!(
+            "play_to_dutch {} {} -> {}",
+            source_str(source),
+            card_str(card_id),
+            match target_color {
+                dutch_blitz_protocol::CardColor::Blue => "blue",
+                dutch_blitz_protocol::CardColor::Red => "red",
+                dutch_blitz_protocol::CardColor::Yellow => "yellow",
+                dutch_blitz_protocol::CardColor::Green => "green",
+            }
+        ),
         GameAction::MoveToPost {
             source,
             card_id,
             target_post,
-        } => format!("move_to_post {source:?} {card_id} -> post {target_post}").to_lowercase(),
+        } => format!(
+            "move_to_post {} {} -> post {}",
+            source_str(source),
+            card_str(card_id),
+            target_post
+        ),
         GameAction::DealWood => "deal_wood".to_string(),
         GameAction::RecycleHand => "recycle_hand".to_string(),
     }
@@ -254,10 +291,22 @@ mod tests {
 
     #[test]
     fn describe_action_covers_variants() {
-        use dutch_blitz_protocol::GameAction;
+        use dutch_blitz_protocol::{ActionSource, CardColor, GameAction};
         let a = GameAction::DealWood;
         assert_eq!(describe_action(&a), "deal_wood");
         let b = GameAction::RecycleHand;
         assert_eq!(describe_action(&b), "recycle_hand");
+        let c = GameAction::PlayToDutch {
+            source: ActionSource::Post { index: 2 },
+            card_id: "p1:red:8".to_string(),
+            target_color: CardColor::Red,
+        };
+        assert_eq!(describe_action(&c), "play_to_dutch post2 R-8 -> red");
+        let d = GameAction::MoveToPost {
+            source: ActionSource::Blitz,
+            card_id: "p1:blue:4".to_string(),
+            target_post: 1,
+        };
+        assert_eq!(describe_action(&d), "move_to_post blitz B-4 -> post 1");
     }
 }

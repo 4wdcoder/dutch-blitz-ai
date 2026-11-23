@@ -24,6 +24,23 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 34 re-review
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T34-ST-1 (follow-up) | Rust (low) | Missing test coverage for compact describe_action. | Added PlayToDutch/MoveToPost cases with uppercase card initial. |
+| T34-ST-2 (follow-up) | Rust (nit) | Two-line imports. | Collapsed to single use. |
+| T34-ST-3 (follow-up) | Rust (nit) | Debug-derived lowercasing of target_color. | Match on CardColor. |
+| T34-SP-2 (follow-up) | Spec (low) | README said every step prints full boards. | Qualified as debug-mode. |
+
+## Addressed in ticket 34 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T34-ST-1 / T34-SP-1 | Rust (medium) / Spec (medium) | `describe_action` lowercased the whole string, breaking `R-8`. | Lowercase only target_color; card initial stays uppercase. |
+| T34-ST-2 | Rust (nit) | Fully-qualified `crate::cli::Verbosity`. | Imported `Verbosity` at module level. |
+| T34-SP-2 | Spec (low) | README still referenced `--quiet`. | Removed stale line; documents `--verbosity`. |
+
 ## Addressed in ticket 35 review pass
 
 | ID | Axis | Finding | Resolution |

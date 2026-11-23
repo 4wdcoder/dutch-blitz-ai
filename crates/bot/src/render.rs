@@ -1,5 +1,6 @@
 //! Console rendering for bot sessions.
 
+use crate::cli::Verbosity;
 use dutch_blitz_protocol::{CardColor, PlayerScoreView, PublicCard, PublicGameView};
 use std::fmt::Write as _;
 
@@ -165,26 +166,89 @@ pub fn server_outcome(
     print!("{}", server_outcome_string(state_before, result));
 }
 
+/// Renders the Dutch-piles line.
+pub fn dutch_line(view: &PublicGameView) -> String {
+    let dutch = &view.dutch_piles;
+    format!(
+        "DUTCH: B:{} R:{} Y:{} G:{}",
+        color_tops(&dutch.blue),
+        color_tops(&dutch.red),
+        color_tops(&dutch.yellow),
+        color_tops(&dutch.green),
+    )
+}
+
+/// Renders the acting bot's own state line.
+pub fn own_state_line(view: &PublicGameView, you: &str) -> String {
+    match view.players.iter().find(|p| p.player_id == you) {
+        Some(player) => {
+            let overall = view
+                .scores
+                .iter()
+                .find(|s| s.player_id == player.player_id)
+                .map(|s| s.score)
+                .unwrap_or(0);
+            let round_score = view
+                .scores
+                .iter()
+                .find(|s| s.player_id == player.player_id)
+                .map(|s| s.round_score)
+                .unwrap_or(0);
+            format!(
+                "{} (you): round {}, score {} (+{}) | blitz {} ({}) wood {} ({}) hand {} posts [{}]",
+                player.name,
+                view.round,
+                overall,
+                round_score,
+                player.blitz_count,
+                card_str(&player.blitz_top),
+                player.wood_count,
+                card_str(&player.wood_top),
+                player.hand_count,
+                post_summary(&player.post_piles),
+            )
+        }
+        None => String::new(),
+    }
+}
+
 /// Renders the full step (current board, action, resulting board, server summary) into a string.
 pub fn step_string(
     current: &PublicGameView,
     you: &str,
     action: &str,
     result: &Result<dutch_blitz_protocol::ActionResponse, crate::api::ClientError>,
-    quiet: bool,
+    verbosity: Verbosity,
 ) -> String {
-    let mut out = String::new();
-    if !quiet {
-        out.push_str(&board_string(current, you));
-    }
-    out.push_str(&action_line_string(action));
-    if let Ok(resp) = result {
-        if !quiet {
-            out.push_str(&board_string(&resp.view, you));
+    let summary = server_outcome_string(current.state_version, result);
+    let summary = summary.trim_end_matches('\n');
+    match verbosity {
+        Verbosity::Debug => {
+            let mut out = String::new();
+            out.push_str(&board_string(current, you));
+            out.push_str(&action_line_string(action));
+            if let Ok(resp) = result {
+                out.push_str(&board_string(&resp.view, you));
+            }
+            out.push_str(&server_outcome_string(current.state_version, result));
+            out
+        }
+        Verbosity::Normal => {
+            let mut out = String::new();
+            out.push_str(&dutch_line(current));
+            out.push('\n');
+            let own = own_state_line(current, you);
+            if !own.is_empty() {
+                out.push_str(&own);
+                out.push('\n');
+            }
+            out.push_str(&format!("ACTION {} | {}\n", action, summary));
+            out
+        }
+        Verbosity::Quiet => {
+            format!("ACTION {} | {}\n", action, summary)
         }
     }
-    out.push_str(&server_outcome_string(current.state_version, result));
-    out
 }
 
 /// Convenience: prints current board, action, resulting board, and server summary.
@@ -193,9 +257,9 @@ pub fn step(
     you: &str,
     action: &str,
     result: &Result<dutch_blitz_protocol::ActionResponse, crate::api::ClientError>,
-    quiet: bool,
+    verbosity: Verbosity,
 ) {
-    print!("{}", step_string(current, you, action, result, quiet));
+    print!("{}", step_string(current, you, action, result, verbosity));
 }
 
 fn color_initial(color: &CardColor) -> char {
@@ -396,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn step_ordering_and_quiet() {
+    fn step_ordering_and_verbosity() {
         let view = sample_view();
         let mut result_view = sample_view();
         result_view.state_version = 43;
@@ -404,25 +468,30 @@ mod tests {
             state_version: 43,
             view: std::sync::Arc::new(result_view),
         });
-        let full = step_string(
+        let debug = step_string(
             &view,
             "p1",
             "play_to_dutch blitz p1:blue:4 -> blue",
             &result,
-            false,
+            Verbosity::Debug,
         );
-        let pos_board1 = full.find("state_version=42").unwrap();
-        let pos_action = full.find("ACTION ").unwrap();
-        let pos_board2 = full.find("===== state_version=43").unwrap();
-        let pos_server = full.find("SERVER: applied").unwrap();
+        let pos_board1 = debug.find("state_version=42").unwrap();
+        let pos_action = debug.find("ACTION ").unwrap();
+        let pos_board2 = debug.find("===== state_version=43").unwrap();
+        let pos_server = debug.find("SERVER: applied").unwrap();
         assert!(pos_board1 < pos_action);
         assert!(pos_action < pos_board2);
         assert!(pos_board2 < pos_server);
 
-        let quiet = step_string(&view, "p1", "x", &result, true);
+        let normal = step_string(&view, "p1", "x", &result, Verbosity::Normal);
+        assert!(!normal.contains("====="));
+        assert!(normal.contains("DUTCH:"));
+        assert!(normal.contains("ACTION x | SERVER: applied"));
+
+        let quiet = step_string(&view, "p1", "x", &result, Verbosity::Quiet);
         assert!(!quiet.contains("====="));
-        assert!(quiet.contains("ACTION x"));
-        assert!(quiet.contains("SERVER: applied"));
+        assert!(!quiet.contains("DUTCH:"));
+        assert!(quiet.contains("ACTION x | SERVER: applied"));
     }
 
     #[test]
