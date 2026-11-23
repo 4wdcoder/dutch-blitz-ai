@@ -306,7 +306,7 @@ The actor deals only when the start barrier releases, not when the game becomes 
 
 During play, the public view contains:
 
-- all four Dutch Piles, with all cards;
+- the shared Dutch Piles (any number per color), with all cards;
 - every player's Post Piles, with all cards;
 - every player's Blitz count and face-up top card;
 - every player's Wood count and visible top card;
@@ -353,12 +353,13 @@ Legal when:
 - the source is the player's own Post Pile, Blitz top, or Wood top;
 - `card_id` matches the accessible top card of that source;
 - `target_color` matches the card color;
-- the target Dutch Pile is empty and the card is a 1, or the target is not complete and the card is exactly one higher than the target top;
-- a Dutch Pile complete at 10 never accepts another card; a second 1 of that color cannot start a new pile.
+- if the card is a 1, it starts a new Dutch Pile of its color, even if that color already has piles;
+- otherwise, at least one same-color Dutch Pile is not complete and has a top exactly one lower; the server extends the first such pile in creation order;
+- a Dutch Pile complete at 10 never accepts another card.
 
 Effect:
 
-1. Remove the card from the source and append it to the target Dutch Pile.
+1. Remove the card from the source. If the card is a 1, append a new Dutch Pile of its color; otherwise append it to the first same-color pile whose top is one lower.
 2. If the source was a Post Pile and is now empty, move the top Blitz card face up into that Post Pile. If the source still has cards, do not refill; the next card is exposed.
 3. If the source was the Blitz Pile, the next Blitz card becomes visible.
 4. If the source was the Wood Pile, the next Wood card becomes visible.
@@ -684,16 +685,26 @@ Example view:
     { "player_id": "p1", "name": "Alice", "score": 0, "round_score": 0 }
   ],
   "dutch_piles": {
-    "blue": {
-      "cards": [
-        { "id": "p1:blue:1", "owner": "p1", "color": "blue", "number": 1 }
-      ],
-      "top": 1,
-      "complete": false
-    },
-    "red": { "cards": [], "top": null, "complete": false },
-    "yellow": { "cards": [], "top": null, "complete": false },
-    "green": { "cards": [], "top": null, "complete": false }
+    "blue": [
+      {
+        "cards": [
+          { "id": "p1:blue:1", "owner": "p1", "color": "blue", "number": 1 },
+          { "id": "p2:blue:2", "owner": "p2", "color": "blue", "number": 2 }
+        ],
+        "top": 2,
+        "complete": false
+      },
+      {
+        "cards": [
+          { "id": "p3:blue:1", "owner": "p3", "color": "blue", "number": 1 }
+        ],
+        "top": 1,
+        "complete": false
+      }
+    ],
+    "red": [],
+    "yellow": [],
+    "green": []
   },
   "players": [
     {
@@ -724,9 +735,9 @@ Example view:
 - `blitz_top` and `wood_top` are `null` when those piles are empty.
 - Every public card object includes its `id` so clients can submit it as `card_id`.
 - No hidden card identities or orders appear anywhere in this view.
-- `complete` is true only when the Dutch Pile contains a 10.
-- `top` is the highest number, or `null` for an empty pile.
-- Before the start barrier releases, no cards are dealt. The view has empty piles and zero/missing counts until the first `round_started`.
+- Each color maps to an array of piles in creation order; a color with no piles is `[]`. A 1 always starts a new pile, so multiple piles of the same color may appear.
+- Each pile's `top` is its highest number (a live pile always has at least a 1). `complete` is true only when the pile contains a 10.
+- Before the start barrier releases, no cards are dealt. The view has empty pile lists and zero/missing counts until the first `round_started`.
 - Seeds are not exposed in public views or public activity events. They appear only in training logs.
 
 ### 6.7 Activity JSON
@@ -760,7 +771,7 @@ Example:
   "type": "action",
   "state_version": 12,
   "player": { "id": "p1", "name": "Alice" },
-  "summary": "Alice played Blue 5 to the Blue Dutch Pile",
+  "summary": "Alice played Blue 5 to a Blue Dutch Pile",
   "details": {
     "action": "play_to_dutch",
     "source": "blitz",
@@ -986,7 +997,7 @@ Pile arrays are bottom-to-top; last = top/visible/playable.
     }
   ],
   "dutch_piles": {
-    "blue": ["p1:blue:1"],
+    "blue": [["p1:blue:1"]],
     "red": [],
     "yellow": [],
     "green": []
@@ -1034,9 +1045,9 @@ A `TestGameBuilder` in `core` provides a concise Rust API and validates card con
 - Empty pile accepts only a 1.
 - Next number of the same color is accepted.
 - Wrong color, wrong number, skip, and out-of-order are rejected.
-- Pile locks at 10; a second 1 cannot start a new pile of that color.
+- Pile locks at 10; a second 1 of the same color starts a second pile.
 - Play from Post, Blitz, and Wood top.
-- Race: two players target the same next card; exactly one applies; the loser gets an unchanged view.
+- Race: two players target the only accepting pile for the same next card; exactly one applies; the loser gets an unchanged view. Two 1s of the same color are not a race: both apply and create two piles.
 
 **Post Piles**
 
@@ -1094,7 +1105,7 @@ A `TestGameBuilder` in `core` provides a concise Rust API and validates card con
 - Every card ID is unique.
 - Each player owns exactly 40 cards across Post, Blitz, Wood, hand, and Dutch Piles.
 - During active play, every Post Pile is non-empty.
-- Dutch Piles are ordered 1..10 by color and lock at 10.
+- Each Dutch Pile is ordered 1..10 and locks at 10; multiple piles of the same color may coexist.
 - Blitz and Wood counts never go negative.
 - Hidden cards never appear in public views, activity events, or action logs.
 - `state_version` is monotonic and unchanged by silent no-ops.

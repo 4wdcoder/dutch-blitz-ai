@@ -205,7 +205,7 @@ Implement the central race: players play cards onto shared Dutch Piles while oth
   - same color;
   - exactly one higher;
   - complete at 10 and locked;
-  - a second 1 cannot start a new pile of that color.
+  - a 1 starts a new pile; multiple same-color piles may coexist.
 - Post refill when the source Post Pile becomes empty:
   - move the Blitz top face up into that Post Pile;
   - if cards remain underneath, do not refill;
@@ -236,7 +236,7 @@ Implement the central race: players play cards onto shared Dutch Piles while oth
 ### Acceptance
 
 - Legal plays from Post, Blitz, and Wood top work.
-- Illegal color, number, skip, out-of-order, duplicate 1, and completed-pile plays are silent no-ops.
+- Illegal color, number, skip, out-of-order, and completed-pile plays are silent no-ops.
 - Two players racing for the same next Dutch card: exactly one applies; the loser receives an unchanged view and can refresh.
 - `state_version` is monotonic.
 - A second action from the same player waits for the first to finish; different players proceed concurrently.

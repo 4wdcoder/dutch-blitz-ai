@@ -2,7 +2,7 @@
 
 Server-authoritative REST API for Dutch Blitz (2–4 players).
 
-Current status: **Tickets 01–28 — round/game flow, in-memory activity, stdout tracing, replay helpers,
+Current status: **Tickets 01–30 — round/game flow, in-memory activity, stdout tracing, replay helpers,
 server-configured lobby join, and automated bot clients.**
 Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect, four-player load test, property/fuzz tests.
 
@@ -118,7 +118,7 @@ same barrier starts each new round.
 `POST /v1/games/{game_id}/actions` with `{ "action_id": "<uuid>", "action": { ... } }`.
 
 Supported action types:
-- `play_to_dutch`: `{ "type":"play_to_dutch", "source":{"pile":"blitz"} | {"pile":"post","index":0} | {"pile":"wood"}, "card_id":"...", "target_color":"blue" }`
+- `play_to_dutch`: `{ "type":"play_to_dutch", "source":{"pile":"blitz"} | {"pile":"post","index":0} | {"pile":"wood"}, "card_id":"...", "target_color":"blue" }` (`target_color` names the color; a 1 starts a new Dutch Pile of that color, even if one already exists, and any other card extends the first same-color pile whose top is one lower)
 - `move_to_post`: `{ "type":"move_to_post", "source":{...}, "card_id":"...", "target_post":0 }`
 - `deal_wood`: `{ "type":"deal_wood" }`
 - `recycle_hand`: `{ "type":"recycle_hand" }`

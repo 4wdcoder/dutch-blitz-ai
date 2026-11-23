@@ -24,6 +24,12 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 30 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T30-SP-1 | Spec (medium) | Stale milestone wording. (`MILESTONES.md`) | Updated line 208 and removed "duplicate 1" from line 239. |
+
 ## Addressed in ticket 29 review pass
 
 | ID | Axis | Finding | Resolution |

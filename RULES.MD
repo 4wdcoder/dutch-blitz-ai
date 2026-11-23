@@ -63,7 +63,7 @@ Dutch Blitz revolves around four different groups of cards. Learning how each on
 
 The Dutch Piles are the shared piles located in the center of the table.
 
-All players contribute cards to these piles throughout the game. A separate Dutch Pile is created for each color as needed.
+All players contribute cards to these piles throughout the game. A new Dutch Pile is started for every Number 1 that is played, so several Dutch Piles of the same color may be in play at once.
 
 The rules for building Dutch Piles are simple:
 - Every pile must begin with a Number 1 card.
@@ -72,9 +72,10 @@ The rules for building Dutch Piles are simple:
 - The sequence continues from 1 through 10.
 
 For example:
-- A blue 1 starts a new Dutch Pile.
+- A blue 1 starts a new blue Dutch Pile.
 - A blue 2 may be placed on top of it.
 - Next comes the blue 3, then the blue 4, and so on until the blue 10 completes that pile.
+- If another blue 1 is played later, it starts a second blue Dutch Pile, and cards may be built on either pile whose top is one lower.
 - Since every player may build on any Dutch Pile, these stacks change constantly during the game.
 
 ### Blitz Pile
@@ -134,14 +135,15 @@ Your first priority is to look at your exposed cards. If any of them can legally
 
 Every Dutch Pile begins with a Number 1 card.
 
-If one of your exposed cards is a Number 1, immediately place it into the center of the table to begin a new Dutch Pile of that color.
+If one of your exposed cards is a Number 1, immediately place it into the center of the table to start a new Dutch Pile of that color, even if a Dutch Pile of that color already exists.
 
 For example:
-- A red 1 starts the red Dutch Pile.
-- A blue 1 starts the blue Dutch Pile.
+- A red 1 starts a new red Dutch Pile.
+- A blue 1 starts a new blue Dutch Pile.
+- A second red 1 played later starts a second red Dutch Pile.
 
-Additional Number 1 cards of different colors create new piles as the round progresses.
-Once a Dutch Pile has been started, every player may continue building on it.
+Additional Number 1 cards create new piles as the round progresses, including additional piles of a color that is already in play.
+Once a Dutch Pile has been started, every player may continue building on it. If several piles of the same color exist, a card may extend any pile whose top is one lower.
 
 ## Building Dutch Piles
 
