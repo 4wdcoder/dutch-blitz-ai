@@ -24,6 +24,13 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 35 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T35-SP-1 | Spec (medium) | Missing comma in player line (`round {} score`). | Format string now `round {}, score {}`. |
+| T35-SP-2 | Spec (low) | No field-order assertion in unit test. | Added `Alice (you): round 1, score 10 (+3)` assertion. |
+
 ## Addressed in ticket 33 review pass
 
 | ID | Axis | Finding | Resolution |

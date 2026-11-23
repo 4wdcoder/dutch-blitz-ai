@@ -251,7 +251,7 @@ fn print_view(view: &PublicGameView, you: &str) {
     }
 
     println!(
-        "DUTCH: blue={} | red={} | yellow={} | green={}",
+        "DUTCH: B:{} R:{} Y:{} G:{}",
         dutch_summary(&view.dutch_piles.blue),
         dutch_summary(&view.dutch_piles.red),
         dutch_summary(&view.dutch_piles.yellow),
@@ -308,9 +308,18 @@ fn dutch_summary(piles: &[dutch_blitz_protocol::DutchPileView]) -> String {
         .join(",")
 }
 
+fn color_initial(color: &dutch_blitz_protocol::CardColor) -> char {
+    match color {
+        dutch_blitz_protocol::CardColor::Blue => 'B',
+        dutch_blitz_protocol::CardColor::Red => 'R',
+        dutch_blitz_protocol::CardColor::Yellow => 'Y',
+        dutch_blitz_protocol::CardColor::Green => 'G',
+    }
+}
+
 fn card_str(card: &Option<dutch_blitz_protocol::PublicCard>) -> String {
     match card {
-        Some(card) => format!("{:?} {}", card.color, card.number).to_lowercase(),
+        Some(card) => format!("{}-{}", color_initial(&card.color), card.number),
         None => "-".to_string(),
     }
 }
@@ -327,7 +336,7 @@ fn post_summary(piles: &[Vec<dutch_blitz_protocol::PublicCard>]) -> String {
 }
 
 fn card_short(card: &dutch_blitz_protocol::PublicCard) -> String {
-    format!("{:?}{}", card.color, card.number).to_lowercase()
+    format!("{}-{}", color_initial(&card.color), card.number)
 }
 
 // ---------------------------------------------------------------------------

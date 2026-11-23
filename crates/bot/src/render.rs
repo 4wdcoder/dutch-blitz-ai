@@ -1,6 +1,6 @@
 //! Console rendering for bot sessions.
 
-use dutch_blitz_protocol::{PlayerScoreView, PublicCard, PublicGameView};
+use dutch_blitz_protocol::{CardColor, PlayerScoreView, PublicCard, PublicGameView};
 use std::fmt::Write as _;
 
 /// Renders the full public board state for `you` into a string.
@@ -15,7 +15,7 @@ pub fn board_string(view: &PublicGameView, you: &str) -> String {
     let dutch = &view.dutch_piles;
     let _ = writeln!(
         out,
-        "DUTCH: blue={} red={} yellow={} green={}",
+        "DUTCH: B:{} R:{} Y:{} G:{}",
         color_tops(&dutch.blue),
         color_tops(&dutch.red),
         color_tops(&dutch.yellow),
@@ -29,26 +29,23 @@ pub fn board_string(view: &PublicGameView, you: &str) -> String {
         } else {
             ""
         };
-        let score = view
-            .scores
-            .iter()
-            .find(|s| s.player_id == player.player_id)
-            .map(|s| format!(" score={} (round={})", s.score, s.round_score))
-            .unwrap_or_default();
+        let score_entry = view.scores.iter().find(|s| s.player_id == player.player_id);
+        let overall = score_entry.map(|s| s.score).unwrap_or(0);
+        let round_score = score_entry.map(|s| s.round_score).unwrap_or(0);
         let _ = writeln!(
             out,
-            "  {}{} seat={} {:?} blitz={} ({}) wood={} ({}) hand={} posts=[{}]{}",
+            "  {}{}: round {}, score {} (+{}) | blitz {} ({}) wood {} ({}) hand {} posts [{}]",
             player.name,
             you_marker,
-            player.seat,
-            player.deck_design,
+            view.round,
+            overall,
+            round_score,
             player.blitz_count,
             card_str(&player.blitz_top),
             player.wood_count,
             card_str(&player.wood_top),
             player.hand_count,
             post_summary(&player.post_piles),
-            score,
         );
     }
 
@@ -201,9 +198,18 @@ pub fn step(
     print!("{}", step_string(current, you, action, result, quiet));
 }
 
+fn color_initial(color: &CardColor) -> char {
+    match color {
+        CardColor::Blue => 'B',
+        CardColor::Red => 'R',
+        CardColor::Yellow => 'Y',
+        CardColor::Green => 'G',
+    }
+}
+
 fn card_str(card: &Option<PublicCard>) -> String {
     match card {
-        Some(card) => format!("{:?} {}", card.color, card.number).to_lowercase(),
+        Some(card) => format!("{}-{}", color_initial(&card.color), card.number),
         None => "-".to_string(),
     }
 }
@@ -220,7 +226,7 @@ fn post_summary(piles: &[Vec<PublicCard>]) -> String {
 }
 
 fn card_short(card: &PublicCard) -> String {
-    format!("{:?}{}", card.color, card.number).to_lowercase()
+    format!("{}-{}", color_initial(&card.color), card.number)
 }
 
 fn color_tops(piles: &[dutch_blitz_protocol::DutchPileView]) -> String {
@@ -299,9 +305,11 @@ mod tests {
         let view = sample_view();
         let rendered = board_string(&view, "p1");
         assert!(rendered.contains("state_version=42"));
-        assert!(rendered.contains("blitz=8"));
-        assert!(rendered.contains("blue=5"));
-        assert!(rendered.contains("score=10 (round=3)"));
+        assert!(rendered.contains("blitz 8"));
+        assert!(rendered.contains("B:5"));
+        assert!(rendered.contains("score 10 (+3)"));
+        assert!(rendered.contains("Alice (you): round 1, score 10 (+3)"));
+        assert!(rendered.contains("B-4"));
     }
 
     #[test]
