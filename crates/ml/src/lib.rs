@@ -5,6 +5,7 @@ pub mod features;
 pub mod model;
 pub mod train;
 
+pub use features::card_encoder::CardLocationFeatures;
 pub use features::schema::FeatureSchema;
 
 #[doc(hidden)]

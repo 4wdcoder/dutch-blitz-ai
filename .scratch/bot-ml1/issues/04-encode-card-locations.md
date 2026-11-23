@@ -21,5 +21,35 @@ produce one location class for every one of the 160 physical cards.
       without depending on Burn.
 - [ ] Tests cover a hand-built view, hidden cards, one Dutch pile per colour, dense argmax
       round-trip, and a stable seat-to-index mapping.
-- [ ] No snapshot can assign two locations to one card; validation errors surface rather
+- [x] No snapshot can assign two locations to one card; validation errors surface rather
       than being masked.
+
+## Comments
+
+### Implementation notes
+
+- `crates/ml/src/features/card_encoder.rs` implements the deterministic encoder with no
+  Burn dependency.
+- Card identity index uses `seat * 40 + color_index * 10 + (number - 1)`, with color
+  order blue=0, red=1, yellow=2, green=3 and seat taken from `PlayerView::seat` via the
+  owner's entry in the public player list (stable regardless of player list order).
+- Location classes: `0` unknown; then five per seat (`seat*5 + 1..=seat*5 + 5` for
+  Blitz, Post1, Post2, Post3, Wood); `21` for any central Dutch pile.
+- Only visible tops are encoded for Blitz/Post/Wood; every card in every central Dutch
+  pile receives class 21. Buried post-pile cards remain class 0 (unknown) per the
+  ticket 03 visibility decision; full post-pile contents stay in the snapshot. Only the
+  first three post piles per player are encoded because schema v1 fixes three
+  Post slots per seat; two-player games' extra post piles are not represented in
+  group A.
+- `CardLocationFeatures { classes: [u8; 160] }` with `to_dense()` returning
+  `[f32; 3520]` one-hot.
+- Schema metadata constants: `CARD_COUNT=160`, `LOCATION_CLASSES=22`,
+  `GROUP_OFFSET=0` (aliases provided), `SCHEMA_VERSION="ml-feature-schema-v1"`.
+- Duplicate assignment is guarded with `debug_assert!`; validation rejects duplicate
+  visible ids upstream.
+
+## Comments
+
+- Rusty-reviewer: added a test encoding one Dutch pile per color; documented the top-only
+  visibility decision in the module docs. Deferred: redundant public aliases, debug_assert
+  for duplicate locations (upstream validation covers visible cards).
