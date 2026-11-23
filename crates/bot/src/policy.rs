@@ -75,6 +75,7 @@ pub mod simple {
         last_resort_move(me, dutch)
     }
 
+    /// Returns a Dutch play for `card` if `dutch` accepts it.
     pub fn dutch_play(
         card: &PublicCard,
         source: &ActionSource,
@@ -136,6 +137,209 @@ pub mod simple {
                 // For a multi-card post pile that is the card beneath; for a
                 // single-card post (refilled from the Blitz pile) exposure is
                 // unverifiable, so the move is not considered useful.
+                let exposed_playable = beneath
+                    .map(|c| is_dutch_playable(c, dutch))
+                    .unwrap_or(false);
+                if !exposed_playable {
+                    continue;
+                }
+                return Some(GameAction::MoveToPost {
+                    source: source.clone(),
+                    card_id: card.id.clone(),
+                    target_post: target_post as u8,
+                });
+            }
+        }
+        None
+    }
+
+    fn is_dutch_playable(card: &PublicCard, dutch: &dutch_blitz_protocol::DutchPilesView) -> bool {
+        dutch.accepts(card.color, card.number)
+    }
+}
+
+/// Mid policy module: a slightly more effective variant of `simple`.
+pub mod mid {
+    use super::*;
+
+    /// Chooses the next action for the mid bot.
+    pub fn choose(obs: &Observation) -> Option<GameAction> {
+        let view = &obs.view;
+        if view.phase != GamePhase::InProgress {
+            return None;
+        }
+        let me = view.players.iter().find(|p| p.player_id == obs.you)?;
+        let dutch = &view.dutch_piles;
+
+        // 1. Dutch plays: blitz first, then posts (empty-pile, chaining, then index), then wood.
+        if let Some(card) = &me.blitz_top {
+            if let Some(action) = dutch_play(card, &ActionSource::Blitz, dutch) {
+                return Some(action);
+            }
+        }
+        // Collect legal post plays.
+        let mut post_plays: Vec<(usize, GameAction)> = Vec::new();
+        for (i, pile) in me.post_piles.iter().enumerate() {
+            if let Some(card) = pile.last() {
+                let source = ActionSource::Post { index: i as u8 };
+                if let Some(action) = dutch_play(card, &source, dutch) {
+                    post_plays.push((i, action));
+                }
+            }
+        }
+        // Sort: empty pile first, then chaining (beneath playable), then index.
+        post_plays.sort_by_key(|(i, _)| {
+            let pile = &me.post_piles[*i];
+            let empty = if pile.len() == 1 { 0 } else { 1 };
+            let beneath_playable = if pile.len() >= 2 {
+                is_dutch_playable(&pile[pile.len() - 2], dutch)
+            } else {
+                false
+            };
+            let chain = if beneath_playable { 0 } else { 1 };
+            (empty, chain, *i)
+        });
+        if let Some((_, action)) = post_plays.into_iter().next() {
+            return Some(action);
+        }
+        if let Some(card) = &me.wood_top {
+            if let Some(action) = dutch_play(card, &ActionSource::Wood, dutch) {
+                return Some(action);
+            }
+        }
+
+        // 2. Blitz offloads: shed a -2 Blitz card before dealing.
+        // a. blitz -> post (direct reduction + reveal).
+        if let Some(card) = &me.blitz_top {
+            for (target_post, target_pile) in me.post_piles.iter().enumerate() {
+                if target_pile.is_empty() {
+                    continue;
+                }
+                let target_top = match target_pile.last() {
+                    Some(t) => t,
+                    None => continue,
+                };
+                if card.number.checked_add(1) != Some(target_top.number) {
+                    continue;
+                }
+                if card.color.gender() == target_top.color.gender() {
+                    continue;
+                }
+                return Some(GameAction::MoveToPost {
+                    source: ActionSource::Blitz,
+                    card_id: card.id.clone(),
+                    target_post: target_post as u8,
+                });
+            }
+        }
+        // b. post -> post emptying the source (triggers Blitz refill), only
+        //    worthwhile when there is a Blitz card to shed.
+        if me.blitz_top.is_some() {
+            for (i, pile) in me.post_piles.iter().enumerate() {
+                if pile.len() != 1 {
+                    continue;
+                }
+                let card = match pile.last() {
+                    Some(c) => c,
+                    None => continue,
+                };
+                for (target_post, target_pile) in me.post_piles.iter().enumerate() {
+                    if target_post == i {
+                        continue;
+                    }
+                    if target_pile.is_empty() {
+                        continue;
+                    }
+                    let target_top = match target_pile.last() {
+                        Some(t) => t,
+                        None => continue,
+                    };
+                    if card.number.checked_add(1) != Some(target_top.number) {
+                        continue;
+                    }
+                    if card.color.gender() == target_top.color.gender() {
+                        continue;
+                    }
+                    return Some(GameAction::MoveToPost {
+                        source: ActionSource::Post { index: i as u8 },
+                        card_id: card.id.clone(),
+                        target_post: target_post as u8,
+                    });
+                }
+            }
+        }
+        // 3. Deal wood if hand non-empty.
+        if me.hand_count > 0 {
+            return Some(GameAction::DealWood);
+        }
+        // 4. Recycle hand if wood non-empty.
+        if me.wood_count > 0 {
+            return Some(GameAction::RecycleHand);
+        }
+        // 5. simple's last-resort move (exposed card must be Dutch-playable).
+        if let Some(action) = last_resort_move(me, dutch) {
+            return Some(action);
+        }
+        None
+    }
+
+    /// Returns a Dutch play for `card` if `dutch` accepts it.
+    pub fn dutch_play(
+        card: &PublicCard,
+        source: &ActionSource,
+        dutch: &dutch_blitz_protocol::DutchPilesView,
+    ) -> Option<GameAction> {
+        if !dutch.accepts(card.color, card.number) {
+            return None;
+        }
+        Some(GameAction::PlayToDutch {
+            source: source.clone(),
+            card_id: card.id.clone(),
+            target_color: card.color,
+        })
+    }
+
+    fn last_resort_move(
+        me: &dutch_blitz_protocol::PlayerView,
+        dutch: &dutch_blitz_protocol::DutchPilesView,
+    ) -> Option<GameAction> {
+        let mut sources: Vec<(ActionSource, &PublicCard, Option<&PublicCard>)> = Vec::new();
+        if let Some(card) = &me.blitz_top {
+            sources.push((ActionSource::Blitz, card, None));
+        }
+        for (i, pile) in me.post_piles.iter().enumerate() {
+            if let Some(card) = pile.last() {
+                let beneath = if pile.len() >= 2 {
+                    Some(&pile[pile.len() - 2])
+                } else {
+                    None
+                };
+                sources.push((ActionSource::Post { index: i as u8 }, card, beneath));
+            }
+        }
+        if let Some(card) = &me.wood_top {
+            sources.push((ActionSource::Wood, card, None));
+        }
+
+        for (source, card, beneath) in &sources {
+            for (target_post, target_pile) in me.post_piles.iter().enumerate() {
+                if let ActionSource::Post { index } = source {
+                    if *index as usize == target_post {
+                        continue;
+                    }
+                }
+                if target_pile.is_empty() {
+                    continue;
+                }
+                let target_top = match target_pile.last() {
+                    Some(t) => t,
+                    None => continue,
+                };
+                let one_lower = card.number.checked_add(1) == Some(target_top.number);
+                let gender_diff = card.color.gender() != target_top.color.gender();
+                if !(one_lower && gender_diff) {
+                    continue;
+                }
                 let exposed_playable = beneath
                     .map(|c| is_dutch_playable(c, dutch))
                     .unwrap_or(false);
@@ -273,6 +477,16 @@ impl Policy for SimplePolicy {
     }
 }
 
+/// A policy that delegates to the mid policy.
+#[derive(Debug, Clone, Copy)]
+pub struct MidPolicy;
+
+impl Policy for MidPolicy {
+    fn choose(&mut self, obs: &Observation) -> Option<GameAction> {
+        mid::choose(obs)
+    }
+}
+
 /// Model decision hook. Replace this body with real inference.
 ///
 /// Example:
@@ -300,7 +514,8 @@ impl Policy for NoopPolicy {
 mod tests {
     use super::*;
     use dutch_blitz_protocol::{
-        CardColor, DeckDesign, DutchPilesView, GamePhase, PlayerView, PublicCard, PublicGameView,
+        ActionSource, CardColor, DeckDesign, DutchPilesView, GamePhase, PlayerView, PublicCard,
+        PublicGameView,
     };
 
     fn base_view() -> PublicGameView {
@@ -516,5 +731,235 @@ mod tests {
             candidates: cands,
         };
         assert!(simple::choose(&obs).is_none());
+        assert!(mid::choose(&obs).is_none());
+    }
+
+    #[test]
+    fn mid_plays_blitz_dutch_first() {
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:1", CardColor::Blue, 1));
+        view.players = vec![player_with(blitz_top, 5, None, 0, 0, vec![vec![]])];
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        let action = mid::choose(&obs).unwrap();
+        match action {
+            GameAction::PlayToDutch { target_color, .. } => {
+                assert_eq!(target_color, CardColor::Blue);
+            }
+            _ => panic!("expected play_to_dutch"),
+        }
+    }
+
+    #[test]
+    fn mid_prefers_post_emptying_play() {
+        // Two posts: post0 has a single card (emptying -> blitz refill), post1 has two cards.
+        // Both tops playable to Dutch. mid should pick the one that empties post0.
+        let mut view = base_view();
+        view.dutch_piles = DutchPilesView::empty();
+        // two piles: one accepts blue 2 (top 1), one accepts blue 4 (top 3)
+        view.dutch_piles.blue = vec![
+            dutch_blitz_protocol::DutchPileView {
+                cards: vec![],
+                top: Some(1),
+                complete: false,
+            },
+            dutch_blitz_protocol::DutchPileView {
+                cards: vec![],
+                top: Some(3),
+                complete: false,
+            },
+        ];
+        let c0 = card("p1:blue:2", CardColor::Blue, 2);
+        let c1a = card("p1:blue:4", CardColor::Blue, 4);
+        let c1b = card("p1:blue:3", CardColor::Blue, 3);
+        view.players = vec![player_with(
+            None,
+            0,
+            None,
+            0,
+            0,
+            vec![vec![c0], vec![c1b, c1a]],
+        )];
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        let action = mid::choose(&obs).unwrap();
+        match action {
+            GameAction::PlayToDutch { source, .. } => match source {
+                ActionSource::Post { index } => assert_eq!(index, 0),
+                _ => panic!("expected post source"),
+            },
+            _ => panic!("expected play_to_dutch"),
+        }
+    }
+
+    #[test]
+    fn mid_offloads_blitz_when_no_dutch_play() {
+        // blitz top 5 (not playable, dutch empty), a legal blitz->post move exists.
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
+        let target_top = card("p1:yellow:6", CardColor::Yellow, 6); // opposite gender, one higher
+        view.players = vec![player_with(
+            blitz_top,
+            5,
+            None,
+            0,
+            0,
+            vec![vec![target_top]],
+        )];
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        let action = mid::choose(&obs);
+        assert!(matches!(
+            action,
+            Some(GameAction::MoveToPost {
+                source: ActionSource::Blitz,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn mid_falls_back_to_deal_wood() {
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
+        view.players = vec![player_with(blitz_top, 5, None, 0, 3, vec![vec![]])];
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        assert!(matches!(mid::choose(&obs), Some(GameAction::DealWood)));
+    }
+
+    #[test]
+    fn mid_prefers_chaining_post() {
+        // Two posts, both playable to Dutch (blue 2, blue 4 with dutch top 1 and 3).
+        // post0's beneath (blue 1) is NOT playable (1 already top? actually 1 playable as start).
+        // Make post1 chain: top blue 4, beneath blue 3, and dutch has top 3 so blue 4 playable,
+        // and beneath blue 3 is playable (top 2? no). Simpler: ensure post0 beneath is playable.
+        let mut view = base_view();
+        view.dutch_piles.blue = vec![dutch_blitz_protocol::DutchPileView {
+            cards: vec![],
+            top: Some(1),
+            complete: false,
+        }];
+        // also a pile accepting blue 4 (top 3)
+        view.dutch_piles
+            .blue
+            .push(dutch_blitz_protocol::DutchPileView {
+                cards: vec![],
+                top: Some(3),
+                complete: false,
+            });
+        let p0_top = card("p1:blue:2", CardColor::Blue, 2); // playable (top 1)
+        let p0_beneath = card("p1:blue:5", CardColor::Blue, 5); // not playable
+        let p1_top = card("p1:blue:4", CardColor::Blue, 4); // playable (top 3)
+        let p1_beneath = card("p1:blue:2", CardColor::Blue, 2); // playable (top 1) -> chain
+        view.players = vec![player_with(
+            None,
+            0,
+            None,
+            0,
+            0,
+            vec![vec![p0_beneath, p0_top], vec![p1_beneath, p1_top]],
+        )];
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        let action = mid::choose(&obs).unwrap();
+        match action {
+            GameAction::PlayToDutch { source, .. } => match source {
+                ActionSource::Post { index } => assert_eq!(index, 1),
+                _ => panic!("expected post source"),
+            },
+            _ => panic!("expected play_to_dutch"),
+        }
+    }
+
+    #[test]
+    fn mid_post_emptying_offload() {
+        // No Dutch play. post0 has a single card that can move to post1, emptying post0
+        // -> blitz refill. Should be chosen.
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:9", CardColor::Blue, 9));
+        let moving = card("p1:blue:5", CardColor::Blue, 5);
+        let target_top = card("p1:yellow:6", CardColor::Yellow, 6);
+        view.players = vec![player_with(
+            blitz_top,
+            2,
+            None,
+            0,
+            0,
+            vec![vec![moving], vec![target_top]],
+        )];
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        let action = mid::choose(&obs);
+        assert!(matches!(
+            action,
+            Some(GameAction::MoveToPost {
+                source: ActionSource::Post { index: 0 },
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn mid_falls_back_to_recycle_hand() {
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
+        view.players = vec![player_with(
+            blitz_top,
+            5,
+            Some(card("p1:red:2", CardColor::Red, 2)),
+            4,
+            0,
+            vec![vec![]],
+        )];
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        assert!(matches!(mid::choose(&obs), Some(GameAction::RecycleHand)));
+    }
+
+    #[test]
+    fn mid_policy_delegates() {
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:1", CardColor::Blue, 1));
+        view.players = vec![player_with(blitz_top, 5, None, 0, 0, vec![vec![]])];
+        let cands = candidates("p1", &view);
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: cands,
+        };
+        let mut policy = MidPolicy;
+        assert!(matches!(
+            policy.choose(&obs),
+            Some(GameAction::PlayToDutch { .. })
+        ));
     }
 }
