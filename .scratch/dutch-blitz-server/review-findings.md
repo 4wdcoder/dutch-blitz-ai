@@ -24,6 +24,15 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 26 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T26-ST-1 | Standards (medium) | `jitter_pct as i32` wrap/panic. (`pacing`) | Use `i64` for jitter range. |
+| T26-ST-2 | Standards (low) | Multi-line statement failing fmt. (`pacing`) | Collapsed to one line. |
+| T26-ST-3 | Standards (low) | Lossy `as` casts. (`pacing`) | Integer arithmetic + `try_from`. |
+| T26-ST-4 | Standards (low) | Missing edge-case tests. (`pacing`) | Added zero-jitter/high-APM/large-jitter tests. |
+
 ## Addressed in ticket 25 review pass
 
 | ID | Axis | Finding | Resolution |

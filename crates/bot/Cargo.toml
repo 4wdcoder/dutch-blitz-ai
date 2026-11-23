@@ -10,6 +10,7 @@ publish.workspace = true
 clap = { workspace = true }
 dutch-blitz-protocol = { path = "../protocol" }
 serde = { workspace = true }
+rand = "0.8"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }

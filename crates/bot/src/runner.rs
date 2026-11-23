@@ -33,6 +33,7 @@ pub fn run(cli: Cli) -> Result<(), ClientError> {
     );
 
     let poll_interval = Duration::from_millis(cli.poll_ms.max(100));
+    let mut pacer = crate::pacing::Pacer::new(cli.apm, cli.jitter_pct, cli.seed);
     let mut consecutive_failures = 0usize;
     loop {
         let view = match api::get_view(&server, &game_id) {
@@ -70,6 +71,7 @@ pub fn run(cli: Cli) -> Result<(), ClientError> {
         };
 
         let action_str = describe_action(&action);
+        pacer.pace();
         let action_id = Uuid::new_v4().to_string();
         let result = api::submit_action(&server, &game_id, &token, &action_id, &action);
 
