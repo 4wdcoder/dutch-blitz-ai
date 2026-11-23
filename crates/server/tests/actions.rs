@@ -144,7 +144,7 @@ async fn valid_blitz_play_increments_version_and_reveals_next() {
     let version_after = body["state_version"].as_u64().expect("v");
     assert!(version_after > version_before);
     assert_eq!(
-        body["view"]["dutch_piles"]["blue"]["cards"]
+        body["view"]["dutch_piles"]["blue"][0]["cards"]
             .as_array()
             .unwrap()
             .len(),

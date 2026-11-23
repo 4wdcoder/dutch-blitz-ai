@@ -24,6 +24,12 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 29 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T29-SP-1 | Spec (medium) | Complete-pile skip not tested. (`concurrency`) | Added `complete_pile_is_skipped_when_extending` test. |
+
 ## Addressed in ticket 28 review pass
 
 | ID | Axis | Finding | Resolution |

@@ -192,15 +192,11 @@ fn print_view(view: &PublicGameView, you: &str) {
     }
 
     println!(
-        "DUTCH: blue top={} complete={} | red top={} complete={} | yellow top={} complete={} | green top={} complete={}",
-        opt_u8(view.dutch_piles.blue.top),
-        view.dutch_piles.blue.complete,
-        opt_u8(view.dutch_piles.red.top),
-        view.dutch_piles.red.complete,
-        opt_u8(view.dutch_piles.yellow.top),
-        view.dutch_piles.yellow.complete,
-        opt_u8(view.dutch_piles.green.top),
-        view.dutch_piles.green.complete
+        "DUTCH: blue={} | red={} | yellow={} | green={}",
+        dutch_summary(&view.dutch_piles.blue),
+        dutch_summary(&view.dutch_piles.red),
+        dutch_summary(&view.dutch_piles.yellow),
+        dutch_summary(&view.dutch_piles.green)
     );
 
     if !view.scores.is_empty() {
@@ -225,6 +221,21 @@ fn print_view(view: &PublicGameView, you: &str) {
     }
 }
 
+fn dutch_summary(piles: &[dutch_blitz_protocol::DutchPileView]) -> String {
+    if piles.is_empty() {
+        return "-".to_string();
+    }
+    piles
+        .iter()
+        .map(|pile| match pile.top {
+            Some(top) if pile.complete => format!("{top}*"),
+            Some(top) => top.to_string(),
+            None => "-".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn card_str(card: &Option<dutch_blitz_protocol::PublicCard>) -> String {
     match card {
         Some(card) => format!("{:?} {}", card.color, card.number).to_lowercase(),
@@ -245,12 +256,6 @@ fn post_summary(piles: &[Vec<dutch_blitz_protocol::PublicCard>]) -> String {
 
 fn card_short(card: &dutch_blitz_protocol::PublicCard) -> String {
     format!("{:?}{}", card.color, card.number).to_lowercase()
-}
-
-fn opt_u8(value: Option<u8>) -> String {
-    value
-        .map(|number| number.to_string())
-        .unwrap_or_else(|| "-".to_string())
 }
 
 // ---------------------------------------------------------------------------

@@ -193,28 +193,56 @@ pub enum GamePhase {
     Finished,
 }
 
-/// The four shared Dutch Piles.
+/// The shared Dutch Piles, grouped by color.
+///
+/// Each color maps to a list of piles in creation order; a color with no
+/// piles is an empty list. Multiple piles of the same color may coexist,
+/// because a 1 always starts a new pile.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DutchPilesView {
-    /// Blue Dutch Pile.
-    pub blue: DutchPileView,
-    /// Red Dutch Pile.
-    pub red: DutchPileView,
-    /// Yellow Dutch Pile.
-    pub yellow: DutchPileView,
-    /// Green Dutch Pile.
-    pub green: DutchPileView,
+    /// Blue Dutch Piles.
+    pub blue: Vec<DutchPileView>,
+    /// Red Dutch Piles.
+    pub red: Vec<DutchPileView>,
+    /// Yellow Dutch Piles.
+    pub yellow: Vec<DutchPileView>,
+    /// Green Dutch Piles.
+    pub green: Vec<DutchPileView>,
 }
 
 impl DutchPilesView {
-    /// Returns four empty Dutch Piles.
+    /// Returns four empty Dutch Pile lists.
     pub fn empty() -> Self {
         Self {
-            blue: DutchPileView::empty(),
-            red: DutchPileView::empty(),
-            yellow: DutchPileView::empty(),
-            green: DutchPileView::empty(),
+            blue: Vec::new(),
+            red: Vec::new(),
+            yellow: Vec::new(),
+            green: Vec::new(),
         }
+    }
+
+    /// Returns the piles for `color`.
+    #[must_use]
+    pub fn piles_for(&self, color: CardColor) -> &[DutchPileView] {
+        match color {
+            CardColor::Blue => &self.blue,
+            CardColor::Red => &self.red,
+            CardColor::Yellow => &self.yellow,
+            CardColor::Green => &self.green,
+        }
+    }
+
+    /// Returns whether `number` may be played onto any pile of `color`.
+    ///
+    /// A 1 is always legal because it starts a new pile.
+    #[must_use]
+    pub fn accepts(&self, color: CardColor, number: u8) -> bool {
+        if number == 1 {
+            return true;
+        }
+        self.piles_for(color)
+            .iter()
+            .any(|pile| pile.accepts(number))
     }
 }
 
@@ -236,6 +264,15 @@ impl DutchPileView {
             cards: Vec::new(),
             top: None,
             complete: false,
+        }
+    }
+
+    /// Returns whether `number` may be appended to this pile.
+    #[must_use]
+    pub fn accepts(&self, number: u8) -> bool {
+        match self.top {
+            None => number == 1,
+            Some(top) => top < 10 && number == top + 1,
         }
     }
 }
@@ -388,7 +425,9 @@ pub enum GameAction {
         source: ActionSource,
         /// Identifier of the card being played.
         card_id: String,
-        /// Target Dutch Pile color.
+        /// Color of the Dutch Pile to start or extend. A 1 starts a new
+        /// pile of this color even if one already exists; any other number
+        /// extends the first same-color pile whose top is one lower.
         target_color: CardColor,
     },
     /// Move a card to one of the acting player's Post Piles.
@@ -437,10 +476,10 @@ mod tests {
             .is_empty());
 
         for color in ["blue", "red", "yellow", "green"] {
-            let cards = value["dutch_piles"][color]["cards"]
+            let piles = value["dutch_piles"][color]
                 .as_array()
-                .expect("Dutch Pile card array");
-            assert!(cards.is_empty(), "{color} Dutch Pile should be empty");
+                .expect("Dutch Pile array");
+            assert!(piles.is_empty(), "{color} Dutch Piles should be empty");
         }
 
         let json = value.to_string();

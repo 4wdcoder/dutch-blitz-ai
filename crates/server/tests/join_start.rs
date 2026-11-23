@@ -492,7 +492,7 @@ async fn public_views_expose_no_tokens_or_card_data_after_join_and_start() {
     assert!(!raw.contains("player_token"));
 
     for color in ["blue", "red", "yellow", "green"] {
-        assert_eq!(view["dutch_piles"][color]["cards"], json!([]));
+        assert_eq!(view["dutch_piles"][color], json!([]));
     }
     for player in view["players"].as_array().expect("players array") {
         assert_eq!(

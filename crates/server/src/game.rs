@@ -887,7 +887,7 @@ impl GameSlot {
         }
 
         let mut played_card: Option<dutch_blitz_core::Card> = None;
-        let mut dutch_index = 0usize;
+        let mut dutch_target: Option<DutchTarget> = None;
         let mut is_valid = false;
         let mut source_post_index: Option<usize> = None;
         let mut source_wood = false;
@@ -916,17 +916,12 @@ impl GameSlot {
                                     dutch_blitz_core::Color::Green => CardColor::Green,
                                 };
                                 if card_color == target_color {
-                                    dutch_index = match target_color {
-                                        CardColor::Blue => 0,
-                                        CardColor::Red => 1,
-                                        CardColor::Yellow => 2,
-                                        CardColor::Green => 3,
-                                    };
-                                    let accepts =
-                                        dutch_accepts(hidden.dutch_piles.get(dutch_index), &top);
-                                    if accepts {
+                                    if let Some(target) =
+                                        dutch_target_for(&hidden.dutch_piles, &top, target_color)
+                                    {
                                         is_valid = true;
                                         played_card = Some(top);
+                                        dutch_target = Some(target);
                                     }
                                 }
                             }
@@ -946,20 +941,15 @@ impl GameSlot {
                                         dutch_blitz_core::Color::Green => CardColor::Green,
                                     };
                                     if card_color == target_color {
-                                        dutch_index = match target_color {
-                                            CardColor::Blue => 0,
-                                            CardColor::Red => 1,
-                                            CardColor::Yellow => 2,
-                                            CardColor::Green => 3,
-                                        };
-                                        let accepts = dutch_accepts(
-                                            hidden.dutch_piles.get(dutch_index),
+                                        if let Some(target) = dutch_target_for(
+                                            &hidden.dutch_piles,
                                             &top,
-                                        );
-                                        if accepts {
+                                            target_color,
+                                        ) {
                                             is_valid = true;
                                             played_card = Some(top);
                                             source_post_index = Some(idx);
+                                            dutch_target = Some(target);
                                         }
                                     }
                                 }
@@ -977,18 +967,13 @@ impl GameSlot {
                                     dutch_blitz_core::Color::Green => CardColor::Green,
                                 };
                                 if card_color == target_color {
-                                    dutch_index = match target_color {
-                                        CardColor::Blue => 0,
-                                        CardColor::Red => 1,
-                                        CardColor::Yellow => 2,
-                                        CardColor::Green => 3,
-                                    };
-                                    let accepts =
-                                        dutch_accepts(hidden.dutch_piles.get(dutch_index), &top);
-                                    if accepts {
+                                    if let Some(target) =
+                                        dutch_target_for(&hidden.dutch_piles, &top, target_color)
+                                    {
                                         is_valid = true;
                                         played_card = Some(top);
                                         source_wood = true;
+                                        dutch_target = Some(target);
                                     }
                                 }
                             }
@@ -1140,11 +1125,23 @@ impl GameSlot {
                 player_state.blitz.pop();
             }
 
-            if let Some(pile) = hidden.dutch_piles.get_mut(dutch_index) {
-                pile.push(played.clone());
-            } else {
-                // Should never happen after validation, but stay safe.
-                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+            match dutch_target {
+                Some(DutchTarget::Existing(idx)) => {
+                    if let Some(pile) = hidden.dutch_piles.get_mut(idx) {
+                        pile.cards.push(played.clone());
+                    } else {
+                        return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                    }
+                }
+                Some(DutchTarget::New) => {
+                    hidden.dutch_piles.push(dutch_blitz_core::DutchPile {
+                        color: played.color,
+                        cards: vec![played.clone()],
+                    });
+                }
+                None => {
+                    return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                }
             }
         }
 
@@ -1327,7 +1324,7 @@ impl GameSlot {
             )
         } else {
             format!(
-                "{} played {} {} to the {} Dutch Pile",
+                "{} played {} {} to a {} Dutch Pile",
                 player_name, color_name, played.number, color_name
             )
         };
@@ -1907,11 +1904,26 @@ fn build_view(game_id: Uuid, config: &GameConfig, state: &GameState) -> Arc<Publ
     let dutch_piles = state
         .hidden
         .as_ref()
-        .map(|hidden| DutchPilesView {
-            blue: dutch_pile_view(hidden.dutch_piles.first().map(Vec::as_slice).unwrap_or(&[])),
-            red: dutch_pile_view(hidden.dutch_piles.get(1).map(Vec::as_slice).unwrap_or(&[])),
-            yellow: dutch_pile_view(hidden.dutch_piles.get(2).map(Vec::as_slice).unwrap_or(&[])),
-            green: dutch_pile_view(hidden.dutch_piles.get(3).map(Vec::as_slice).unwrap_or(&[])),
+        .map(|hidden| {
+            let mut blue = Vec::new();
+            let mut red = Vec::new();
+            let mut yellow = Vec::new();
+            let mut green = Vec::new();
+            for pile in &hidden.dutch_piles {
+                let view = dutch_pile_view(&pile.cards);
+                match pile.color {
+                    dutch_blitz_core::Color::Blue => blue.push(view),
+                    dutch_blitz_core::Color::Red => red.push(view),
+                    dutch_blitz_core::Color::Yellow => yellow.push(view),
+                    dutch_blitz_core::Color::Green => green.push(view),
+                }
+            }
+            DutchPilesView {
+                blue,
+                red,
+                yellow,
+                green,
+            }
         })
         .unwrap_or_else(DutchPilesView::empty);
 
@@ -2010,7 +2022,7 @@ fn score_round(state: &mut GameState) {
     let mut round_scores = vec![0i32; n];
     if let Some(hidden) = state.hidden.as_ref() {
         for pile in &hidden.dutch_piles {
-            for card in pile {
+            for card in &pile.cards {
                 if let Some(index) = state
                     .players
                     .iter()
@@ -2040,37 +2052,37 @@ fn has_legal_play(hidden: &dutch_blitz_core::HiddenGameState) -> bool {
     for player in &hidden.players {
         // Dutch plays.
         if let Some(top) = player.blitz.last() {
-            let color_idx = match top.color {
-                dutch_blitz_core::Color::Blue => 0,
-                dutch_blitz_core::Color::Red => 1,
-                dutch_blitz_core::Color::Yellow => 2,
-                dutch_blitz_core::Color::Green => 3,
+            let target_color = match top.color {
+                dutch_blitz_core::Color::Blue => CardColor::Blue,
+                dutch_blitz_core::Color::Red => CardColor::Red,
+                dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+                dutch_blitz_core::Color::Green => CardColor::Green,
             };
-            if dutch_accepts(hidden.dutch_piles.get(color_idx), top) {
+            if dutch_target_for(&hidden.dutch_piles, top, target_color).is_some() {
                 return true;
             }
         }
         for pile in &player.post_piles {
             if let Some(top) = pile.last() {
-                let color_idx = match top.color {
-                    dutch_blitz_core::Color::Blue => 0,
-                    dutch_blitz_core::Color::Red => 1,
-                    dutch_blitz_core::Color::Yellow => 2,
-                    dutch_blitz_core::Color::Green => 3,
+                let target_color = match top.color {
+                    dutch_blitz_core::Color::Blue => CardColor::Blue,
+                    dutch_blitz_core::Color::Red => CardColor::Red,
+                    dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+                    dutch_blitz_core::Color::Green => CardColor::Green,
                 };
-                if dutch_accepts(hidden.dutch_piles.get(color_idx), top) {
+                if dutch_target_for(&hidden.dutch_piles, top, target_color).is_some() {
                     return true;
                 }
             }
         }
         if let Some(top) = player.wood.last() {
-            let color_idx = match top.color {
-                dutch_blitz_core::Color::Blue => 0,
-                dutch_blitz_core::Color::Red => 1,
-                dutch_blitz_core::Color::Yellow => 2,
-                dutch_blitz_core::Color::Green => 3,
+            let target_color = match top.color {
+                dutch_blitz_core::Color::Blue => CardColor::Blue,
+                dutch_blitz_core::Color::Red => CardColor::Red,
+                dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+                dutch_blitz_core::Color::Green => CardColor::Green,
             };
-            if dutch_accepts(hidden.dutch_piles.get(color_idx), top) {
+            if dutch_target_for(&hidden.dutch_piles, top, target_color).is_some() {
                 return true;
             }
         }
@@ -2116,21 +2128,40 @@ fn has_legal_play(hidden: &dutch_blitz_core::HiddenGameState) -> bool {
     false
 }
 
-/// Returns whether `top` may be played onto the Dutch pile described by
-/// `dutch` (an `Option` over that pile's cards). A `None` or missing pile
-/// never accepts; an empty pile accepts only a `1`.
-fn dutch_accepts(
-    dutch: Option<&Vec<dutch_blitz_core::Card>>,
-    top: &dutch_blitz_core::Card,
-) -> bool {
-    match dutch {
-        Some(pile) if pile.is_empty() => top.number == 1,
-        Some(pile) => {
-            let top_number = pile.last().map(|c| c.number).unwrap_or(0);
-            top_number != 10 && top.number == top_number + 1
-        }
-        None => false,
+/// Target selection for a Dutch play: extend an existing pile or start a new one.
+#[derive(Debug, Clone, Copy)]
+enum DutchTarget {
+    /// Extend the pile at this index.
+    Existing(usize),
+    /// Start a new pile (always legal for a 1).
+    New,
+}
+
+/// Returns the Dutch target for `card` against `piles`, or `None` when the
+/// play is not legal. A 1 always starts a new pile; any other number extends
+/// the first same-color pile whose top is exactly one lower.
+fn dutch_target_for(
+    piles: &[dutch_blitz_core::DutchPile],
+    card: &dutch_blitz_core::Card,
+    target_color: CardColor,
+) -> Option<DutchTarget> {
+    // Color must match.
+    let card_color = match card.color {
+        dutch_blitz_core::Color::Blue => CardColor::Blue,
+        dutch_blitz_core::Color::Red => CardColor::Red,
+        dutch_blitz_core::Color::Yellow => CardColor::Yellow,
+        dutch_blitz_core::Color::Green => CardColor::Green,
+    };
+    if card_color != target_color {
+        return None;
     }
+    if card.number == 1 {
+        return Some(DutchTarget::New);
+    }
+    piles
+        .iter()
+        .position(|pile| pile.accepts(card))
+        .map(DutchTarget::Existing)
 }
 
 #[cfg(test)]

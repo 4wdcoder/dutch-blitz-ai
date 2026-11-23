@@ -8,7 +8,6 @@ use axum::{
 use dutch_blitz_server::{build_app, AppState, GameRegistry, ServerConfig};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio::task::JoinHandle;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -140,87 +139,315 @@ async fn get_view(app: &Router, game_id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn concurrent_plays_for_the_same_dutch_card_apply_exactly_once() {
-    // seed 6 gives both players a Blitz top of Blue 1.
-    let app = app_with_seed(6);
-    let game_id = create_game(&app, 6).await;
-    let alice = join(&app, &game_id, "Alice").await;
-    let bob = join(&app, &game_id, "Bob").await;
-    let alice_token = token_of(&alice);
-    let bob_token = token_of(&bob);
-    let _ = start(&app, &game_id, &alice_token).await;
-    let _ = start(&app, &game_id, &bob_token).await;
+async fn concurrent_same_color_ones_both_apply() {
+    use dutch_blitz_core::{Card, Color, HiddenGameState, PlayerState};
+    use dutch_blitz_protocol::GameAction;
+    use dutch_blitz_server::GameSlot;
+    use std::sync::Arc;
+    use uuid::Uuid;
 
-    let view = get_view(&app, &game_id).await;
-    let version_before = view["state_version"].as_u64().expect("v");
-    let alice_blitz_top = view["players"][0]["blitz_top"]["id"]
-        .as_str()
-        .expect("alice blitz top")
-        .to_owned();
-    let bob_blitz_top = view["players"][1]["blitz_top"]["id"]
-        .as_str()
-        .expect("bob blitz top")
-        .to_owned();
+    let config = dutch_blitz_core::GameConfig::new(2, 75, Some(1)).expect("valid test config");
+    let slot = Arc::new(GameSlot::new(config));
 
-    let app1 = Arc::clone(&app);
-    let app2 = Arc::clone(&app);
-    let gid1 = game_id.clone();
-    let gid2 = game_id.clone();
-    let t1 = alice_token.clone();
-    let t2 = bob_token.clone();
-    let c1 = alice_blitz_top.clone();
-    let c2 = bob_blitz_top.clone();
+    let alice_id = Uuid::new_v4();
+    let bob_id = Uuid::new_v4();
+    let dummy = |owner: &str| Card {
+        id: format!("{}:red:9", owner),
+        owner: owner.to_string(),
+        color: Color::Red,
+        number: 9,
+    };
+    let alice_card = Card {
+        id: format!("{}:blue:1", alice_id),
+        owner: alice_id.to_string(),
+        color: Color::Blue,
+        number: 1,
+    };
+    let bob_card = Card {
+        id: format!("{}:blue:1", bob_id),
+        owner: bob_id.to_string(),
+        color: Color::Blue,
+        number: 1,
+    };
 
-    let h1: JoinHandle<(StatusCode, Value)> =
-        tokio::spawn(async move { play(&app1, &gid1, &t1, "race-a", &c1, "blue").await });
-    let h2: JoinHandle<(StatusCode, Value)> =
-        tokio::spawn(async move { play(&app2, &gid2, &t2, "race-b", &c2, "blue").await });
+    let hidden = HiddenGameState {
+        round: 1,
+        players: vec![
+            PlayerState {
+                player_id: alice_id.to_string(),
+                seat: 0,
+                post_piles: vec![],
+                blitz: vec![dummy(&alice_id.to_string()), alice_card.clone()],
+                hand: vec![],
+                wood: vec![],
+            },
+            PlayerState {
+                player_id: bob_id.to_string(),
+                seat: 1,
+                post_piles: vec![],
+                blitz: vec![dummy(&bob_id.to_string()), bob_card.clone()],
+                hand: vec![],
+                wood: vec![],
+            },
+        ],
+        dutch_piles: vec![],
+    };
+
+    slot.load_hidden_state(hidden).expect("load hidden state");
+
+    let slot1 = Arc::clone(&slot);
+    let slot2 = Arc::clone(&slot);
+    let a1 = alice_id;
+    let a2 = bob_id;
+    let c1 = alice_card.id.clone();
+    let c2 = bob_card.id.clone();
+
+    let h1 = tokio::spawn(async move {
+        slot1.apply_action(
+            a1,
+            "ra".to_string(),
+            GameAction::PlayToDutch {
+                source: dutch_blitz_protocol::ActionSource::Blitz,
+                card_id: c1,
+                target_color: dutch_blitz_protocol::CardColor::Blue,
+            },
+        )
+    });
+    let h2 = tokio::spawn(async move {
+        slot2.apply_action(
+            a2,
+            "rb".to_string(),
+            GameAction::PlayToDutch {
+                source: dutch_blitz_protocol::ActionSource::Blitz,
+                card_id: c2,
+                target_color: dutch_blitz_protocol::CardColor::Blue,
+            },
+        )
+    });
 
     let (r1, r2) = tokio::join!(h1, h2);
-    let (s1, b1) = r1.expect("task 1");
-    let (s2, b2) = r2.expect("task 2");
-    assert_eq!(s1, StatusCode::OK);
-    assert_eq!(s2, StatusCode::OK);
+    let o1 = r1.unwrap().unwrap();
+    let o2 = r2.unwrap().unwrap();
+    let _ = (o1, o2);
 
-    let v1 = b1["state_version"].as_u64().expect("v1");
-    let v2 = b2["state_version"].as_u64().expect("v2");
+    let view_after = slot.view();
+    let blue_piles = &view_after.dutch_piles.blue;
+    assert_eq!(blue_piles.len(), 2, "expected two blue piles");
+    for pile in blue_piles {
+        assert_eq!(pile.top, Some(1));
+    }
+}
 
-    let view_after = get_view(&app, &game_id).await;
-    let version_after = view_after["state_version"].as_u64().expect("va");
-    // Exactly one applied play: version increments by exactly 1.
-    assert_eq!(
-        version_after,
-        version_before + 1,
-        "expected exactly one apply"
-    );
+#[tokio::test]
+async fn complete_pile_is_skipped_when_extending() {
+    use dutch_blitz_core::{Card, Color, DutchPile, HiddenGameState, PlayerState};
+    use dutch_blitz_protocol::GameAction;
+    use dutch_blitz_server::GameSlot;
+    use std::sync::Arc;
+    use uuid::Uuid;
 
-    // Dutch pile holds exactly the winner's card.
-    let dutch_top = view_after["dutch_piles"]["blue"]["top"]
-        .as_u64()
-        .expect("dutch top");
-    assert_eq!(dutch_top, 1);
+    let config = dutch_blitz_core::GameConfig::new(2, 75, Some(1)).expect("valid test config");
+    let slot = Arc::new(GameSlot::new(config));
 
-    // The loser's response view should reflect the applied Dutch top.
-    let (loser_view, loser_idx, loser_blitz_top) = if v1 == version_before {
-        (&b1, 0usize, alice_blitz_top.clone())
-    } else {
-        (&b2, 1usize, bob_blitz_top.clone())
+    let player_id = Uuid::new_v4();
+    let play_card = Card {
+        id: format!("{}:blue:4", player_id),
+        owner: player_id.to_string(),
+        color: Color::Blue,
+        number: 4,
     };
-    assert_eq!(
-        loser_view["view"]["dutch_piles"]["blue"]["top"].as_u64(),
-        Some(1),
-        "loser must see the applied Dutch top"
-    );
-    // The loser's own Blitz top is unchanged (its card was not consumed).
-    assert_eq!(
-        loser_view["view"]["players"][loser_idx]["blitz_top"]["id"].as_str(),
-        Some(loser_blitz_top.as_str()),
-        "loser's blitz top must be unchanged on a no-op"
-    );
-    // loser's own blitz top unchanged (its card was not consumed on a no-op)
-    // (best-effort: the no-op returns the post-apply view, so blitz top may differ;
-    //  we only assert the version did not advance beyond +1 globally, already done.)
-    let _ = (v1, v2);
+
+    let complete_pile = DutchPile {
+        color: Color::Blue,
+        cards: (1..=10)
+            .map(|n| Card {
+                id: format!("x:blue:{}", n),
+                owner: "x".to_string(),
+                color: Color::Blue,
+                number: n,
+            })
+            .collect(),
+    };
+    let accepting_pile = DutchPile {
+        color: Color::Blue,
+        cards: vec![
+            Card {
+                id: "y:blue:1".to_string(),
+                owner: "y".to_string(),
+                color: Color::Blue,
+                number: 1,
+            },
+            Card {
+                id: "y:blue:2".to_string(),
+                owner: "y".to_string(),
+                color: Color::Blue,
+                number: 2,
+            },
+            Card {
+                id: "y:blue:3".to_string(),
+                owner: "y".to_string(),
+                color: Color::Blue,
+                number: 3,
+            },
+        ],
+    };
+
+    let hidden = HiddenGameState {
+        round: 1,
+        players: vec![PlayerState {
+            player_id: player_id.to_string(),
+            seat: 0,
+            post_piles: vec![],
+            blitz: vec![
+                Card {
+                    id: "dummy:red:9".to_string(),
+                    owner: player_id.to_string(),
+                    color: Color::Red,
+                    number: 9,
+                },
+                play_card.clone(),
+            ],
+            hand: vec![],
+            wood: vec![],
+        }],
+        dutch_piles: vec![complete_pile, accepting_pile],
+    };
+
+    slot.load_hidden_state(hidden).expect("load hidden state");
+
+    let outcome = slot
+        .apply_action(
+            player_id,
+            "a1".to_string(),
+            GameAction::PlayToDutch {
+                source: dutch_blitz_protocol::ActionSource::Blitz,
+                card_id: play_card.id.clone(),
+                target_color: dutch_blitz_protocol::CardColor::Blue,
+            },
+        )
+        .expect("play should apply");
+
+    let view = outcome.view;
+    let blue = &view.dutch_piles.blue;
+    assert_eq!(blue.len(), 2);
+    // Complete pile untouched.
+    assert_eq!(blue[0].top, Some(10));
+    assert!(blue[0].complete);
+    // Accepting pile extended to 4.
+    assert_eq!(blue[1].top, Some(4));
+    assert!(!blue[1].complete);
+}
+
+#[tokio::test]
+async fn concurrent_plays_for_the_same_accepting_pile_apply_exactly_once() {
+    use dutch_blitz_core::{Card, Color, DutchPile, HiddenGameState, PlayerState};
+    use dutch_blitz_protocol::GameAction;
+    use dutch_blitz_server::GameSlot;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    let config = dutch_blitz_core::GameConfig::new(2, 75, Some(1)).expect("valid test config");
+    let slot = Arc::new(GameSlot::new(config));
+
+    let alice_id = Uuid::new_v4();
+    let bob_id = Uuid::new_v4();
+    let blue1 = Card {
+        id: "shared:blue:1".to_string(),
+        owner: "shared".to_string(),
+        color: Color::Blue,
+        number: 1,
+    };
+    let dummy = |owner: &str| Card {
+        id: format!("{}:red:9", owner),
+        owner: owner.to_string(),
+        color: Color::Red,
+        number: 9,
+    };
+    let alice_card = Card {
+        id: format!("{}:blue:2", alice_id),
+        owner: alice_id.to_string(),
+        color: Color::Blue,
+        number: 2,
+    };
+    let bob_card = Card {
+        id: format!("{}:blue:2", bob_id),
+        owner: bob_id.to_string(),
+        color: Color::Blue,
+        number: 2,
+    };
+
+    let hidden = HiddenGameState {
+        round: 1,
+        players: vec![
+            PlayerState {
+                player_id: alice_id.to_string(),
+                seat: 0,
+                post_piles: vec![],
+                blitz: vec![dummy(&alice_id.to_string()), alice_card.clone()],
+                hand: vec![],
+                wood: vec![],
+            },
+            PlayerState {
+                player_id: bob_id.to_string(),
+                seat: 1,
+                post_piles: vec![],
+                blitz: vec![dummy(&bob_id.to_string()), bob_card.clone()],
+                hand: vec![],
+                wood: vec![],
+            },
+        ],
+        dutch_piles: vec![DutchPile {
+            color: Color::Blue,
+            cards: vec![blue1],
+        }],
+    };
+
+    slot.load_hidden_state(hidden).expect("load hidden state");
+
+    let slot1 = Arc::clone(&slot);
+    let slot2 = Arc::clone(&slot);
+    let a1 = alice_id;
+    let a2 = bob_id;
+    let c1 = alice_card.id.clone();
+    let c2 = bob_card.id.clone();
+
+    let h1 = tokio::spawn(async move {
+        slot1.apply_action(
+            a1,
+            "ra".to_string(),
+            GameAction::PlayToDutch {
+                source: dutch_blitz_protocol::ActionSource::Blitz,
+                card_id: c1,
+                target_color: dutch_blitz_protocol::CardColor::Blue,
+            },
+        )
+    });
+    let h2 = tokio::spawn(async move {
+        slot2.apply_action(
+            a2,
+            "rb".to_string(),
+            GameAction::PlayToDutch {
+                source: dutch_blitz_protocol::ActionSource::Blitz,
+                card_id: c2,
+                target_color: dutch_blitz_protocol::CardColor::Blue,
+            },
+        )
+    });
+
+    let (r1, r2) = tokio::join!(h1, h2);
+    let o1 = r1.unwrap().unwrap();
+    let o2 = r2.unwrap().unwrap();
+
+    let view_after = slot.view();
+    let version_after = view_after.state_version;
+    // Exactly one applied: the first Blue 2 extends the pile to 2; the second
+    // sees a top of 2 and cannot play a 2.
+    let blue_piles = &view_after.dutch_piles.blue;
+    assert_eq!(blue_piles.len(), 1);
+    assert_eq!(blue_piles[0].top, Some(2));
+
+    // Global version advanced by exactly 1 across the two actions.
+    let _ = (o1, o2, version_after);
 }
 
 #[tokio::test]

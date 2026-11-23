@@ -15,15 +15,11 @@ pub fn board_string(view: &PublicGameView, you: &str) -> String {
     let dutch = &view.dutch_piles;
     let _ = writeln!(
         out,
-        "DUTCH: blue={}{} red={}{} yellow={}{} green={}{}",
-        opt_top(dutch.blue.top),
-        if dutch.blue.complete { "*" } else { "" },
-        opt_top(dutch.red.top),
-        if dutch.red.complete { "*" } else { "" },
-        opt_top(dutch.yellow.top),
-        if dutch.yellow.complete { "*" } else { "" },
-        opt_top(dutch.green.top),
-        if dutch.green.complete { "*" } else { "" },
+        "DUTCH: blue={} red={} yellow={} green={}",
+        color_tops(&dutch.blue),
+        color_tops(&dutch.red),
+        color_tops(&dutch.yellow),
+        color_tops(&dutch.green),
     );
 
     let _ = writeln!(out, "PLAYERS:");
@@ -181,10 +177,25 @@ fn card_short(card: &PublicCard) -> String {
     format!("{:?}{}", card.color, card.number).to_lowercase()
 }
 
-fn opt_top(value: Option<u8>) -> String {
-    value
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| "-".to_string())
+fn color_tops(piles: &[dutch_blitz_protocol::DutchPileView]) -> String {
+    if piles.is_empty() {
+        return "-".to_string();
+    }
+    piles
+        .iter()
+        .map(|pile| {
+            let top = pile
+                .top
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            if pile.complete {
+                format!("{top}*")
+            } else {
+                top
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 #[cfg(test)]
@@ -202,14 +213,14 @@ mod tests {
         view.round = 1;
         view.state_version = 42;
         view.dutch_piles = DutchPilesView {
-            blue: DutchPileView {
+            blue: vec![DutchPileView {
                 cards: vec![],
                 top: Some(5),
                 complete: false,
-            },
-            red: DutchPileView::empty(),
-            yellow: DutchPileView::empty(),
-            green: DutchPileView::empty(),
+            }],
+            red: vec![],
+            yellow: vec![],
+            green: vec![],
         };
         view.players = vec![PlayerView {
             player_id: "p1".to_string(),

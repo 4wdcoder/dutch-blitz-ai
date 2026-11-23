@@ -277,6 +277,32 @@ pub struct PlayerState {
     pub wood: Vec<Card>,
 }
 
+/// A single shared Dutch Pile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DutchPile {
+    /// Color of every card in this pile.
+    pub color: Color,
+    /// Cards in the pile, bottom to top.
+    pub cards: Vec<Card>,
+}
+
+impl DutchPile {
+    /// Returns whether `card` may be appended to this pile.
+    ///
+    /// An empty pile accepts only a 1; a non-empty pile accepts the next
+    /// number in sequence, unless it is already complete at 10.
+    #[must_use]
+    pub fn accepts(&self, card: &Card) -> bool {
+        if self.color != card.color {
+            return false;
+        }
+        match self.cards.last() {
+            None => card.number == 1,
+            Some(top) => top.number < 10 && card.number == top.number + 1,
+        }
+    }
+}
+
 /// Full hidden state for a round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HiddenGameState {
@@ -284,8 +310,8 @@ pub struct HiddenGameState {
     pub round: u32,
     /// Per-player hidden state.
     pub players: Vec<PlayerState>,
-    /// Shared Dutch Piles, one per color in Blue, Red, Yellow, Green order.
-    pub dutch_piles: Vec<Vec<Card>>,
+    /// Shared Dutch Piles in creation order. Multiple piles may share a color.
+    pub dutch_piles: Vec<DutchPile>,
 }
 
 /// Deals one round for every player using the resolved seed.
@@ -315,7 +341,7 @@ pub fn deal_round(
     HiddenGameState {
         round,
         players: player_states,
-        dutch_piles: vec![Vec::new(); 4],
+        dutch_piles: Vec::new(),
     }
 }
 
@@ -509,5 +535,56 @@ mod deal_tests {
             // top exists
             assert!(player.blitz.last().is_some());
         }
+    }
+}
+
+#[cfg(test)]
+mod dutch_pile_tests {
+    use super::*;
+
+    fn card(color: Color, number: u8) -> Card {
+        Card {
+            id: format!("p:{}", number),
+            owner: "p".to_string(),
+            color,
+            number,
+        }
+    }
+
+    fn pile(color: Color, cards: Vec<Card>) -> DutchPile {
+        DutchPile { color, cards }
+    }
+
+    #[test]
+    fn empty_pile_accepts_only_one() {
+        let p = pile(Color::Blue, Vec::new());
+        assert!(p.accepts(&card(Color::Blue, 1)));
+        assert!(!p.accepts(&card(Color::Blue, 2)));
+        assert!(!p.accepts(&card(Color::Red, 1)));
+    }
+
+    #[test]
+    fn nonempty_pile_accepts_next_number() {
+        let p = pile(
+            Color::Blue,
+            vec![card(Color::Blue, 1), card(Color::Blue, 2)],
+        );
+        assert!(p.accepts(&card(Color::Blue, 3)));
+        assert!(!p.accepts(&card(Color::Blue, 4)));
+        assert!(!p.accepts(&card(Color::Blue, 2)));
+        assert!(!p.accepts(&card(Color::Red, 3)));
+    }
+
+    #[test]
+    fn complete_pile_locks_at_ten() {
+        let p = pile(Color::Blue, vec![card(Color::Blue, 10)]);
+        assert!(!p.accepts(&card(Color::Blue, 11)));
+        assert!(!p.accepts(&card(Color::Blue, 1)));
+    }
+
+    #[test]
+    fn deal_starts_with_no_piles() {
+        let state = deal_round(1234, 1, &[(String::from("p1"), 0)], 3);
+        assert!(state.dutch_piles.is_empty());
     }
 }

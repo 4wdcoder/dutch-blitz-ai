@@ -1,8 +1,6 @@
 //! Bot policies and the shared observation type.
 
-use dutch_blitz_protocol::{
-    ActionSource, CardColor, GameAction, GamePhase, PublicCard, PublicGameView,
-};
+use dutch_blitz_protocol::{ActionSource, GameAction, GamePhase, PublicCard, PublicGameView};
 
 /// A client-computed observation passed to a policy.
 #[derive(Debug, Clone)]
@@ -82,17 +80,7 @@ pub mod simple {
         source: &ActionSource,
         dutch: &dutch_blitz_protocol::DutchPilesView,
     ) -> Option<GameAction> {
-        let target = match card.color {
-            CardColor::Blue => &dutch.blue,
-            CardColor::Red => &dutch.red,
-            CardColor::Yellow => &dutch.yellow,
-            CardColor::Green => &dutch.green,
-        };
-        let legal = match target.top {
-            None => card.number == 1,
-            Some(top) => !target.complete && top + 1 == card.number,
-        };
-        if !legal {
+        if !dutch.accepts(card.color, card.number) {
             return None;
         }
         Some(GameAction::PlayToDutch {
@@ -165,16 +153,7 @@ pub mod simple {
     }
 
     fn is_dutch_playable(card: &PublicCard, dutch: &dutch_blitz_protocol::DutchPilesView) -> bool {
-        let target = match card.color {
-            CardColor::Blue => &dutch.blue,
-            CardColor::Red => &dutch.red,
-            CardColor::Yellow => &dutch.yellow,
-            CardColor::Green => &dutch.green,
-        };
-        match target.top {
-            None => card.number == 1,
-            Some(top) => !target.complete && top + 1 == card.number,
-        }
+        dutch.accepts(card.color, card.number)
     }
 }
 
@@ -426,8 +405,11 @@ mod tests {
     #[test]
     fn last_resort_move_to_post() {
         let mut view = base_view();
-        view.dutch_piles.red.top = Some(2);
-        view.dutch_piles.red.complete = false;
+        view.dutch_piles.red = vec![dutch_blitz_protocol::DutchPileView {
+            cards: vec![],
+            top: Some(2),
+            complete: false,
+        }];
         let source_top = card("p1:blue:4", CardColor::Blue, 4);
         let beneath = card("p1:red:3", CardColor::Red, 3);
         let target_top = card("p1:yellow:5", CardColor::Yellow, 5);
