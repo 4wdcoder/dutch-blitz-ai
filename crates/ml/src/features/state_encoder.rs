@@ -46,7 +46,7 @@ impl Default for Normalization {
 
 /// Whether each non-card feature slot is binary (true) or numeric (false).
 /// Length NONCARD_GROUP_LEN, in group order. Cached because the layout is fixed.
-pub(crate) fn noncard_is_binary() -> &'static [bool] {
+pub fn noncard_is_binary() -> &'static [bool] {
     static MASK: LazyLock<Vec<bool>> = LazyLock::new(|| {
         let mut v = Vec::with_capacity(NONCARD_GROUP_LEN);
         for _ in 0..4usize {
