@@ -7,6 +7,7 @@ pub mod train;
 
 pub use features::card_encoder::CardLocationFeatures;
 pub use features::schema::FeatureSchema;
+pub use features::state_encoder::{EncodedState, Normalization, StateEncoder};
 
 #[doc(hidden)]
 pub use burn as _burn;

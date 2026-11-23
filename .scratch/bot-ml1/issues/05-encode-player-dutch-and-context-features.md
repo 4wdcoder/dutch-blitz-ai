@@ -26,3 +26,24 @@ game-context groups, plus normalization and presence masks. Produce one fixed-le
 - [ ] Tests assert the dimension, deterministic output, value ranges, unknown/absent tops,
       score mapping, context encoding, and that no terminal outcome leaks into inputs.
 - [ ] The schema descriptor round-trips through JSON and still passes compatibility checks.
+
+## Comments
+
+### Implementation notes
+
+- Added `features/player_encoder.rs`, `features/dutch_encoder.rs`, `features/context_encoder.rs`, and expanded `features/state_encoder.rs`.
+- `FeatureSchema::v1()` fixes dimension 3745 with groups: card_location 0..3520, player 3520..3672, central_dutch 3672..3736, context 3736..3745.
+- Per player 38 features × 4 seats = 152; central Dutch 64; context 9.
+- `EncodedState` exposes `card_classes`/`classes`, `numeric_values`/`numeric`, `binary_values`/`binary`, and `dense`; `to_dense()` returns group-ordered vector.
+- `Normalization` is serializable with default maxima; score/round score normalized by target score; counts clipped.
+- `StateEncoder::encode` (associated) plus `encode_view`/`encode_with` instance methods.
+- All non-card features split into numeric (88) and binary (137) values.
+
+## Comments
+
+- Rusty-reviewer fixes applied: zero-division guards in all normalization divisions; strengthened
+  `no_terminal_outcome` test to assert dense equality; cached binary mask with `LazyLock` and a
+  runtime length assertion; `EncodedState` now derives `Serialize`/`Deserialize` (card classes
+  stored as `Vec<u8>`); removed unused `_norm` parameter; `fill_top` uses it no longer.
+  Deferred: duplicate alias fields removed, 2-player post-pile slot limitation documented in
+  schema comments if needed.
