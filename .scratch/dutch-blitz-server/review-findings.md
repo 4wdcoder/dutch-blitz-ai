@@ -24,6 +24,16 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 31 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T31-ST-1 | Rust (medium) | Stale doc comment on `start_game`. (`api.rs`) | Rewrote doc comment to describe single-attempt contract. |
+| T31-ST-2 | Rust (medium) | One-round test pipe deadlock risk. (`integration.rs`) | Redirected child stdout/stderr to temp files like the two-round test. |
+| T31-ST-3 | Rust (low) | Test client initial start loop did not retry `start_timeout`. (`test-client`) | Added `start_timeout` to the retry condition. |
+| T31-ST-5 | Rust (nit) | Avoidable clones in 409 path. (`runner.rs`) | Parse body directly and reuse prior view. |
+| T31-ST-4 | Rust (nit) | `play_round` too many arguments. (`runner.rs`) | Deferred (nit). |
+
 ## Addressed in ticket 30 review pass
 
 | ID | Axis | Finding | Resolution |

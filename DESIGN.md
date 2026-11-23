@@ -828,6 +828,10 @@ the game moving. The model call site is the single `model_decision` function in
 `crates/bot/src/policy.rs`; replacing its body with inference is the only change
 needed to drive the game from a neural network.
 
+The runner repeats the start barrier and play loop round after round: when a
+round ends it re-registers for the next barrier and plays again, exiting 0 only
+when the game finishes (or after `--rounds N` completed rounds).
+
 ---
 
 ## 7. Monitoring

@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
-use dutch_blitz_protocol::{GamePhase, PublicGameView};
+use dutch_blitz_protocol::{GamePhase, PublicGameView, StartGameResponse};
 use uuid::Uuid;
 
 use crate::api::{self, ClientError};
@@ -11,7 +11,8 @@ use crate::cli::Cli;
 use crate::policy::{self, Observation};
 use crate::render;
 
-/// Runs the bot: join, start, play until the round ends.
+/// Runs the bot: join, then play round after round until the game finishes
+/// (or until `--rounds N` completed rounds have been played).
 pub fn run<P: crate::policy::Policy>(cli: Cli, mut policy: P) -> Result<(), ClientError> {
     let server = api::normalize_server(&cli.server);
     let join_id = cli.resolved_join_id();
@@ -26,17 +27,94 @@ pub fn run<P: crate::policy::Policy>(cli: Cli, mut policy: P) -> Result<(), Clie
     let you = joined.player_id;
     let token = joined.player_token;
 
-    let released = api::start_game(&server, &game_id, &token)?;
-    println!(
-        "START: you={} state_version={} started_at={}",
-        released.you, released.state_version, released.started_at
-    );
-
     let poll_interval = Duration::from_millis(cli.poll_ms.max(100));
     let mut pacer = crate::pacing::Pacer::new(cli.apm, cli.jitter_pct, cli.seed);
+
+    loop {
+        let start_outcome = start_round(&server, &game_id, &token)?;
+        match start_outcome {
+            StartRound::Started(released) => {
+                println!(
+                    "START: you={} state_version={} started_at={}",
+                    released.you, released.state_version, released.started_at
+                );
+            }
+            StartRound::AlreadyStarted => {
+                println!("START: already started");
+            }
+            StartRound::Finished => {
+                if let Ok(view) = api::get_view(&server, &game_id) {
+                    print_scores(&view);
+                }
+                return Ok(());
+            }
+        }
+
+        let (end, view) = play_round(
+            &server,
+            &game_id,
+            &you,
+            &token,
+            &mut policy,
+            &mut pacer,
+            &cli,
+            poll_interval,
+        )?;
+
+        print_scores(&view);
+
+        if matches!(end, RoundEnd::Finished) {
+            return Ok(());
+        }
+        if cli.rounds > 0 && view.round >= cli.rounds {
+            return Ok(());
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoundEnd {
+    RoundOver,
+    Finished,
+}
+
+enum StartRound {
+    Started(StartGameResponse),
+    AlreadyStarted,
+    Finished,
+}
+
+fn start_round(server: &str, game_id: &str, token: &str) -> Result<StartRound, ClientError> {
+    loop {
+        match api::start_game(server, game_id, token) {
+            Ok(released) => return Ok(StartRound::Started(released)),
+            Err(err) => match api::error_code(&err).as_deref() {
+                Some("already_started") => return Ok(StartRound::AlreadyStarted),
+                Some("game_finished") => return Ok(StartRound::Finished),
+                Some("start_not_ready") | Some("start_timeout") => {
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+                _ => return Err(err),
+            },
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_round<P: crate::policy::Policy>(
+    server: &str,
+    game_id: &str,
+    you: &str,
+    token: &str,
+    policy: &mut P,
+    pacer: &mut crate::pacing::Pacer,
+    cli: &Cli,
+    poll_interval: Duration,
+) -> Result<(RoundEnd, PublicGameView), ClientError> {
     let mut consecutive_failures = 0usize;
     loop {
-        let view = match api::get_view(&server, &game_id) {
+        let view = match api::get_view(server, game_id) {
             Ok(v) => v,
             Err(error) => {
                 consecutive_failures += 1;
@@ -51,13 +129,17 @@ pub fn run<P: crate::policy::Policy>(cli: Cli, mut policy: P) -> Result<(), Clie
         consecutive_failures = 0;
 
         if round_ended(view.phase) {
-            print_scores(&view);
-            return Ok(());
+            let end = if view.phase == GamePhase::Finished {
+                RoundEnd::Finished
+            } else {
+                RoundEnd::RoundOver
+            };
+            return Ok((end, view));
         }
 
-        let cands = policy::candidates(&you, &view);
+        let cands = policy::candidates(you, &view);
         let obs = Observation {
-            you: you.clone(),
+            you: you.to_owned(),
             view: view.clone(),
             candidates: cands,
         };
@@ -65,7 +147,7 @@ pub fn run<P: crate::policy::Policy>(cli: Cli, mut policy: P) -> Result<(), Clie
             Some(a) => a,
             None => {
                 if !cli.quiet {
-                    render::board(&view, &you);
+                    render::board(&view, you);
                 }
                 thread::sleep(poll_interval);
                 continue;
@@ -75,15 +157,14 @@ pub fn run<P: crate::policy::Policy>(cli: Cli, mut policy: P) -> Result<(), Clie
         let action_str = describe_action(&action);
         pacer.pace();
         let action_id = Uuid::new_v4().to_string();
-        let result = api::submit_action(&server, &game_id, &token, &action_id, &action);
+        let result = api::submit_action(server, game_id, token, &action_id, &action);
 
-        render::step(&view, &you, &action_str, &result, cli.quiet);
+        render::step(&view, you, &action_str, &result, cli.quiet);
 
         let mut skip_sleep = false;
         match result {
             Ok(resp) => {
                 if resp.state_version == view.state_version {
-                    // Silent no-op: recompute immediately instead of waiting.
                     skip_sleep = true;
                     thread::sleep(Duration::from_millis(50));
                 }
@@ -93,15 +174,17 @@ pub fn run<P: crate::policy::Policy>(cli: Cli, mut policy: P) -> Result<(), Clie
                     .map(|e| e.error.code)
                     .unwrap_or_default();
                 if code == "round_over" || code == "game_finished" {
-                    if let Ok(final_view) = api::get_view(&server, &game_id) {
-                        print_scores(&final_view);
-                    }
-                    return Ok(());
+                    let final_view = api::get_view(server, game_id).unwrap_or(view);
+                    let end = if code == "game_finished" {
+                        RoundEnd::Finished
+                    } else {
+                        RoundEnd::RoundOver
+                    };
+                    return Ok((end, final_view));
                 }
                 consecutive_failures += 1;
                 eprintln!("server rejected action ({consecutive_failures}): {code}");
                 if consecutive_failures >= 5 {
-                    // Reconstruct an error to return.
                     return Err(ClientError::Http { status: 409, body });
                 }
                 skip_sleep = true;

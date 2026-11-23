@@ -191,12 +191,15 @@ cargo run -p dutch-blitz-bot --bin bot-template -- \
 
 Shared flags: `--server`, `--name` (required), `--join-id`, `--poll-ms` (default
 250), `--apm` (default 30, 0 = as fast as possible), `--jitter-pct` (default 50),
-`--seed` (deterministic jitter).
+`--seed` (deterministic jitter), `--rounds` (default 0 = play until the game finishes).
 
 Each step prints the current board, the chosen action, the resulting board, and a
 one-line server summary (`applied`/`no-op`/error). `--quiet` suppresses the board
-prints while keeping the summaries. Bots exit 0 when a round ends (`round_over` or
-`finished`) and print the final scores.
+prints while keeping the summaries. Bots play round after round: when a round ends they
+print the round and cumulative scores, then re-register for the next start barrier. They
+exit 0 when the game finishes (`finished`), or after `--rounds N` completed rounds when
+it is set. Use the same `--rounds` value on every bot in a game. `--rounds` defaults to 0,
+which means play until the game finishes.
 
 The simple policy scans accessible cards in the order Blitz top, Post Piles 0..N,
 Wood top. When no Dutch play exists it deals wood (if the hand is non-empty),

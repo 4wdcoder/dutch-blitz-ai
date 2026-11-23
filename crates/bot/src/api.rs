@@ -85,30 +85,25 @@ pub fn join_lobby(
     }
 }
 
-/// Calls the blocking start barrier, retrying `start_not_ready`.
+/// Calls the blocking start barrier once. The caller owns the retry policy
+/// (`start_not_ready`, `start_timeout`) and the handling of `already_started`
+/// and `game_finished`.
 pub fn start_game(
     server: &str,
     game_id: &str,
     token: &str,
 ) -> Result<StartGameResponse, ClientError> {
-    const START_RETRY_DELAY_MS: u64 = 500;
     let url = start_url(server, game_id);
-    loop {
-        match post_empty_with_auth(&url, token) {
-            Ok(response) => return Ok(response),
-            Err(ClientError::Http { status, body }) => {
-                let retry = status == 409
-                    && serde_json::from_str::<ErrorResponse>(&body)
-                        .map(|parsed| parsed.error.code == "start_not_ready")
-                        .unwrap_or(false);
-                if retry {
-                    std::thread::sleep(std::time::Duration::from_millis(START_RETRY_DELAY_MS));
-                    continue;
-                }
-                return Err(ClientError::Http { status, body });
-            }
-            Err(error) => return Err(error),
-        }
+    post_empty_with_auth(&url, token)
+}
+
+/// Returns the server error code from a client error, if any.
+pub fn error_code(error: &ClientError) -> Option<String> {
+    match error {
+        ClientError::Http { body, .. } => serde_json::from_str::<ErrorResponse>(body)
+            .ok()
+            .map(|parsed| parsed.error.code),
+        _ => None,
     }
 }
 

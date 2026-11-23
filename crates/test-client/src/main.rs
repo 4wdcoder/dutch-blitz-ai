@@ -112,7 +112,10 @@ fn run(cli: Cli) -> Result<(), ClientError> {
             Err(ClientError::Http(status, body)) => {
                 let retry = status == 409
                     && serde_json::from_str::<ErrorResponse>(&body)
-                        .map(|parsed| parsed.error.code == "start_not_ready")
+                        .map(|parsed| {
+                            parsed.error.code == "start_not_ready"
+                                || parsed.error.code == "start_timeout"
+                        })
                         .unwrap_or(false);
                 if retry {
                     thread::sleep(Duration::from_millis(500));
@@ -129,16 +132,71 @@ fn run(cli: Cli) -> Result<(), ClientError> {
     );
     print_view(&released.view, &player_id);
 
-    // Poll and print the public view. Runs until interrupted (Ctrl+C).
+    // Poll and print the public view. Runs until interrupted (Ctrl+C). After a
+    // round ends, re-register for the next start barrier so this client stays
+    // a participant in multi-round games; once the game is finished, stop
+    // trying to start new rounds.
     const MIN_POLL_MS: u64 = 100;
     let poll_interval = Duration::from_millis(cli.poll_ms.max(MIN_POLL_MS));
+    let mut finished = false;
     loop {
         let url = game_url(&server, &game_id);
         match get_json::<PublicGameView>(&url) {
-            Ok(view) => print_view(&view, &player_id),
+            Ok(view) => {
+                print_view(&view, &player_id);
+                if !finished && view.phase == dutch_blitz_protocol::GamePhase::RoundOver {
+                    let resp = call_start(&server, &game_id, &token);
+                    match resp {
+                        Ok(released) => {
+                            println!(
+                                "start barrier released: you={} state_version={} started_at={}",
+                                released.you, released.state_version, released.started_at
+                            );
+                            print_view(&released.view, &player_id);
+                        }
+                        Err(ClientError::Http(_status, body)) => {
+                            let code = serde_json::from_str::<ErrorResponse>(&body)
+                                .map(|e| e.error.code)
+                                .unwrap_or_default();
+                            if code == "game_finished" {
+                                finished = true;
+                            } else if code != "already_started" {
+                                eprintln!("start error: {code}");
+                            }
+                        }
+                        Err(error) => eprintln!("start error: {error}"),
+                    }
+                } else if view.phase == dutch_blitz_protocol::GamePhase::Finished {
+                    finished = true;
+                }
+            }
             Err(error) => eprintln!("poll error: {error}"),
         }
         thread::sleep(poll_interval);
+    }
+}
+
+fn call_start(server: &str, game_id: &str, token: &str) -> Result<StartGameResponse, ClientError> {
+    let start_url = start_url(server, game_id);
+    loop {
+        match post_empty_with_auth(&start_url, token) {
+            Ok(response) => return Ok(response),
+            Err(ClientError::Http(status, body)) => {
+                let retry = status == 409
+                    && serde_json::from_str::<ErrorResponse>(&body)
+                        .map(|parsed| {
+                            parsed.error.code == "start_not_ready"
+                                || parsed.error.code == "start_timeout"
+                        })
+                        .unwrap_or(false);
+                if retry {
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+                return Err(ClientError::Http(status, body));
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 

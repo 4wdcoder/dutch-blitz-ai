@@ -37,6 +37,10 @@ pub struct Cli {
     /// Seed for deterministic jitter (tests and reproducibility).
     #[arg(long)]
     pub seed: Option<u64>,
+
+    /// Stop after this many completed rounds; 0 (default) plays until the game finishes.
+    #[arg(long, default_value_t = 0)]
+    pub rounds: u32,
 }
 
 impl Cli {
@@ -77,6 +81,14 @@ mod tests {
         assert_eq!(cli.join_id.as_deref(), Some("key-1"));
         assert_eq!(cli.resolved_join_id(), "key-1");
         assert_eq!(cli.poll_ms, 100);
+        assert_eq!(cli.rounds, 0);
+    }
+
+    #[test]
+    fn rounds_flag_parses() {
+        let cli = Cli::try_parse_from(["dutch-blitz-bot", "--name", "Bob", "--rounds", "3"])
+            .expect("valid");
+        assert_eq!(cli.rounds, 3);
     }
 
     #[test]
