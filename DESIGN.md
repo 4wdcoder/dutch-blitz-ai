@@ -799,6 +799,24 @@ Response `201`:
 - One implicit lobby exists at a time. While it has room it accepts players; once full it returns `game_full`; once started or between rounds it returns `not_accepting_players`. When the game finishes, the next join creates a fresh lobby with a new game ID, and the finished game stays queryable by its old ID. A configured seed is reused by each new lobby.
 - The implicit route never selects an explicitly created game. The explicit `POST /v1/games`, `POST /v1/games/{game_id}/players`, and `POST /v1/games/{game_id}/start` endpoints remain available for direct control and tests.
 
+### 6.9 Bot policy hook
+
+`crates/bot` ships a `Policy` trait:
+
+```rust
+pub trait Policy {
+    fn choose(&mut self, obs: &Observation) -> Option<GameAction>;
+}
+```
+
+`Observation` carries the acting player's id, the public view, and a
+client-computed list of candidate actions. The runner calls `policy.choose`
+once per step and falls back to the simple sequential policy when it returns
+`None`, so a model that is not yet wired in (the `NoopPolicy` default) keeps
+the game moving. The model call site is the single `model_decision` function in
+`crates/bot/src/policy.rs`; replacing its body with inference is the only change
+needed to drive the game from a neural network.
+
 ---
 
 ## 7. Monitoring

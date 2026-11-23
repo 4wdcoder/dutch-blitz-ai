@@ -16,5 +16,10 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 ureq = { version = "2.12" }
 
+[dev-dependencies]
+axum = { workspace = true }
+dutch-blitz-server = { path = "../server" }
+tokio = { workspace = true, features = ["full"] }
+
 [lints]
 workspace = true

@@ -2,8 +2,8 @@
 
 Server-authoritative REST API for Dutch Blitz (2–4 players).
 
-Current status: **Tickets 01–22 — round/game flow, in-memory activity, stdout tracing, replay helpers,
-and server-configured lobby join.**
+Current status: **Tickets 01–28 — round/game flow, in-memory activity, stdout tracing, replay helpers,
+server-configured lobby join, and automated bot clients.**
 Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect, four-player load test, property/fuzz tests.
 
 ## Workspace layout
@@ -14,6 +14,7 @@ Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect
 | `crates/protocol` | JSON request/response DTOs shared by server and clients |
 | `crates/server` | Axum HTTP server, in-memory registry, runtime configuration, tracing |
 | `crates/test-client` | Print-only CLI client that joins the server-configured lobby, starts it, and polls public state |
+| `crates/bot` | Automated bot clients (`bot-simple`, `bot-template`) for training and play-testing |
 
 ## Run
 
@@ -168,6 +169,39 @@ The client joins the server-configured lobby in one call, prints the game ID and
 ID, calls the start barrier (retrying until the roster fills), and then polls and
 prints public state. It never submits gameplay actions. The old `--create`, `--join`,
 `--players`, `--target-score`, and `--seed` flags are no longer supported.
+
+## Bots
+
+Two automated clients live in `crates/bot` and reuse the same lobby/start flow as
+the test client. Start the server with a matching `--players` count (e.g. 2 humans
+plus 2 bots means `--players 4`).
+
+```sh
+# Simple sequential bot (plays the first legal Dutch play, deals/recycles, then
+# moves to a post pile as a last resort).
+cargo run -p dutch-blitz-bot --bin bot-simple -- \
+  --server http://127.0.0.1:8080 --name Bot1 --apm 30 --jitter-pct 50
+
+# Template bot: identical behaviour, but the policy is a no-op that falls back to
+# the simple policy. Replace `model_decision` in crates/bot/src/policy.rs with a
+# real inference call to drive the game from a model.
+cargo run -p dutch-blitz-bot --bin bot-template -- \
+  --server http://127.0.0.1:8080 --name Bot2 --apm 30
+```
+
+Shared flags: `--server`, `--name` (required), `--join-id`, `--poll-ms` (default
+250), `--apm` (default 30, 0 = as fast as possible), `--jitter-pct` (default 50),
+`--seed` (deterministic jitter).
+
+Each step prints the current board, the chosen action, the resulting board, and a
+one-line server summary (`applied`/`no-op`/error). `--quiet` suppresses the board
+prints while keeping the summaries. Bots exit 0 when a round ends (`round_over` or
+`finished`) and print the final scores.
+
+The simple policy scans accessible cards in the order Blitz top, Post Piles 0..N,
+Wood top. When no Dutch play exists it deals wood (if the hand is non-empty),
+recycles the hand (if wood remains), and only as a last resort moves a card to a
+Post Pile when that exposes a card playable to a Dutch Pile.
 
 ## Checks
 

@@ -24,6 +24,17 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 28 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T28-ST-1 | Standards (medium) | Conditional round_over assertion. (`integration`) | Made game id and slot required before asserting phase. |
+| T28-ST-2 | Standards (low) | Output not captured on timeout. (`integration`) | Collect both children's output on every failure path. |
+| T28-SP-1 | Spec (high) | round_over only partially asserted. (`integration`) | Required lookup + phase assertion. |
+| T28-SP-2 | Spec (low) | Output capture incomplete. (`integration`) | Capture on timeout and early-exit. |
+| T28-SP-3 | Spec (medium) | README status/workspace stale. (`README`) | Updated status line and added `crates/bot` row. |
+| T28-SP-4 | Spec (high) | Documented bot commands used `\\\\`. (`README`) | Single backslash continuation. |
+
 ## Addressed in ticket 27 review pass
 
 | ID | Axis | Finding | Resolution |
