@@ -169,10 +169,8 @@ fn play_round<P: crate::policy::Policy>(
                     thread::sleep(Duration::from_millis(50));
                 }
             }
-            Err(ClientError::Http { status: 409, body }) => {
-                let code = serde_json::from_str::<dutch_blitz_protocol::ErrorResponse>(&body)
-                    .map(|e| e.error.code)
-                    .unwrap_or_default();
+            Err(err @ ClientError::Http { status: 409, .. }) => {
+                let code = api::error_code(&err).unwrap_or_default();
                 if code == "round_over" || code == "game_finished" {
                     let final_view = api::get_view(server, game_id).unwrap_or(view);
                     let end = if code == "game_finished" {
@@ -185,7 +183,7 @@ fn play_round<P: crate::policy::Policy>(
                 consecutive_failures += 1;
                 eprintln!("server rejected action ({consecutive_failures}): {code}");
                 if consecutive_failures >= 5 {
-                    return Err(ClientError::Http { status: 409, body });
+                    return Err(err);
                 }
                 skip_sleep = true;
             }

@@ -122,7 +122,7 @@ pub fn action_line(action: &str) {
 
 /// Returns a one-line server summary string.
 pub fn server_summary_string(summary: &str) -> String {
-    format!("SERVER {summary}\n")
+    format!("SERVER: {summary}\n")
 }
 
 /// Prints a one-line server summary.
@@ -138,22 +138,24 @@ pub fn server_outcome_string(
     match result {
         Ok(resp) => {
             if resp.state_version == state_before {
-                format!("SERVER no-op state_version={}\n", resp.state_version)
+                format!("SERVER: no-op state_version={}\n", resp.state_version)
             } else {
-                format!("SERVER applied state_version={}\n", resp.state_version)
+                format!("SERVER: applied state_version={}\n", resp.state_version)
             }
         }
         Err(err) => {
             let code = match err {
-                crate::api::ClientError::Http { body, .. } => {
-                    serde_json::from_str::<dutch_blitz_protocol::ErrorResponse>(body)
-                        .map(|e| e.error.code)
-                        .unwrap_or_else(|_| "http_error".to_string())
+                crate::api::ClientError::Http { .. } => {
+                    crate::api::error_code(err).unwrap_or_else(|| "http_error".to_string())
                 }
                 crate::api::ClientError::Transport(_) => "transport_error".to_string(),
                 crate::api::ClientError::Parse(_) => "parse_error".to_string(),
             };
-            format!("SERVER error {code}\n")
+            if matches!(code.as_str(), "round_over" | "game_finished") {
+                format!("SERVER: {code}\n")
+            } else {
+                format!("SERVER: error {code}\n")
+            }
         }
     }
 }
@@ -404,7 +406,7 @@ mod tests {
         let pos_board1 = full.find("state_version=42").unwrap();
         let pos_action = full.find("ACTION ").unwrap();
         let pos_board2 = full.find("===== state_version=43").unwrap();
-        let pos_server = full.find("SERVER applied").unwrap();
+        let pos_server = full.find("SERVER: applied").unwrap();
         assert!(pos_board1 < pos_action);
         assert!(pos_action < pos_board2);
         assert!(pos_board2 < pos_server);
@@ -412,7 +414,7 @@ mod tests {
         let quiet = step_string(&view, "p1", "x", &result, true);
         assert!(!quiet.contains("====="));
         assert!(quiet.contains("ACTION x"));
-        assert!(quiet.contains("SERVER applied"));
+        assert!(quiet.contains("SERVER: applied"));
     }
 
     #[test]
@@ -430,10 +432,24 @@ mod tests {
             body: "{\"error\":{\"code\":\"round_over\",\"message\":\"x\"}}".to_string(),
         });
         let s = server_outcome_string(42, &err);
-        assert!(s.contains("SERVER error round_over"));
+        assert!(s.contains("SERVER: round_over"));
+
+        let gf = Err(ClientError::Http {
+            status: 409,
+            body: "{\"error\":{\"code\":\"game_finished\",\"message\":\"x\"}}".to_string(),
+        });
+        let s = server_outcome_string(42, &gf);
+        assert!(s.contains("SERVER: game_finished"));
+
+        let other = Err(ClientError::Http {
+            status: 409,
+            body: "{\"error\":{\"code\":\"invalid_move\",\"message\":\"x\"}}".to_string(),
+        });
+        let s = server_outcome_string(42, &other);
+        assert!(s.contains("SERVER: error invalid_move"));
 
         let parse_err = Err(ClientError::Parse("bad".to_string()));
         let s = server_outcome_string(42, &parse_err);
-        assert!(s.contains("SERVER error parse_error"));
+        assert!(s.contains("SERVER: error parse_error"));
     }
 }

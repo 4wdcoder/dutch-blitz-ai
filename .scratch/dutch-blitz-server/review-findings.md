@@ -24,6 +24,16 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 33 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T33-ST-1 / T33-SP-2 | Rust (medium) / Spec (low) | Duplicated HTTP error-code parsing in `render::server_outcome_string`. | Routed through `crate::api::error_code`. |
+| T33-ST-2 | Rust (low) | `runner::play_round` parsed the 409 body by hand. | Used `api::error_code`. |
+| T33-ST-3 | Rust (nit) | Chained `==`/`||` for lifecycle codes. | Used `matches!`. |
+| T33-SP-1 | Spec (medium) | Missing `game_finished` and non-lifecycle 409 test coverage. | Added both cases. |
+| T33-SP-3 | Spec (nit) | README already correct. | No change. |
+
 ## Addressed in ticket 32 review pass
 
 | ID | Axis | Finding | Resolution |

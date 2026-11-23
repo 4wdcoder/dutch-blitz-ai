@@ -194,7 +194,7 @@ Shared flags: `--server`, `--name` (required), `--join-id`, `--poll-ms` (default
 `--seed` (deterministic jitter), `--rounds` (default 0 = play until the game finishes).
 
 Each step prints the current board, the chosen action, the resulting board, and a
-one-line server summary (`applied`/`no-op`/error). `--quiet` suppresses the board
+one-line server summary (`SERVER: applied state_version=N` / `SERVER: no-op state_version=N` / `SERVER: error <code>`, with expected lifecycle states rendered as `SERVER: round_over` and `SERVER: game_finished`). `--quiet` suppresses the board
 prints while keeping the summaries. Bots play round after round: when a round ends they
 print the round and cumulative scores, then re-register for the next start barrier. They
 exit 0 when the game finishes (`finished`), or after `--rounds N` completed rounds when
