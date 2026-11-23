@@ -301,6 +301,143 @@ async fn two_simple_bots_continue_into_a_second_round() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::zombie_processes)]
+async fn mid_and_simple_bots_complete_a_round() {
+    let registry = GameRegistry::new();
+    let config = ServerConfig::from_parts(
+        "127.0.0.1:0".parse().unwrap(),
+        std::path::PathBuf::from("logs"),
+        Some(1234),
+        30_000,
+        1_000,
+        2,
+    )
+    .expect("valid config");
+    let app = build_app(AppState::new(config, registry.clone()));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    tokio::spawn(async move {
+        let _ = serve(listener, app).await;
+    });
+
+    let mut ready = false;
+    for _ in 0..50 {
+        if ureq_ok(&format!("http://127.0.0.1:{port}/healthz")) {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "server did not become ready");
+
+    let mid_bin = env!("CARGO_BIN_EXE_bot-mid");
+    let simple_bin = env!("CARGO_BIN_EXE_bot-simple");
+    let server_url = format!("http://127.0.0.1:{port}");
+
+    let out1_path = std::env::temp_dir().join(format!("dbz-mid-{}.out", std::process::id()));
+    let err1_path = std::env::temp_dir().join(format!("dbz-mid-{}.err", std::process::id()));
+    let mut child1 = Command::new(mid_bin)
+        .args([
+            "--server",
+            &server_url,
+            "--name",
+            "Mia",
+            "--apm",
+            "0",
+            "--join-id",
+            "mid1",
+            "--poll-ms",
+            "100",
+            "--rounds",
+            "1",
+        ])
+        .stdout(std::fs::File::create(&out1_path).expect("create out1"))
+        .stderr(std::fs::File::create(&err1_path).expect("create err1"))
+        .spawn()
+        .expect("spawn mid bot");
+    let out2_path = std::env::temp_dir().join(format!("dbz-simple-{}.out", std::process::id()));
+    let err2_path = std::env::temp_dir().join(format!("dbz-simple-{}.err", std::process::id()));
+    let mut child2 = Command::new(simple_bin)
+        .args([
+            "--server",
+            &server_url,
+            "--name",
+            "Sam",
+            "--apm",
+            "0",
+            "--join-id",
+            "simple1",
+            "--poll-ms",
+            "100",
+            "--rounds",
+            "1",
+        ])
+        .stdout(std::fs::File::create(&out2_path).expect("create out2"))
+        .stderr(std::fs::File::create(&err2_path).expect("create err2"))
+        .spawn()
+        .expect("spawn simple bot");
+
+    let timeout = Duration::from_secs(60);
+    let start = std::time::Instant::now();
+    let mut done1 = false;
+    let mut done2 = false;
+    while !(done1 && done2) {
+        if start.elapsed() > timeout {
+            let o1 = std::fs::read_to_string(&out1_path).unwrap_or_default();
+            let o2 = std::fs::read_to_string(&out2_path).unwrap_or_default();
+            let _ = child1.kill();
+            let _ = child1.wait();
+            let _ = child2.kill();
+            let _ = child2.wait();
+            panic!("bots did not finish within timeout\n--- mid ---\n{o1}\n--- simple ---\n{o2}");
+        }
+        if !done1 {
+            if let Some(status) = child1.try_wait().unwrap() {
+                done1 = true;
+                if !status.success() {
+                    let o1 = std::fs::read_to_string(&out1_path).unwrap_or_default();
+                    let o2 = std::fs::read_to_string(&out2_path).unwrap_or_default();
+                    let _ = child2.kill();
+                    let _ = child2.wait();
+                    panic!(
+                        "mid exited non-zero ({status})\n--- mid ---\n{o1}\n--- simple ---\n{o2}"
+                    );
+                }
+            }
+        }
+        if !done2 {
+            if let Some(status) = child2.try_wait().unwrap() {
+                done2 = true;
+                if !status.success() {
+                    let o1 = std::fs::read_to_string(&out1_path).unwrap_or_default();
+                    let o2 = std::fs::read_to_string(&out2_path).unwrap_or_default();
+                    let _ = child1.kill();
+                    let _ = child1.wait();
+                    panic!("simple exited non-zero ({status})\n--- mid ---\n{o1}\n--- simple ---\n{o2}");
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let out1 = std::fs::read_to_string(&out1_path).unwrap_or_default();
+    let out2 = std::fs::read_to_string(&out2_path).unwrap_or_default();
+
+    let game_id = parse_game_id(&out1)
+        .or_else(|| parse_game_id(&out2))
+        .expect("game id in bot output");
+    let slot = registry.get_slot(game_id).expect("registry slot");
+    let view = slot.view();
+    assert!(
+        view.phase == GamePhase::RoundOver || view.phase == GamePhase::Finished,
+        "expected round_over/finished, got {:?}",
+        view.phase
+    );
+}
+
 fn parse_game_id(output: &str) -> Option<Uuid> {
     for line in output.lines() {
         if let Some(rest) = line.strip_prefix("JOINED: game_id=") {

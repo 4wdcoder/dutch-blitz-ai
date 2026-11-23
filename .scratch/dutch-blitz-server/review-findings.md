@@ -24,6 +24,22 @@
 | T4-NIT-1 | Standards (nit) | test-client `Cargo.toml` missing trailing newline. | Added trailing newline. |
 | T4-ST-7 | Standards (nice-to-have) | ureq `json` feature enabled but never used. (`Cargo.toml`) | Dropped `features = ["json"]`. |
 
+## Addressed in ticket 36 review pass
+
+| ID | Axis | Finding | Resolution |
+| --- | --- | --- | --- |
+| T36-ST-1 | Rust (low) | Needless clone of first post play. | Used `into_iter().next()`. |
+| T36-ST-2 | Rust (nit) | Inconsistent overflow handling. | Unified on `checked_add` in mid; reverted simple to original. |
+| T36-SP-1 | Spec (high) | `last_resort_move` ran before deal/recycle. | Moved after deal/recycle. |
+| T36-SP-2 | Spec (medium) | Missing tests. | Added chaining, post-emptying offload, recycle, MidPolicy tests. |
+| T36-SP-3 | Spec (low) | Weak post-emptying test. | Made both posts playable. |
+| T36 (re-review) ST-1 | Rust (low) | Missing rustdoc on `dutch_play`. | Added doc comments. |
+| T36 (re-review) SP-1 | Spec (medium) | Offload loop ran with empty Blitz pile. | Guarded with `blitz_top.is_some()`. |
+
+## Addressed in ticket 37 review pass
+
+No findings.
+
 ## Addressed in ticket 34 re-review
 
 | ID | Axis | Finding | Resolution |

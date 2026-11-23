@@ -14,7 +14,7 @@ Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect
 | `crates/protocol` | JSON request/response DTOs shared by server and clients |
 | `crates/server` | Axum HTTP server, in-memory registry, runtime configuration, tracing |
 | `crates/test-client` | Print-only CLI client that joins the server-configured lobby, starts it, and polls public state |
-| `crates/bot` | Automated bot clients (`bot-simple`, `bot-template`) for training and play-testing |
+| `crates/bot` | Automated bot clients (`bot-simple`, `bot-mid`, `bot-template`) for training and play-testing |
 
 ## Run
 
@@ -172,7 +172,7 @@ prints public state. It never submits gameplay actions. The old `--create`, `--j
 
 ## Bots
 
-Two automated clients live in `crates/bot` and reuse the same lobby/start flow as
+Three automated clients live in `crates/bot` and reuse the same lobby/start flow as
 the test client. Start the server with a matching `--players` count (e.g. 2 humans
 plus 2 bots means `--players 4`).
 
@@ -182,11 +182,16 @@ plus 2 bots means `--players 4`).
 cargo run -p dutch-blitz-bot --bin bot-simple -- \
   --server http://127.0.0.1:8080 --name Bot1 --apm 30 --jitter-pct 50
 
+# Mid-heuristic bot: offloads Blitz cards to post piles before dealing and
+# prefers Dutch plays that empty a post pile (triggering a Blitz refill).
+cargo run -p dutch-blitz-bot --bin bot-mid -- \
+  --server http://127.0.0.1:8080 --name Bot2 --apm 30 --jitter-pct 50
+
 # Template bot: identical behaviour, but the policy is a no-op that falls back to
 # the simple policy. Replace `model_decision` in crates/bot/src/policy.rs with a
 # real inference call to drive the game from a model.
 cargo run -p dutch-blitz-bot --bin bot-template -- \
-  --server http://127.0.0.1:8080 --name Bot2 --apm 30
+  --server http://127.0.0.1:8080 --name Bot3 --apm 30
 ```
 
 Shared flags: `--server`, `--name` (required), `--join-id`, `--poll-ms` (default
@@ -207,6 +212,11 @@ The simple policy scans accessible cards in the order Blitz top, Post Piles 0..N
 Wood top. When no Dutch play exists it deals wood (if the hand is non-empty),
 recycles the hand (if wood remains), and only as a last resort moves a card to a
 Post Pile when that exposes a card playable to a Dutch Pile.
+
+The mid policy adds blitz offloads (shedding a Blitz card onto a post pile before
+dealing) and a post-empty preference (preferring Dutch plays that empty a post
+pile to trigger a Blitz refill, and chaining plays whose exposed card is itself
+playable).
 
 ## Checks
 

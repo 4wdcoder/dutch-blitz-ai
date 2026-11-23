@@ -828,6 +828,11 @@ the game moving. The model call site is the single `model_decision` function in
 `crates/bot/src/policy.rs`; replacing its body with inference is the only change
 needed to drive the game from a neural network.
 
+In addition to `SimplePolicy`, a `MidPolicy` is provided (`crates/bot/src/bin/bot-mid`):
+it offloads Blitz cards to post piles before dealing and prefers Dutch plays that
+empty a post pile (triggering a Blitz refill), with chaining and post-empty
+ordering. Both policies share the same runner and lobby/start flow.
+
 The runner repeats the start barrier and play loop round after round: when a
 round ends it re-registers for the next barrier and plays again, exiting 0 only
 when the game finishes (or after `--rounds N` completed rounds).
