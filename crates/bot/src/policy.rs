@@ -510,6 +510,33 @@ impl Policy for NoopPolicy {
     }
 }
 
+/// A policy that chooses uniformly among the candidate actions.
+#[derive(Debug)]
+pub struct RandomPolicy {
+    rng: rand::rngs::StdRng,
+}
+
+impl RandomPolicy {
+    /// Creates a deterministic random policy from `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self {
+            rng: rand::SeedableRng::seed_from_u64(seed),
+        }
+    }
+}
+
+impl Policy for RandomPolicy {
+    fn choose(&mut self, obs: &Observation) -> Option<GameAction> {
+        use rand::Rng;
+        if obs.candidates.is_empty() {
+            return None;
+        }
+        let index = self.rng.gen_range(0..obs.candidates.len());
+        Some(obs.candidates[index].action.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,5 +988,69 @@ mod tests {
             policy.choose(&obs),
             Some(GameAction::PlayToDutch { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod random_policy_tests {
+    use super::{Observation, Policy, RandomPolicy};
+    use dutch_blitz_protocol::{GameAction, GamePhase, PublicGameView};
+
+    fn candidate(action: GameAction) -> super::Candidate {
+        super::Candidate {
+            action,
+            label: "c".to_string(),
+        }
+    }
+
+    #[test]
+    fn random_policy_returns_none_for_empty_candidates() {
+        let mut view = PublicGameView::waiting("g", 75);
+        view.phase = GamePhase::InProgress;
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: Vec::new(),
+        };
+        let mut policy = RandomPolicy::new(1);
+        assert!(policy.choose(&obs).is_none());
+    }
+
+    #[test]
+    fn random_policy_chooses_a_listed_candidate() {
+        let mut view = PublicGameView::waiting("g", 75);
+        view.phase = GamePhase::InProgress;
+        let candidates = vec![
+            candidate(GameAction::DealWood),
+            candidate(GameAction::RecycleHand),
+        ];
+        let obs = Observation {
+            you: "p1".to_string(),
+            view,
+            candidates: candidates.clone(),
+        };
+        let mut policy = RandomPolicy::new(42);
+        let chosen = policy.choose(&obs).expect("choice");
+        assert!(candidates.iter().any(|c| c.action == chosen));
+    }
+
+    #[test]
+    fn random_policy_is_deterministic_for_a_seed() {
+        let mut view = PublicGameView::waiting("g", 75);
+        view.phase = GamePhase::InProgress;
+        let candidates = vec![
+            candidate(GameAction::DealWood),
+            candidate(GameAction::RecycleHand),
+        ];
+        let obs = Observation {
+            you: "p1".to_string(),
+            view: view.clone(),
+            candidates: candidates.clone(),
+        };
+        let mut a = RandomPolicy::new(7);
+        let mut b = RandomPolicy::new(7);
+        let first = a.choose(&obs).unwrap();
+        let second = b.choose(&obs).unwrap();
+        assert_eq!(first, second);
     }
 }

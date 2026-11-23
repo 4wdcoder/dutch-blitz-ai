@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod cli;
+pub mod ml1;
 pub mod pacing;
 pub mod policy;
 pub mod render;

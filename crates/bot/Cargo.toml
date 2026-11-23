@@ -8,13 +8,25 @@ publish.workspace = true
 
 [dependencies]
 clap = { workspace = true }
+dutch-blitz-core = { path = "../core" }
+dutch-blitz-ml = { path = "../ml" }
 dutch-blitz-protocol = { path = "../protocol" }
-serde = { workspace = true }
+dutch-blitz-server = { path = "../server" }
 rand = "0.8"
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-uuid = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
 ureq = { version = "2.12" }
+uuid = { workspace = true }
+
+[[bin]]
+name = "bot-ml1"
+path = "src/bin/bot-ml1.rs"
+
+[[bin]]
+name = "collect"
+path = "src/bin/collect.rs"
 
 [dev-dependencies]
 axum = { workspace = true }
