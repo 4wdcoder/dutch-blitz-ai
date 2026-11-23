@@ -2,5 +2,6 @@
 
 pub mod card_encoder;
 pub mod schema;
+pub mod snapshot;
 pub mod state_encoder;
 pub mod validation;
