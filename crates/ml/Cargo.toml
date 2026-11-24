@@ -23,3 +23,7 @@ workspace = true
 [[bin]]
 name = "build-dataset"
 path = "src/bin/build-dataset.rs"
+
+[[bin]]
+name = "train-autoencoder"
+path = "src/bin/train-autoencoder.rs"
