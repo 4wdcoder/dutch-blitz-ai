@@ -13,8 +13,12 @@ pub use integrity::{
     check_split_nonempty, check_vector_lengths, IntegrityError,
 };
 pub use integrity::{check_dataset as check_integrity, check_dataset as validate_dataset};
+pub use loader::{
+    load_shard, load_shards, load_split, Batch, BatchIter, Batcher, DatasetSplit, Epochs, Sample,
+    Shards, Split,
+};
 pub use split::{split, split_game_ids, split_game_ids_str, split_games, GameSplit};
 pub use store::{
-    read_jsonl, write_jsonl, CompactRecord, DatasetManifest, DatasetRecord, DatasetSample, Sample,
+    read_jsonl, write_jsonl, CompactRecord, DatasetManifest, DatasetRecord, DatasetSample,
     ShardRecord, SplitGameIds, SplitSampleCounts, TrainingSample,
 };

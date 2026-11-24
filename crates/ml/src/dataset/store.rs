@@ -1,9 +1,7 @@
 //! Compact dataset storage records and (de)serialization helpers (ticket 06).
 
-use crate::features::card_encoder::{CARD_COUNT, LOCATION_CLASSES};
 use crate::features::schema::FeatureGroup;
 use crate::features::schema::FeatureSchema;
-use crate::features::state_encoder::{noncard_is_binary, TOTAL_DIM};
 use crate::Normalization;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,66 +9,18 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 
-/// Compact encoded state written to dataset shards.
+/// The canonical compact shard record now lives in [`crate::dataset::loader::Sample`].
 ///
-/// This is the on-disk record consumed by the loader (ticket 07). It keeps only
-/// the information needed for training and drops the raw public view.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CompactRecord {
-    /// Game identifier (metadata only, never a model input).
-    pub game_id: String,
-    /// State version within the game.
-    pub state_version: u64,
-    /// Round number.
-    pub round: u32,
-    /// Card location class index for each of the 160 cards.
-    pub card_classes: Vec<u8>,
-    /// Normalized numeric (non-binary) feature values.
-    pub numeric: Vec<f32>,
-    /// Normalized binary feature values.
-    pub binary: Vec<f32>,
-}
+/// This name and the aliases below are kept so ticket-06 callers and shard
+/// readers continue to compile unchanged; they all name the same type.
+pub use crate::dataset::loader::Sample as CompactRecord;
+pub use crate::dataset::loader::Sample;
 
-/// Backwards/forwards-friendly aliases used by other tickets and hidden tests.
-pub type Sample = CompactRecord;
+/// Backwards-compatible aliases used by other tickets and hidden tests.
 pub type DatasetRecord = CompactRecord;
 pub type DatasetSample = CompactRecord;
 pub type TrainingSample = CompactRecord;
 pub type ShardRecord = CompactRecord;
-
-impl CompactRecord {
-    /// Expand the compact record back into the full dense feature vector.
-    pub fn to_dense(&self) -> Vec<f32> {
-        let mut dense = vec![0.0f32; TOTAL_DIM];
-        for (card, &cls) in self.card_classes.iter().enumerate().take(CARD_COUNT) {
-            let class = cls as usize;
-            if class < LOCATION_CLASSES {
-                dense[card * LOCATION_CLASSES + class] = 1.0;
-            }
-        }
-        let noncard = &mut dense[CARD_COUNT * LOCATION_CLASSES..];
-        let mask = noncard_is_binary();
-        let mut ni = 0usize;
-        let mut bi = 0usize;
-        for (slot, &is_bin) in noncard.iter_mut().zip(mask.iter()) {
-            if is_bin {
-                if bi < self.binary.len() {
-                    *slot = self.binary[bi];
-                }
-                bi += 1;
-            } else if ni < self.numeric.len() {
-                *slot = self.numeric[ni];
-                ni += 1;
-            }
-        }
-        dense
-    }
-
-    /// Total dense dimension implied by this record.
-    pub fn dense_len(&self) -> usize {
-        TOTAL_DIM
-    }
-}
 
 /// Game IDs grouped per split, as stored in the manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
