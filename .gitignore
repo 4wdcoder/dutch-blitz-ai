@@ -1,4 +1,5 @@
 /data/
+/artifacts/
 /target/
 /logs/
 /graphify-out/

@@ -22,13 +22,16 @@ use thiserror::Error;
 
 use crate::dataset::loader::{Batcher, Split, INPUT_DIM};
 use crate::dataset::store::DatasetManifest;
-use crate::features::schema::FeatureSchema;
+use crate::features::schema::{FeatureGroup, FeatureSchema};
+use crate::features::state_encoder::Normalization;
 use crate::model::autoencoder::{
     composite_loss, cpu_device, Autoencoder, AutoencoderConfig, AutoencoderConfigError,
     LossBreakdown, LossWeights,
 };
 
-use super::eval::{batch_input, evaluate, LossAccumulator, LossMetrics, LossValues};
+use super::eval::{
+    batch_input, evaluate, LossAccumulator, LossMetrics, LossValues, TestMetricSummary,
+};
 
 /// Burnpack file holding the most recent epoch's weights.
 pub const LAST_CHECKPOINT: &str = "last.bpk";
@@ -51,6 +54,8 @@ pub const MANIFEST_FILE: &str = "manifest.json";
 
 /// Marker for the artifact layout written by this runner.
 pub const ARTIFACT_VERSION: &str = "ml-train-artifact-v1";
+/// Architecture / model version recorded in every new manifest.
+pub const MODEL_VERSION: &str = "ml-autoencoder-v1";
 
 /// Errors from configuring or running training.
 #[derive(Debug, Error)]
@@ -306,6 +311,18 @@ impl EpochMetric {
 pub struct RunManifest {
     /// Artifact layout marker.
     pub artifact_version: String,
+    /// Architecture / model version. Absent in ticket-09 manifests.
+    #[serde(default)]
+    pub model_version: String,
+    /// Normalization parameters used to encode the dataset.
+    #[serde(default)]
+    pub normalization: Normalization,
+    /// Offsets and lengths of the dense feature groups.
+    #[serde(default)]
+    pub group_offsets: Vec<FeatureGroup>,
+    /// Summary of the test-split evaluation added by the `evaluate` binary.
+    #[serde(default)]
+    pub test_metrics: Option<TestMetricSummary>,
     /// Dataset id from the dataset manifest (or the directory name).
     pub dataset_id: String,
     /// Feature schema version used for training.
@@ -353,8 +370,9 @@ pub struct TrainReport {
     pub last_validation: LossMetrics,
 }
 
-/// Read the dataset id and schema version, rejecting incompatible schemas.
-fn dataset_identity(dir: &Path) -> Result<(String, String), TrainError> {
+/// Read the dataset id, schema version, and normalization, rejecting
+/// incompatible schemas.
+fn dataset_identity(dir: &Path) -> Result<(String, String, Normalization), TrainError> {
     let path = dir.join(MANIFEST_FILE);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -363,7 +381,11 @@ fn dataset_identity(dir: &Path) -> Result<(String, String), TrainError> {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| dir.display().to_string());
-            return Ok((id, FeatureSchema::VERSION.to_owned()));
+            return Ok((
+                id,
+                FeatureSchema::VERSION.to_owned(),
+                Normalization::default(),
+            ));
         }
         Err(err) => return Err(TrainError::io(&path, err)),
     };
@@ -383,7 +405,11 @@ fn dataset_identity(dir: &Path) -> Result<(String, String), TrainError> {
             manifest.dataset_id, manifest.dimension, INPUT_DIM
         )));
     }
-    Ok((manifest.dataset_id, manifest.feature_schema_version))
+    Ok((
+        manifest.dataset_id,
+        manifest.feature_schema_version,
+        manifest.normalization,
+    ))
 }
 
 /// Save model weights in Burn's native Burnpack format.
@@ -472,7 +498,7 @@ pub fn train_autoencoder(config: &TrainingConfig) -> Result<TrainReport, TrainEr
             "the validation split is empty".to_owned(),
         ));
     }
-    let (dataset_id, schema_version) = dataset_identity(&config.dataset)?;
+    let (dataset_id, schema_version, normalization) = dataset_identity(&config.dataset)?;
     let arch = model_config(config)?;
 
     fs::create_dir_all(&config.out).map_err(|err| TrainError::io(&config.out, err))?;
@@ -580,6 +606,10 @@ pub fn train_autoencoder(config: &TrainingConfig) -> Result<TrainReport, TrainEr
     write_json(&config.out.join(CONFIG_FILE), config)?;
     let manifest = RunManifest {
         artifact_version: ARTIFACT_VERSION.to_owned(),
+        model_version: MODEL_VERSION.to_owned(),
+        normalization,
+        group_offsets: FeatureSchema::v1().groups,
+        test_metrics: None,
         dataset_id: dataset_id.clone(),
         feature_schema_version: schema_version.clone(),
         input_dim: INPUT_DIM,
