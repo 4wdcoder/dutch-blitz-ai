@@ -227,3 +227,19 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+### Dataset audit
+
+The Rust checks above are data-independent. To verify a collected dataset
+against feature schema v1 — including an independent re-derivation of every
+encoded feature from the raw game views — use the Python audit tool:
+
+```sh
+python3 tools/audit_dataset.py \
+  --raw data/raw/smoke-001 \
+  --dataset data/dataset/smoke-001 \
+  --rerun data/dataset/smoke-001-rerun   # optional determinism check
+```
+
+See [tools/README.md](tools/README.md) for the full procedure, pass criteria,
+and expected non-failures.
