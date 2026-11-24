@@ -95,6 +95,19 @@ struct Seat {
     policy_name: String,
 }
 
+/// Hidden Blitz card IDs are only exposed by the server in debug builds, and
+/// the collector never records them. This shim exists solely so the debug-only
+/// leak-check test can inspect them; release builds get no hidden-card access.
+#[cfg(debug_assertions)]
+fn hidden_ids_for_leak_check(slot: &GameSlot) -> Vec<String> {
+    slot.hidden_blitz_card_ids()
+}
+
+#[cfg(not(debug_assertions))]
+fn hidden_ids_for_leak_check(_slot: &GameSlot) -> Vec<String> {
+    Vec::new()
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
@@ -198,7 +211,7 @@ async fn run_game(
 
     let mut view = start_round(&slot, &seats).await;
     if view.phase == GamePhase::Finished {
-        let hidden = slot.hidden_blitz_card_ids();
+        let hidden = hidden_ids_for_leak_check(&slot);
         push_game_end(&mut records, &game_id, seed, &slot);
         return (records, hidden);
     }
@@ -289,7 +302,7 @@ async fn run_game(
         view = after_view;
     }
 
-    let hidden = slot.hidden_blitz_card_ids();
+    let hidden = hidden_ids_for_leak_check(&slot);
     push_game_end(&mut records, &game_id, seed, &slot);
     (records, hidden)
 }
@@ -375,6 +388,8 @@ mod tests {
             .collect()
     }
 
+    // Hidden IDs are unavailable in release builds, so this check is debug-only.
+    #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn collector_records_do_not_contain_hidden_ids() {
         let (records, hidden) = run_game(7, 2, 2, &["simple", "mid"]).await;
