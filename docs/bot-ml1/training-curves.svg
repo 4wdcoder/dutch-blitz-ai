@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="838" height="1130" viewBox="0 0 838 1130">
+<rect x="0" y="0" width="838" height="1130" fill="#ffffff"/>
+<text x="22.00" y="28.00" font-family="monospace" font-size="18" fill="#222222" text-anchor="start" font-weight="bold">Training curves</text>
+<text x="22.00" y="44.00" font-family="monospace" font-size="11" fill="#666666" text-anchor="start">2 run(s); x-axis = epoch index</text>
+<rect x="22" y="52" width="390" height="230" rx="4" fill="#fafafa" stroke="#cccccc"/>
+<text x="32.00" y="70.00" font-family="monospace" font-size="12" fill="#222222" text-anchor="start" font-weight="bold">Total loss (train/val)</text>
+<line x1="68.00" y1="252.00" x2="400.00" y2="252.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="68.00" y1="82.00" x2="68.00" y2="252.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="68.00" y1="252.00" x2="68.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="68.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">-0.04</text>
+<line x1="151.00" y1="252.00" x2="151.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="151.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.23</text>
+<line x1="234.00" y1="252.00" x2="234.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="234.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.5</text>
+<line x1="317.00" y1="252.00" x2="317.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="317.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.77</text>
+<line x1="400.00" y1="252.00" x2="400.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="400.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">1.04</text>
+<line x1="65.00" y1="252.00" x2="68.00" y2="252.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="255.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">1.42575</text>
+<line x1="65.00" y1="209.50" x2="68.00" y2="209.50" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="212.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">2.04917</text>
+<line x1="65.00" y1="167.00" x2="68.00" y2="167.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="170.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">2.6726</text>
+<line x1="65.00" y1="124.50" x2="68.00" y2="124.50" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="127.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">3.29603</text>
+<line x1="65.00" y1="82.00" x2="68.00" y2="82.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="85.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">3.91946</text>
+<polyline points="80.30,91.11 387.70,189.21" fill="none" stroke="#1f77b4" stroke-width="1.7"/>
+<polyline points="80.30,135.34 387.70,242.89" fill="none" stroke="#1f77b4" stroke-width="1.7" stroke-dasharray="6 4"/>
+<rect x="426" y="52" width="390" height="230" rx="4" fill="#fafafa" stroke="#cccccc"/>
+<text x="436.00" y="70.00" font-family="monospace" font-size="12" fill="#222222" text-anchor="start" font-weight="bold">Card loss</text>
+<line x1="472.00" y1="252.00" x2="804.00" y2="252.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="472.00" y1="82.00" x2="472.00" y2="252.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="472.00" y1="252.00" x2="472.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="472.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">-0.04</text>
+<line x1="555.00" y1="252.00" x2="555.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="555.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.23</text>
+<line x1="638.00" y1="252.00" x2="638.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="638.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.5</text>
+<line x1="721.00" y1="252.00" x2="721.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="721.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.77</text>
+<line x1="804.00" y1="252.00" x2="804.00" y2="255.00" stroke="#999999" stroke-width="1.0"/>
+<text x="804.00" y="266.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">1.04</text>
+<line x1="469.00" y1="252.00" x2="472.00" y2="252.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="255.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.922991</text>
+<line x1="469.00" y1="209.50" x2="472.00" y2="209.50" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="212.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">1.4631</text>
+<line x1="469.00" y1="167.00" x2="472.00" y2="167.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="170.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">2.00321</text>
+<line x1="469.00" y1="124.50" x2="472.00" y2="124.50" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="127.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">2.54332</text>
+<line x1="469.00" y1="82.00" x2="472.00" y2="82.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="85.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">3.08343</text>
+<polyline points="484.30,91.11 791.70,200.39" fill="none" stroke="#1f77b4" stroke-width="1.7"/>
+<polyline points="484.30,128.50 791.70,242.89" fill="none" stroke="#1f77b4" stroke-width="1.7" stroke-dasharray="6 4"/>
+<rect x="22" y="296" width="390" height="230" rx="4" fill="#fafafa" stroke="#cccccc"/>
+<text x="32.00" y="314.00" font-family="monospace" font-size="12" fill="#222222" text-anchor="start" font-weight="bold">Binary loss</text>
+<line x1="68.00" y1="496.00" x2="400.00" y2="496.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="68.00" y1="326.00" x2="68.00" y2="496.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="68.00" y1="496.00" x2="68.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="68.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">-0.04</text>
+<line x1="151.00" y1="496.00" x2="151.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="151.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.23</text>
+<line x1="234.00" y1="496.00" x2="234.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="234.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.5</text>
+<line x1="317.00" y1="496.00" x2="317.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="317.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.77</text>
+<line x1="400.00" y1="496.00" x2="400.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="400.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">1.04</text>
+<line x1="65.00" y1="496.00" x2="68.00" y2="496.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="499.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.422513</text>
+<line x1="65.00" y1="453.50" x2="68.00" y2="453.50" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="456.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.487774</text>
+<line x1="65.00" y1="411.00" x2="68.00" y2="411.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="414.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.553034</text>
+<line x1="65.00" y1="368.50" x2="68.00" y2="368.50" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="371.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.618294</text>
+<line x1="65.00" y1="326.00" x2="68.00" y2="326.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="329.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.683554</text>
+<polyline points="80.30,335.11 387.70,450.76" fill="none" stroke="#1f77b4" stroke-width="1.7"/>
+<polyline points="80.30,395.91 387.70,486.89" fill="none" stroke="#1f77b4" stroke-width="1.7" stroke-dasharray="6 4"/>
+<rect x="426" y="296" width="390" height="230" rx="4" fill="#fafafa" stroke="#cccccc"/>
+<text x="436.00" y="314.00" font-family="monospace" font-size="12" fill="#222222" text-anchor="start" font-weight="bold">Numeric loss</text>
+<line x1="472.00" y1="496.00" x2="804.00" y2="496.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="472.00" y1="326.00" x2="472.00" y2="496.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="472.00" y1="496.00" x2="472.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="472.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">-0.04</text>
+<line x1="555.00" y1="496.00" x2="555.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="555.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.23</text>
+<line x1="638.00" y1="496.00" x2="638.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="638.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.5</text>
+<line x1="721.00" y1="496.00" x2="721.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="721.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.77</text>
+<line x1="804.00" y1="496.00" x2="804.00" y2="499.00" stroke="#999999" stroke-width="1.0"/>
+<text x="804.00" y="510.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">1.04</text>
+<line x1="469.00" y1="496.00" x2="472.00" y2="496.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="499.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.0558535</text>
+<line x1="469.00" y1="453.50" x2="472.00" y2="453.50" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="456.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.113999</text>
+<line x1="469.00" y1="411.00" x2="472.00" y2="411.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="414.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.172145</text>
+<line x1="469.00" y1="368.50" x2="472.00" y2="368.50" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="371.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.23029</text>
+<line x1="469.00" y1="326.00" x2="472.00" y2="326.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="329.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.288436</text>
+<polyline points="484.30,428.20 791.70,335.11" fill="none" stroke="#1f77b4" stroke-width="1.7"/>
+<polyline points="484.30,486.89 791.70,475.35" fill="none" stroke="#1f77b4" stroke-width="1.7" stroke-dasharray="6 4"/>
+<rect x="22" y="540" width="390" height="230" rx="4" fill="#fafafa" stroke="#cccccc"/>
+<text x="32.00" y="558.00" font-family="monospace" font-size="12" fill="#222222" text-anchor="start" font-weight="bold">Policy NLL</text>
+<line x1="68.00" y1="740.00" x2="400.00" y2="740.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="68.00" y1="570.00" x2="68.00" y2="740.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="68.00" y1="740.00" x2="68.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="68.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">-0.04</text>
+<line x1="151.00" y1="740.00" x2="151.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="151.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.23</text>
+<line x1="234.00" y1="740.00" x2="234.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="234.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.5</text>
+<line x1="317.00" y1="740.00" x2="317.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="317.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.77</text>
+<line x1="400.00" y1="740.00" x2="400.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="400.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">1.04</text>
+<line x1="65.00" y1="740.00" x2="68.00" y2="740.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="743.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.0649458</text>
+<line x1="65.00" y1="697.50" x2="68.00" y2="697.50" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="700.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.0823382</text>
+<line x1="65.00" y1="655.00" x2="68.00" y2="655.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="658.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.0997306</text>
+<line x1="65.00" y1="612.50" x2="68.00" y2="612.50" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="615.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.117123</text>
+<line x1="65.00" y1="570.00" x2="68.00" y2="570.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="573.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.134515</text>
+<polyline points="80.30,579.11 387.70,730.89" fill="none" stroke="#ff7f0e" stroke-width="1.7"/>
+<polyline points="80.30,581.99 387.70,721.63" fill="none" stroke="#ff7f0e" stroke-width="1.7" stroke-dasharray="6 4"/>
+<rect x="426" y="540" width="390" height="230" rx="4" fill="#fafafa" stroke="#cccccc"/>
+<text x="436.00" y="558.00" font-family="monospace" font-size="12" fill="#222222" text-anchor="start" font-weight="bold">Policy accuracy vs random baseline</text>
+<line x1="472.00" y1="740.00" x2="804.00" y2="740.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="472.00" y1="570.00" x2="472.00" y2="740.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="472.00" y1="740.00" x2="472.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="472.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">-0.04</text>
+<line x1="555.00" y1="740.00" x2="555.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="555.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.23</text>
+<line x1="638.00" y1="740.00" x2="638.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="638.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.5</text>
+<line x1="721.00" y1="740.00" x2="721.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="721.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.77</text>
+<line x1="804.00" y1="740.00" x2="804.00" y2="743.00" stroke="#999999" stroke-width="1.0"/>
+<text x="804.00" y="754.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">1.04</text>
+<line x1="469.00" y1="740.00" x2="472.00" y2="740.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="743.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.700488</text>
+<line x1="469.00" y1="697.50" x2="472.00" y2="697.50" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="700.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.775162</text>
+<line x1="469.00" y1="655.00" x2="472.00" y2="655.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="658.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.849836</text>
+<line x1="469.00" y1="612.50" x2="472.00" y2="612.50" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="615.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.92451</text>
+<line x1="469.00" y1="570.00" x2="472.00" y2="570.00" stroke="#999999" stroke-width="1.0"/>
+<text x="467.00" y="573.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.999184</text>
+<polyline points="484.30,586.01 791.70,579.11" fill="none" stroke="#ff7f0e" stroke-width="1.7"/>
+<polyline points="484.30,592.83 791.70,583.27" fill="none" stroke="#ff7f0e" stroke-width="1.7" stroke-dasharray="6 4"/>
+<polyline points="484.30,730.89 791.70,730.89" fill="none" stroke="#ff7f0e" stroke-width="1.7" stroke-dasharray="2 3"/>
+<polyline points="484.30,730.54 791.70,730.54" fill="none" stroke="#ff7f0e" stroke-width="1.7" stroke-dasharray="6 3 2 3"/>
+<rect x="22" y="784" width="390" height="230" rx="4" fill="#fafafa" stroke="#cccccc"/>
+<text x="32.00" y="802.00" font-family="monospace" font-size="12" fill="#222222" text-anchor="start" font-weight="bold">Learning rate</text>
+<line x1="68.00" y1="984.00" x2="400.00" y2="984.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="68.00" y1="814.00" x2="68.00" y2="984.00" stroke="#999999" stroke-width="1.0"/>
+<line x1="68.00" y1="984.00" x2="68.00" y2="987.00" stroke="#999999" stroke-width="1.0"/>
+<text x="68.00" y="998.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">-0.04</text>
+<line x1="151.00" y1="984.00" x2="151.00" y2="987.00" stroke="#999999" stroke-width="1.0"/>
+<text x="151.00" y="998.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.23</text>
+<line x1="234.00" y1="984.00" x2="234.00" y2="987.00" stroke="#999999" stroke-width="1.0"/>
+<text x="234.00" y="998.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.5</text>
+<line x1="317.00" y1="984.00" x2="317.00" y2="987.00" stroke="#999999" stroke-width="1.0"/>
+<text x="317.00" y="998.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">0.77</text>
+<line x1="400.00" y1="984.00" x2="400.00" y2="987.00" stroke="#999999" stroke-width="1.0"/>
+<text x="400.00" y="998.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="middle">1.04</text>
+<line x1="65.00" y1="984.00" x2="68.00" y2="984.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="987.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.0009</text>
+<line x1="65.00" y1="941.50" x2="68.00" y2="941.50" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="944.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.00095</text>
+<line x1="65.00" y1="899.00" x2="68.00" y2="899.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="902.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.001</text>
+<line x1="65.00" y1="856.50" x2="68.00" y2="856.50" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="859.50" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.00105</text>
+<line x1="65.00" y1="814.00" x2="68.00" y2="814.00" stroke="#999999" stroke-width="1.0"/>
+<text x="63.00" y="817.00" font-family="monospace" font-size="9" fill="#666666" text-anchor="end">0.0011</text>
+<polyline points="80.30,899.00 387.70,899.00" fill="none" stroke="#1f77b4" stroke-width="1.7"/>
+<polyline points="80.30,899.00 387.70,899.00" fill="none" stroke="#ff7f0e" stroke-width="1.7"/>
+<text x="22.00" y="1044.00" font-family="monospace" font-size="12" fill="#222222" text-anchor="start" font-weight="bold">Legend</text>
+<text x="22.00" y="1060.00" font-family="monospace" font-size="10" fill="#666666" text-anchor="start">solid = train, dashed = validation, dotted = random baseline</text>
+<line x1="22.00" y1="1075.00" x2="44.00" y2="1075.00" stroke="#1f77b4" stroke-width="2"/>
+<text x="50.00" y="1078.00" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">ae-z16</text>
+<line x1="22.00" y1="1091.00" x2="44.00" y2="1091.00" stroke="#ff7f0e" stroke-width="2"/>
+<text x="50.00" y="1094.00" font-family="monospace" font-size="11" fill="#222222" text-anchor="start">policy</text>
+</svg>

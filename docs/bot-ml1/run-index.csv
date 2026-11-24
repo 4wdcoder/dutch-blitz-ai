@@ -1,0 +1,3 @@
+date,label,run_dir,flavor,seed,key_config,best_epoch,best_val,last_val
+2026-11-24,ae-z16,artifacts/smoke-001-z16,autoencoder,42,epochs=2;batch_size=2048;learning_rate=0.001;latent_dim=16,1,total=1.55934;card=1.03873;binary=0.436498;numeric=0.0841118,total=1.55934;card=1.03873;binary=0.436498;numeric=0.0841118
+2026-11-24,policy,artifacts/policy-smoke-001,policy,42,epochs=2;batch_size=64;learning_rate=0.001;latent_dim=16;head_hidden=[32];freeze_encoder=false,1,nll=0.0724622;accuracy=0.975866;random_baseline=0.717104,nll=0.0724622;accuracy=0.975866;random_baseline=0.717104

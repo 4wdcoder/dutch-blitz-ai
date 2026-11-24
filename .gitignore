@@ -5,3 +5,4 @@
 /graphify-out/
 *.log
 .DS_Store
+__pycache__/

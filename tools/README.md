@@ -147,3 +147,79 @@ The constants at the top of `tools/audit_dataset.py` mirror
 v2 is introduced, add a v2 profile (or update the constants and the
 re-derivation functions) in the same change that introduces the new schema, so
 the audit does not silently check the wrong layout.
+
+# Training curves
+
+`plot_training.py` renders per-epoch training curves for one or more artifact
+runs and keeps a tracked index of runs. Training writes telemetry to the
+gitignored `artifacts/<run>/metrics.jsonl`; the SVG and the committed index are
+what survive an `artifacts/` cleanup.
+
+The tool is **standard library only** — matplotlib is not installed and this
+repo's Python tooling is deliberately pip-free. The SVG (axes, polylines, ticks,
+legend) is emitted directly, so any browser or GitHub can render it. It also
+writes a tidy CSV for gnuplot/Excel.
+
+Like the dataset audit tool, it is intentionally **not part of `./scripts/check.sh`**:
+it needs run data on disk. Run the Rust checks separately, and run its own tests
+with `python3 tools/test_plot_training.py`.
+
+## When to run it
+
+- After a training run finishes, to see whether loss/NLL actually went down.
+- When comparing runs (latent widths, seeds, policies) before deleting
+  `artifacts/`, so the result is recorded in the tracked index.
+- Whenever metrics, manifests, or config fields change, to confirm the tool
+  still reads them (its tests cover both flavors).
+
+## Usage
+
+Autoencoder and policy runs can be overlaid in one image. The flavor is detected
+from the metric shape (`train.card` vs `train.overall`), and panels that do not
+apply to a run are skipped. The part after `:` is the legend label; without it
+the directory name is used.
+
+```sh
+python3 tools/plot_training.py \
+  --run artifacts/smoke-001-z16:ae-z16 \
+  --run artifacts/policy-smoke-001:policy \
+  --out docs/bot-ml1/training-curves.svg \
+  --csv /tmp/curves.csv \
+  --index docs/bot-ml1/run-index.csv
+```
+
+One run, no CSV or index:
+
+```sh
+python3 tools/plot_training.py --run artifacts/smoke-001-z16 --out /tmp/curves.svg
+```
+
+Re-running with the same inputs is byte-identical:
+
+```sh
+python3 tools/plot_training.py --run artifacts/smoke-001-z16 --out /tmp/a.svg
+python3 tools/plot_training.py --run artifacts/smoke-001-z16 --out /tmp/b.svg
+cmp /tmp/a.svg /tmp/b.svg
+```
+
+`--run DIR[:LABEL]` is repeatable. `--out PATH.svg` is required. Optional
+`--csv PATH` writes `run,flavor,epoch,series,value` rows. Optional
+`--index PATH` appends one row per run (date, label, run directory, flavor,
+seed, key config values, best epoch, best and final validation metrics) — it
+creates the header if needed and skips identical rows; `--force` re-appends them.
+
+## Panels and determinism
+
+Panels: total loss (train/val), card/binary/numeric losses (autoencoder), policy
+NLL (train/val), policy accuracy against `random_baseline`, and learning rate.
+The x axis is the zero-based epoch index. Solid lines are train, dashed are
+validation, dotted/dash-dot are the random baseline; the legend lists run labels.
+
+The SVG contains no timestamps, UUIDs, or absolute paths, and runs are ordered
+by label, so identical inputs always produce byte-identical files. An empty or
+single-epoch series is rendered safely (no divide-by-zero), and malformed or
+missing `metrics.jsonl` exits non-zero with the file name and line number.
+
+Run `python3 tools/plot_training.py --help` for the argument list and
+`python3 tools/test_plot_training.py` for the seven unit tests (they use
+temporary directories and need no artifacts).
