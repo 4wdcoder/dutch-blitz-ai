@@ -4,6 +4,7 @@ pub mod artifact;
 pub mod eval;
 pub mod policy;
 pub mod runner;
+pub mod selfplay;
 
 pub use eval::{
     batch_input, evaluate, evaluate_detailed, export_latents, tensor_f32_data, LatentRow,
@@ -39,4 +40,13 @@ pub use policy::{
     POLICY_BEST_CHECKPOINT, POLICY_BEST_OPTIMIZER, POLICY_CONFIG_FILE, POLICY_LAST_CHECKPOINT,
     POLICY_LAST_OPTIMIZER, POLICY_LEGACY_MODEL_CHECKPOINT, POLICY_MANIFEST_FILE,
     POLICY_METRICS_FILE, POLICY_MODEL_CHECKPOINT, POLICY_MODEL_VERSION,
+};
+
+// Ticket 14: experimental self-play fine-tuning. The supervised artifact stays
+// loadable by the same `PolicyArtifact` API; RL provenance lives in `RlManifest`.
+pub use selfplay::{
+    episode_reward, legal_actions, outcome_reward, shaping_delta, train_selfplay, RewardConfig,
+    RlManifest, SelfPlayConfig, SelfPlayError, SelfPlayMetrics, SelfPlayReport, SelfPlayTerminal,
+    SelfPlayTrajectory, SelfPlayTransition, ShapingMode, RL_ALGORITHM, RL_CONFIG_FILE,
+    RL_MANIFEST_FILE, RL_TRAJECTORIES_FILE,
 };

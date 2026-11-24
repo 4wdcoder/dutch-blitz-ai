@@ -488,6 +488,10 @@ pub struct PolicyManifest {
     pub last_checkpoint: String,
     /// Creation time as seconds since the Unix epoch.
     pub created_at_unix_secs: u64,
+    /// Present only for self-play fine-tuned artifacts (ticket 14). Supervised
+    /// manifests omit it and deserialize with `None`, so the field is additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rl: Option<crate::train::selfplay::RlManifest>,
 }
 
 /// Result returned by [`train_policy`].
@@ -894,6 +898,7 @@ pub fn train_policy(config: &PolicyTrainConfig) -> Result<PolicyTrainReport, Pol
         best_checkpoint: POLICY_BEST_CHECKPOINT.to_owned(),
         last_checkpoint: POLICY_LAST_CHECKPOINT.to_owned(),
         created_at_unix_secs: unix_seconds(),
+        rl: None,
     };
     write_json(&config.out.join(POLICY_MANIFEST_FILE), &manifest)?;
 

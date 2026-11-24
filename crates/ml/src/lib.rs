@@ -26,6 +26,13 @@ pub use train::policy::{
     compiled_normalization, validate_compiled_normalization, PolicyArtifact, PolicyArtifactError,
     PolicyTrainConfig, PolicyTrainError, PolicyTrainReport,
 };
+// Ticket 14: `train_selfplay` starts from a supervised artifact and writes a
+// new one. Burn still never crosses the `PolicyArtifact` / `PolicyManifest` API.
+pub use train::selfplay::{
+    train_selfplay, RewardConfig, RlManifest, SelfPlayConfig, SelfPlayError, SelfPlayMetrics,
+    SelfPlayReport, SelfPlayTerminal, SelfPlayTrajectory, SelfPlayTransition, ShapingMode,
+    RL_ALGORITHM,
+};
 
 #[doc(hidden)]
 pub use burn as _burn;

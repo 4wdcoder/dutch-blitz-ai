@@ -32,6 +32,10 @@ path = "src/bin/bench.rs"
 name = "collect"
 path = "src/bin/collect.rs"
 
+[[bin]]
+name = "bench-compare"
+path = "src/bin/bench-compare.rs"
+
 [dev-dependencies]
 axum = { workspace = true }
 dutch-blitz-server = { path = "../server" }

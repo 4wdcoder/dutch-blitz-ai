@@ -25,6 +25,7 @@ use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::ml1::{FallbackMode, Ml1Policy};
 use crate::policy::{self, MidPolicy, Observation, Policy};
 
 /// Opponent family used for the primary series.
@@ -861,10 +862,272 @@ async fn start_round(
     Ok(view)
 }
 
+// ---------------------------------------------------------------------------
+// Ticket 14: supervised vs RL checkpoint comparison.
+//
+// This is additive: `run_benchmark`, `evaluate_gate`, `write_report`, and the
+// `bench` binary are unchanged, so gate semantics and runner output stay as in
+// ticket 13. Comparison runs the same harness twice and evaluates the same
+// gates; the only new logic is a pure delta/verdict over the two reports.
+// ---------------------------------------------------------------------------
+
+/// One checkpoint in a comparison, with the gate it was scored against.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CheckpointEntry {
+    /// `supervised` or `rl`.
+    pub label: String,
+    /// Artifact directory, if a model was loaded (`None` means fallback-only).
+    pub model_dir: Option<PathBuf>,
+    /// The existing spec gate evaluation, unchanged.
+    pub gate: GateEvaluation,
+    /// The primary series the gate was evaluated over.
+    pub primary: SeriesSummary,
+}
+
+/// Pure difference between two gate evaluations.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GateDelta {
+    /// Gate name (`gate1` or `gate2`).
+    pub gate: &'static str,
+    /// Games in the compared series.
+    pub games: u32,
+    /// Whether the supervised checkpoint passed.
+    pub supervised_passed: bool,
+    /// Whether the RL checkpoint passed.
+    pub rl_passed: bool,
+    /// Supervised sole-win rate.
+    pub supervised_win_rate: f64,
+    /// RL sole-win rate.
+    pub rl_win_rate: f64,
+    /// `rl_win_rate - supervised_win_rate`.
+    pub win_rate_delta: f64,
+    /// Supervised average cumulative score.
+    pub supervised_avg_score: f64,
+    /// RL average cumulative score.
+    pub rl_avg_score: f64,
+    /// `rl_avg_score - supervised_avg_score`.
+    pub avg_score_delta: f64,
+}
+
+/// Manual-promotion decision derived from both gates. Promotion is never
+/// performed by this crate — the verdict is advisory only.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PromotionVerdict {
+    /// Gate 1 was not regressed: RL still passes and neither its rate nor its
+    /// score is below the supervised checkpoint.
+    pub gate1_no_regression: bool,
+    /// Gate 2 improved: RL passes the gate and has a strictly higher sole-win
+    /// rate and score than the supervised checkpoint.
+    pub gate2_improved: bool,
+    /// Whether a human may consider promoting the RL artifact.
+    pub promote: bool,
+    /// Actionable explanation of the decision.
+    pub reason: String,
+}
+
+/// Both checkpoints scored against one gate.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GatePair {
+    /// Supervised checkpoint entry.
+    pub supervised: CheckpointEntry,
+    /// Self-play fine-tuned checkpoint entry.
+    pub rl: CheckpointEntry,
+    /// Difference between the two evaluations.
+    pub delta: GateDelta,
+}
+
+/// Full comparison report written by `bench-compare`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ComparisonReport {
+    /// Report format version.
+    pub schema_version: u32,
+    /// Games used for gate 1 (versus `simple`).
+    pub games_simple: u32,
+    /// Games used for gate 2 (versus `mid`).
+    pub games_mid: u32,
+    /// Target score used for every game.
+    pub target_score: u32,
+    /// Base seed used for every series.
+    pub seed: u64,
+    /// Gate 1 (simple) pair.
+    pub gate1: GatePair,
+    /// Gate 2 (mid) pair.
+    pub gate2: GatePair,
+    /// Advisory promotion verdict.
+    pub verdict: PromotionVerdict,
+}
+
+/// Compare two gate evaluations. Pure: no game state, clock, or I/O.
+#[must_use]
+pub fn compare_gates(supervised: &GateEvaluation, rl: &GateEvaluation) -> GateDelta {
+    debug_assert_eq!(supervised.name, rl.name, "comparing different gates");
+    GateDelta {
+        gate: supervised.name,
+        games: rl.games,
+        supervised_passed: supervised.passed,
+        rl_passed: rl.passed,
+        supervised_win_rate: supervised.win_rate,
+        rl_win_rate: rl.win_rate,
+        win_rate_delta: rl.win_rate - supervised.win_rate,
+        supervised_avg_score: supervised.avg_ml_score,
+        rl_avg_score: rl.avg_ml_score,
+        avg_score_delta: rl.avg_ml_score - supervised.avg_ml_score,
+    }
+}
+
+/// Derive the advisory promotion decision. Pure and testable.
+#[must_use]
+pub fn promotion_verdict(gate1: &GateDelta, gate2: &GateDelta) -> PromotionVerdict {
+    let gate1_no_regression = gate1.rl_passed
+        && gate1.rl_win_rate >= gate1.supervised_win_rate
+        && gate1.rl_avg_score >= gate1.supervised_avg_score;
+    // An improving delta is not enough: the RL checkpoint must actually pass
+    // gate 2 (including its >=200-game minimum) before promotion is eligible.
+    let gate2_improved = gate2.rl_passed
+        && gate2.rl_win_rate > gate2.supervised_win_rate
+        && gate2.rl_avg_score > gate2.supervised_avg_score;
+    let reason = if !gate1_no_regression {
+        "gate 1 regressed or failed; keep the supervised artifact".to_owned()
+    } else if !gate2_improved {
+        "gate 2 did not pass or did not strictly improve win rate and score; keep the supervised artifact"
+            .to_owned()
+    } else {
+        "gate 1 held and gate 2 improved; RL artifact is eligible for manual promotion".to_owned()
+    };
+    PromotionVerdict {
+        gate1_no_regression,
+        gate2_improved,
+        promote: gate1_no_regression && gate2_improved,
+        reason,
+    }
+}
+
+/// Short Markdown summary of a comparison report.
+#[must_use]
+pub fn render_comparison_markdown(report: &ComparisonReport) -> String {
+    let mut out = String::new();
+    out.push_str("# supervised vs RL benchmark comparison\n\n");
+    out.push_str(&format!(
+        "- Target: {}; seed: {}; games: {} (gate1) / {} (gate2)\n\n",
+        report.target_score, report.seed, report.games_simple, report.games_mid
+    ));
+    out.push_str("| Gate | Checkpoint | Pass | Sole wins | Win rate | Avg score |\n");
+    out.push_str("| --- | --- | --- | ---: | ---: | ---: |\n");
+    for (name, pair) in [("gate1", &report.gate1), ("gate2", &report.gate2)] {
+        for (label, entry) in [("supervised", &pair.supervised), ("rl", &pair.rl)] {
+            let gate = &entry.gate;
+            out.push_str(&format!(
+                "| {name} | {label} | {} | {}/{} | {:.3} | {:.3} |\n",
+                if gate.passed { "yes" } else { "no" },
+                gate.sole_wins,
+                gate.games,
+                gate.win_rate,
+                gate.avg_ml_score
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\ngate1 delta: win rate {:.3}, avg score {:.3}; gate2 delta: win rate {:.3}, avg score {:.3}\n",
+        report.gate1.delta.win_rate_delta,
+        report.gate1.delta.avg_score_delta,
+        report.gate2.delta.win_rate_delta,
+        report.gate2.delta.avg_score_delta
+    ));
+    out.push_str(&format!(
+        "Promotion (advisory, never automatic): {} — {}\n",
+        if report.verdict.promote {
+            "ELIGIBLE"
+        } else {
+            "NO"
+        },
+        report.verdict.reason
+    ));
+    out
+}
+
+/// Write `comparison.json` and `comparison.md` into `out_dir`.
+pub fn write_comparison_report(
+    out_dir: &Path,
+    report: &ComparisonReport,
+) -> Result<(PathBuf, PathBuf), BenchError> {
+    fs::create_dir_all(out_dir)?;
+    let json_path = out_dir.join("comparison.json");
+    let md_path = out_dir.join("comparison.md");
+    fs::write(&json_path, serde_json::to_string_pretty(report)?)?;
+    fs::write(&md_path, render_comparison_markdown(report))?;
+    Ok((json_path, md_path))
+}
+
+fn policy_for(dir: Option<&Path>, fallback: FallbackMode) -> Result<Ml1Policy, BenchError> {
+    let policy = match dir {
+        Some(path) => Ml1Policy::new(Some(path.to_path_buf()), fallback)
+            .map_err(|error| BenchError::Invariant(error.to_string()))?,
+        None => Ml1Policy::fallback_only(fallback),
+    };
+    Ok(policy)
+}
+
+/// Run both spec gates for two checkpoints with identical settings.
+///
+/// `None` for a directory runs that side fallback-only; this keeps the helper
+/// usable in small tests without an artifact. The existing [`run_benchmark`]
+/// path and gate evaluations are reused unchanged.
+pub async fn run_checkpoint_comparison(
+    supervised_dir: Option<&Path>,
+    rl_dir: Option<&Path>,
+    simple_settings: BenchSettings,
+    mid_settings: BenchSettings,
+    fallback: FallbackMode,
+) -> Result<ComparisonReport, BenchError> {
+    let run = async |opponent: OpponentKind, settings: BenchSettings| {
+        let mut supervised = policy_for(supervised_dir, fallback)?;
+        let sup_report = run_benchmark(
+            &mut supervised,
+            opponent,
+            settings,
+            supervised_dir.is_some(),
+        )
+        .await?;
+        let mut rl = policy_for(rl_dir, fallback)?;
+        let rl_report = run_benchmark(&mut rl, opponent, settings, rl_dir.is_some()).await?;
+        Ok::<(BenchmarkReport, BenchmarkReport), BenchError>((sup_report, rl_report))
+    };
+    let (sup1, rl1) = run(OpponentKind::Simple, simple_settings).await?;
+    let (sup2, rl2) = run(OpponentKind::Mid, mid_settings).await?;
+
+    let entry = |label: &str, dir: Option<&Path>, report: BenchmarkReport| CheckpointEntry {
+        label: label.to_owned(),
+        model_dir: dir.map(Path::to_path_buf),
+        gate: report.gate,
+        primary: report.primary,
+    };
+    let delta1 = compare_gates(&sup1.gate, &rl1.gate);
+    let delta2 = compare_gates(&sup2.gate, &rl2.gate);
+    Ok(ComparisonReport {
+        schema_version: 1,
+        games_simple: simple_settings.games,
+        games_mid: mid_settings.games,
+        target_score: simple_settings.target_score,
+        seed: simple_settings.seed,
+        gate1: GatePair {
+            supervised: entry("supervised", supervised_dir, sup1),
+            rl: entry("rl", rl_dir, rl1),
+            delta: delta1.clone(),
+        },
+        gate2: GatePair {
+            supervised: entry("supervised", supervised_dir, sup2),
+            rl: entry("rl", rl_dir, rl2),
+            delta: delta2.clone(),
+        },
+        verdict: promotion_verdict(&delta1, &delta2),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ml1::{FallbackMode, Ml1Policy};
+    use dutch_blitz_ml::{Sample, StateEncoder};
+    use dutch_blitz_protocol::{CardColor, DeckDesign, PlayerView, PublicCard};
 
     fn series(
         opponents: OpponentKind,
@@ -1116,5 +1379,287 @@ mod tests {
             gate.games_met && gate.wins_met && gate.score_advantage
         );
         assert_eq!(report.gate_passed, gate.passed);
+    }
+
+    #[test]
+    fn comparison_deltas_and_promotion_verdict_are_pure() {
+        let sup1 = evaluate_gate(
+            &series(OpponentKind::Simple, 100, 55, 10.0, 9.0),
+            GATE_SIMPLE,
+        );
+        let rl1 = evaluate_gate(
+            &series(OpponentKind::Simple, 100, 60, 11.0, 9.0),
+            GATE_SIMPLE,
+        );
+        let sup2 = evaluate_gate(&series(OpponentKind::Mid, 200, 55, 10.0, 9.0), GATE_MID);
+        let rl2 = evaluate_gate(&series(OpponentKind::Mid, 200, 70, 12.0, 9.0), GATE_MID);
+        let delta1 = compare_gates(&sup1, &rl1);
+        let delta2 = compare_gates(&sup2, &rl2);
+        assert_eq!(delta1.gate, "gate1");
+        assert!((delta1.win_rate_delta - 0.05).abs() < 1e-12);
+        assert!((delta2.avg_score_delta - 2.0).abs() < 1e-12);
+        let verdict = promotion_verdict(&delta1, &delta2);
+        assert!(verdict.gate1_no_regression);
+        assert!(verdict.gate2_improved);
+        assert!(verdict.promote);
+
+        // A flat gate 2 is not an improvement, and a regressed gate 1 blocks.
+        let flat2 = compare_gates(&sup2, &sup2);
+        assert!(!promotion_verdict(&delta1, &flat2).promote);
+        let worse1 = compare_gates(&rl1, &sup1);
+        assert!(!promotion_verdict(&worse1, &delta2).gate1_no_regression);
+
+        // Improving deltas alone are not enough: gate 2 must actually pass,
+        // including its >=200-game minimum.
+        let improving_but_failing =
+            evaluate_gate(&series(OpponentKind::Mid, 100, 30, 12.0, 9.0), GATE_MID);
+        assert!(!improving_but_failing.passed);
+        let delta_failing = compare_gates(&sup2, &improving_but_failing);
+        assert!(delta_failing.win_rate_delta > 0.0);
+        assert!(delta_failing.avg_score_delta > 0.0);
+        let verdict_failing = promotion_verdict(&delta1, &delta_failing);
+        assert!(!verdict_failing.gate2_improved);
+        assert!(!verdict_failing.promote);
+        assert!(verdict_failing.reason.contains("did not pass"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn small_checkpoint_comparison_writes_reports() {
+        let settings = BenchSettings::new(2, 3, 7);
+        let report = run_checkpoint_comparison(None, None, settings, settings, FallbackMode::Mid)
+            .await
+            .expect("small comparison");
+        assert_eq!(report.gate1.supervised.label, "supervised");
+        assert_eq!(report.gate1.rl.label, "rl");
+        assert_eq!(report.gate2.supervised.primary.games, 2);
+        assert_eq!(report.gate2.rl.primary.games, 2);
+        assert_eq!(report.gate1.delta.gate, "gate1");
+        assert_eq!(report.gate2.delta.gate, "gate2");
+        assert!(
+            !report.verdict.promote,
+            "identical fallback policies cannot improve"
+        );
+
+        let markdown = render_comparison_markdown(&report);
+        assert!(markdown.contains("supervised vs RL"));
+        assert!(markdown.contains("advisory, never automatic"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (json_path, md_path) = write_comparison_report(dir.path(), &report).expect("write");
+        let json = fs::read_to_string(json_path).expect("read json");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).expect("parse json"),
+            serde_json::to_value(&report).expect("to value")
+        );
+        assert_eq!(fs::read_to_string(md_path).expect("read md"), markdown);
+    }
+
+    fn tiny_view(seed: u64) -> PublicGameView {
+        let mut view = PublicGameView::waiting("g", 75);
+        view.phase = GamePhase::InProgress;
+        view.round = (seed % 5) as u32 + 1;
+        view.state_version = seed + 1;
+        view.players = vec![PlayerView {
+            player_id: "p0".to_owned(),
+            name: "P0".to_owned(),
+            seat: 0,
+            deck_design: DeckDesign::Pump,
+            post_piles: vec![vec![]; 3],
+            blitz_count: 1,
+            blitz_top: Some(PublicCard {
+                id: "p0:red:1".to_owned(),
+                owner: "p0".to_owned(),
+                color: CardColor::Red,
+                number: 1,
+            }),
+            wood_count: 0,
+            wood_top: None,
+            hand_count: 4,
+        }];
+        view
+    }
+
+    fn tiny_sample(index: usize) -> Sample {
+        let view = tiny_view(index as u64);
+        let encoded = StateEncoder::encode(&view);
+        Sample {
+            game_id: format!("game-{index}"),
+            state_version: view.state_version,
+            round: view.round,
+            card_classes: encoded.card_classes,
+            numeric: encoded.numeric,
+            binary: encoded.binary,
+        }
+    }
+
+    /// Build a tiny supervised artifact and one self-play update from it,
+    /// mirroring `crates/ml/tests/selfplay.rs::supervised_artifact`.
+    async fn real_checkpoints(tmp: &Path) -> (PathBuf, PathBuf) {
+        use std::collections::BTreeMap;
+
+        use dutch_blitz_ml::dataset::split::GameSplit;
+        use dutch_blitz_ml::dataset::store::{write_jsonl, DatasetManifest, MANIFEST_FILENAME};
+        use dutch_blitz_ml::train::policy::{train_policy, PolicyTrainConfig};
+        use dutch_blitz_ml::train::{train_autoencoder, TrainingConfig};
+        use dutch_blitz_ml::{RawCandidate, RawTransition, SelfPlayConfig};
+
+        let dataset = tmp.join("dataset");
+        let raw = tmp.join("raw");
+        let base = tmp.join("base");
+        let supervised = tmp.join("supervised");
+        let rl = tmp.join("rl");
+        fs::create_dir_all(&dataset).unwrap();
+        fs::create_dir_all(&raw).unwrap();
+
+        let samples: Vec<Sample> = (0..6).map(tiny_sample).collect();
+        write_jsonl(&dataset.join("train.jsonl"), &samples[..4]).unwrap();
+        write_jsonl(&dataset.join("val.jsonl"), &samples[4..5]).unwrap();
+        write_jsonl(&dataset.join("test.jsonl"), &samples[5..]).unwrap();
+        let split = GameSplit {
+            train: vec!["train-0".to_owned()],
+            val: vec!["val-0".to_owned()],
+            test: vec!["test-0".to_owned()],
+        };
+        let manifest = DatasetManifest::new(
+            "bench-compare-it".to_owned(),
+            42,
+            Vec::new(),
+            &split,
+            4,
+            1,
+            1,
+            0,
+            BTreeMap::new(),
+            0,
+            0,
+        );
+        fs::write(
+            dataset.join(MANIFEST_FILENAME),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let actions = [GameAction::DealWood, GameAction::RecycleHand];
+        let record = |game: &str, version: u64, chosen_index: usize| RawTransition {
+            kind: "transition".to_owned(),
+            game_id: game.to_owned(),
+            policy: "mid".to_owned(),
+            observation_before: tiny_view(version),
+            candidates: actions
+                .iter()
+                .enumerate()
+                .map(|(index, action)| RawCandidate {
+                    label: format!("candidate-{index}"),
+                    action: action.clone(),
+                })
+                .collect(),
+            chosen: actions[chosen_index].clone(),
+            accepted: true,
+        };
+        let records = [
+            record("train-0", 1, 0),
+            record("train-0", 2, 1),
+            record("train-0", 3, 0),
+            record("val-0", 4, 1),
+        ];
+        let lines: Vec<String> = records
+            .iter()
+            .map(|item| serde_json::to_string(item).unwrap())
+            .collect();
+        fs::write(raw.join("00.jsonl"), format!("{}\n", lines.join("\n"))).unwrap();
+
+        train_autoencoder(&TrainingConfig {
+            dataset: dataset.clone(),
+            out: base.clone(),
+            epochs: 2,
+            batch_size: 4,
+            learning_rate: 0.02,
+            latent_dim: 2,
+            seed: 7,
+            patience: None,
+        })
+        .unwrap();
+        train_policy(&PolicyTrainConfig {
+            raw,
+            dataset,
+            base_encoder: base,
+            out: supervised.clone(),
+            epochs: 1,
+            batch_size: 2,
+            learning_rate: 0.02,
+            seed: 7,
+            head_hidden: vec![8],
+            freeze_encoder: false,
+            patience: None,
+        })
+        .unwrap();
+        dutch_blitz_ml::train_selfplay(&SelfPlayConfig {
+            source_artifact: supervised.clone(),
+            out: rl.clone(),
+            games: 1,
+            updates: 1,
+            batch_size: 16,
+            learning_rate: 1e-3,
+            seed: 7,
+            target_score: 3,
+            max_steps_per_game: 2_000,
+            max_rounds_per_game: 50,
+            max_idle_polls: 500,
+            ..SelfPlayConfig::default()
+        })
+        .await
+        .unwrap();
+        (supervised, rl)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn comparison_with_real_supervised_and_rl_artifacts() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (supervised, rl) = real_checkpoints(tmp.path()).await;
+        let settings = BenchSettings::new(2, 3, 7);
+        let report = run_checkpoint_comparison(
+            Some(&supervised),
+            Some(&rl),
+            settings,
+            settings,
+            FallbackMode::Mid,
+        )
+        .await
+        .expect("real-artifact comparison");
+        assert!(report.gate1.supervised.model_dir.is_some());
+        assert_eq!(report.gate1.rl.label, "rl");
+        assert_eq!(report.gate1.supervised.primary.games, 2);
+        assert_eq!(report.gate2.rl.primary.games, 2);
+        assert_eq!(report.gate1.delta.gate, "gate1");
+        assert_eq!(report.gate2.delta.gate, "gate2");
+        assert!(!report.verdict.promote, "2 games cannot pass gate 1");
+        let out = tmp.path().join("compare");
+        write_comparison_report(&out, &report).expect("write comparison");
+        assert!(out.join("comparison.json").is_file());
+        assert!(out.join("comparison.md").is_file());
+    }
+
+    // Manual: cargo test -p dutch-blitz-bot bench::tests::comparison_runs_100_and_200_games -- --ignored --nocapture
+    // Requires artifacts/policy-smoke-001 and artifacts/policy-rl-smoke-001.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "manual spec-count comparison; see ticket 14 comments"]
+    async fn comparison_runs_100_and_200_games() {
+        let supervised = PathBuf::from("artifacts/policy-smoke-001");
+        let rl = PathBuf::from("artifacts/policy-rl-smoke-001");
+        let report = run_checkpoint_comparison(
+            Some(&supervised),
+            Some(&rl),
+            BenchSettings::new(100, 75, 42),
+            BenchSettings::new(200, 75, 42),
+            FallbackMode::Mid,
+        )
+        .await
+        .expect("spec-count comparison");
+        eprintln!("promotion verdict: {:?}", report.verdict);
+        assert_eq!(report.games_simple, 100);
+        assert_eq!(report.games_mid, 200);
+        assert_eq!(report.gate1.supervised.gate.games, 100);
+        assert_eq!(report.gate2.rl.gate.games, 200);
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_comparison_report(dir.path(), &report).expect("write comparison");
     }
 }

@@ -2713,12 +2713,16 @@ version = "0.1.0"
 dependencies = [
  "burn",
  "clap",
+ "dutch-blitz-core",
  "dutch-blitz-protocol",
+ "dutch-blitz-server",
  "rand 0.9.5",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -7,7 +7,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# `dutch-blitz-server` is used only by the experimental in-process self-play
+# driver (ticket 14). Burn remains entirely inside this crate: the server and
+# protocol crates never see a Burn type.
+dutch-blitz-core = { path = "../core" }
 dutch-blitz-protocol = { path = "../protocol" }
+dutch-blitz-server = { path = "../server" }
 burn = { workspace = true }
 rand = "0.9"
 serde = { workspace = true }
@@ -15,6 +20,8 @@ serde_json = { workspace = true }
 clap = { workspace = true }
 thiserror = { workspace = true }
 tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -40,3 +47,7 @@ path = "src/bin/latent-comparison.rs"
 [[bin]]
 name = "train-policy"
 path = "src/bin/train-policy.rs"
+
+[[bin]]
+name = "train-selfplay"
+path = "src/bin/train-selfplay.rs"
