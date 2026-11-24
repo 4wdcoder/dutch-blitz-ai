@@ -78,7 +78,7 @@ is ticket 14: the self-play driver lives in `crates/ml` and therefore added depe
 - The **policy** is trained supervised on actions recorded from a `mid`-policy seat. Its NLL
   and top-1 accuracy measure imitation of those recorded decisions, not wins.
 - **Playing strength** is measured only by `bench` / `bench-compare`: seeded, in-process games
-  where `bot-ml1` sits in seat 0 and three baseline bots fill the other seats. See §6.
+  where `bot-ml1` sits in seat 0 and three baseline bots fill the other seats. See §7.
 
 The recorded results are a good illustration: the smoke autoencoder reached a test total loss
 of ~1.53 and the policy reached ~0.98 top-1 accuracy, yet the benchmark gates did **not**
@@ -335,7 +335,7 @@ The pipeline is strictly layered: `collect` writes raw public snapshots, `build-
 compacts them, the trainers read the compact data plus raw candidates, and the benchmark is the
 only stage that plays games for score. Skipping a step or pointing a later step at the wrong
 directory is the most common way to get confusing results. Full per-application option
-references are in §8.
+references are in §9.
 
 ### 4.1 Collect raw transitions
 
@@ -641,7 +641,7 @@ given. The source artifact is opened read-only and the output directory must be 
 `rl-manifest.json`, `rl-config.json`, `trajectories.jsonl` and RL metrics. `bench-compare` then
 runs both checkpoints through the same gate harness and writes `comparison.json` and
 `comparison.md`; it never copies, replaces, or deletes either artifact, and its promotion
-verdict is advisory. The recorded spec-count comparison was a negative result (§6).
+verdict is advisory. The recorded spec-count comparison was a negative result (§7).
 
 **Check:** look at the per-gate rate and score deltas, not only the verdict. A higher rate with a
 lower average score, or a result below the minimum game count, is not a promotion candidate.
@@ -661,7 +661,7 @@ Flags: repeatable `--run DIR[:LABEL]` (required), `--out PATH.svg` (required), `
 `--index PATH`, `--force` (allow duplicate index rows). The flavor is detected from the metric
 shape (`train.card` = autoencoder, `train.overall` = policy), so both flavors can be overlaid.
 Re-running with identical inputs is byte-identical. Run `python3 tools/test_plot_training.py`
-for the seven unit tests. The panel-by-panel reading guide is in §7 and is also linked from
+for the seven unit tests. The panel-by-panel reading guide is in §8 and is also linked from
 `tools/README.md`.
 
 **Reads:** each run directory's `metrics.jsonl` for the curves and `config.json` /
@@ -677,10 +677,262 @@ figure. Output bytes are deterministic for identical inputs, so figures can be c
 `--index` (header created on first use; identical rows are skipped unless `--force`). Exit 0 on
 success, 2 on bad arguments or unreadable metrics.
 
-**Check:** open the SVG and read it with §7. If a panel is missing, that run has no such series
+**Check:** open the SVG and read it with §8. If a panel is missing, that run has no such series
 (for example, policy panels never appear for an autoencoder run).
 
-## 5. Model card
+### 4.10 Pipeline flowchart and feedback loops
+
+The end-to-end path, with the application name at each stage:
+
+```text
+                         ┌─────────────────────────────────────────┐
+                         │        bot-ml1 training pipeline        │
+                         └─────────────────────────────────────────┘
+
+  (A) data loop
+  ┌─────────┐  raw JSONL   ┌───────────────┐  compact shards  ┌─────────────────┐
+  │ collect │─────────────►│ build-dataset │─────────────────►│ audit_dataset.py│
+  └────┬────┘              └───────▲───────┘                  └────────┬────────┘
+       │                           │                                   │ PASS
+       │ more games / new seed     │ rebuild after any data change      ▼
+       └───────────────────────────┘                        dataset/<id> ready
+                                                                        │
+  (B) representation loop                                               │
+        ┌───────────────────────────────────────────────────────────────┘
+        ▼
+  ┌───────────────────┐   artifact   ┌──────────┐   metrics   ┌──────────────────┐
+  │ train-autoencoder │─────────────►│ evaluate │────────────►│ plot_training.py │
+  └─────────▲─────────┘              └──────────┘             └────────┬─────────┘
+            │                                                          │
+            └──────── change latent / epochs / lr, retrain ◄───────────┘
+
+  (C) policy loop
+        dataset + raw JSONL + autoencoder artifact
+                          │
+                          ▼
+                 ┌──────────────┐  policy artifact  ┌───────┐  gate result  ┌──────────┐
+                 │ train-policy │──────────────────►│ bench │──────────────►│ bot-ml1  │
+                 └──────▲───────┘                   └───┬───┘               └──────────┘
+                        │                               │ FAIL
+                        └───── add data or tune ◄───────┘
+
+  (D) optional RL branch (experimental)
+        policy artifact ──► train-selfplay ──► bench-compare ──► manual promotion
+```
+
+Read the diagram left to right. The straight path is one pass. The arrows that go back are the
+places where repeating a stage is expected, not a sign of failure.
+
+| Loop | Repeat when | Stages to repeat | Typical change | Stop when |
+|---|---|---|---|---|
+| **A — data** | The audit fails, or both training and validation curves plateau, or the benchmark is weak despite high imitation accuracy | `collect` → `build-dataset` → `audit_dataset.py` | More games, a new collection seed, a different policy mix | The audit passes and validation curves improve on the larger dataset |
+| **B — representation** | Validation loss is flat from the first epoch, rises while training falls, or the policy is weak with good data | `train-autoencoder` → `evaluate` → `plot_training.py` | Latent width, epochs/patience, learning rate, batch size | Best validation loss stops improving |
+| **C — policy** | A gate fails, accuracy is close to the random baseline, or one action family is clearly worse | `train-policy` → `bench` → `plot_training.py` | More data, `--freeze-encoder`, head width, learning rate, a better autoencoder | Both gates pass across repeated seeds |
+| **D — RL** (experimental) | The supervised gates pass and you want to test whether self-play adds anything | `train-selfplay` → `bench-compare` | Games, updates, learning rate, shaping | No Gate 1 regression and a Gate 2 improvement; otherwise keep the supervised artifact |
+
+Two important properties of these loops:
+
+- They are **not resume loops**. Every `train-autoencoder` and `train-policy` invocation starts a
+  new training run; there is no `--resume` flag. The policy initializes from the autoencoder
+  artifact named by `--base-encoder`, not from its own previous run. Only `train-selfplay`
+  continues from a policy artifact. Repeating a stage means retraining, not continuing.
+- Loop A invalidates everything downstream. New games mean a new dataset, a new dataset id, and
+  new autoencoder and policy runs. Loop B invalidates the policy (it consumes the autoencoder
+  artifact). Loop C is the cheapest: it reuses the dataset and autoencoder.
+
+## 5. Iterative training guide
+
+This section answers the practical question: **should I turn up the settings, or should I feed
+the system more games?** In short: treat data as the primary lever, settings as a bounded
+secondary lever, and RL as a last experiment. The recorded results already show why — the smoke
+policy imitated `mid` at 0.98 top-1 accuracy, but the benchmark gates still failed. Better
+imitation of a weak dataset does not create playing strength.
+
+### 5.1 What "iterating" means in this system
+
+There is no online or incremental training. Games are files, not a live feed:
+
+- `collect` writes a raw directory.
+- `build-dataset` turns raw directories into compact shards.
+- `train-autoencoder` and `train-policy` each start a new training run; the policy initializes
+  from the autoencoder artifact, not from its own previous run.
+- `evaluate`, `bench`, and `plot_training.py` only measure; they never improve the model.
+
+So an iteration is: **collect a batch → build and audit a dataset → train → measure → change one
+thing → repeat**. The loop is cheap enough to run often: the recorded 50-epoch autoencoder run
+took about 62 s on CPU for 17.5k samples, and the gate-count comparison at target 10 took about
+14 s in release mode. The expensive part is usually the benchmark, not training.
+
+### 5.2 Data first, then capacity
+
+The current smoke dataset is 20 games. That is enough to prove the pipeline works, not enough to
+learn a strong policy. Before tuning anything, ask whether the model has seen enough games.
+
+| Lever | Effect | Cost | When to use |
+|---|---|---|---|
+| **More games** | Broadest improvement; reduces overfitting and covers more board states | Collection time + retraining | **First choice.** A few hundred games are a more meaningful dataset than a few dozen |
+| More epochs | Helps only until validation loss plateaus; afterwards it overfits | Small | After confirming the curves have not plateaued |
+| Larger latent / head | More capacity | Small | Only after more data; on 20 games it mostly memorizes |
+| Lower learning rate | Stabilizes noisy or spiking loss | Small | When loss jumps or becomes non-finite |
+| Freeze encoder | Less variance, faster policy training | Small | With small datasets, or when the autoencoder is already good |
+| RL fine-tuning | Could exceed imitation | Large, high variance | Only after supervised gates pass; currently recorded as negative |
+
+The ordering matters because capacity and epochs cannot recover information that is not in the
+data. A 32-wide latent trained on 20 games is not better than a 16-wide latent trained on 200.
+
+### 5.3 The recommended iteration loop
+
+1. **Freeze the comparison.** Choose a split seed and a benchmark seed and keep them for the
+   whole comparison. Record the run in `docs/bot-ml1/run-index.csv`.
+2. **Collect a batch.** Use four players, a realistic target score, and a policy mix that
+   contains `mid` (the policy imitates `mid` seats). Give the batch its own directory.
+3. **Build and audit.** Build the dataset with an explicit `--dataset-id`, then run the audit.
+   Do not train on a failing audit.
+4. **Train the autoencoder.** Start with latent 16, a fixed epoch budget, and
+   `--patience 5` so a plateau stops the run.
+5. **Evaluate and plot.** Compare `eval.json` with the best validation metrics and read the
+   curves with §8. A large eval-vs-validation gap means overfitting; a flat pair of curves means
+   underfitting or a data problem.
+6. **Train the policy.** Reuse the autoencoder from step 4. Try the default fine-tuning first;
+   if validation NLL rises early, retrain with `--freeze-encoder`.
+7. **Benchmark at gate counts.** Use `--allow-fail` for exploration, then rerun without it when
+   you want a pass/fail signal. Read the rate and the average score, and compare against the
+   four-mid calibration series.
+8. **Change exactly one thing.** More data, a different latent, frozen vs unfrozen encoder, or a
+   different learning rate — not several at once.
+9. **Repeat, then confirm.** A single gate pass at one seed can be luck. Re-run the final
+   configuration on at least three benchmark seeds before treating it as an improvement.
+
+### 5.4 Diagnosing what to change
+
+Use the validation curves first and the benchmark second. The benchmark tells you *whether* the
+bot is strong; the curves tell you *why* it is not.
+
+| Symptom | Likely cause | Next action |
+|---|---|---|
+| Train and validation loss both fall, then flatten together | Genuine convergence at current capacity/data | Stop adding epochs; try more data or a slightly larger model |
+| Train loss keeps falling, validation flattens or rises | Overfitting | More games; add `--patience`; freeze the encoder in policy training |
+| Both curves flat from the start | Learning rate too low, data encoding problem, or saturated model | Raise the learning rate, re-audit the dataset, check normalization |
+| Loss spikes or becomes non-finite | Learning rate too high or a data scaling issue | Lower the learning rate 10×; re-audit |
+| Policy accuracy near the random baseline | Head is not learning, or candidates carry no signal | Check per-action-type accuracy; more data; a larger head; verify the base encoder |
+| Policy accuracy high but benchmark weak | Imitation ceiling: the model copies `mid`, and `mid` is not strong enough | More diverse `mid`/`simple` data, or accept the ceiling; RL is the only implemented path beyond imitation |
+| Gate passes at one seed but not another | Result is within noise | More games and repeated seeds; do not promote yet |
+| Benchmark errors on a game | Stall cap or invalid actions | Inspect the report; raise the cap only if the game is legitimately long |
+
+### 5.5 Data collection strategy
+
+- **One batch per iteration, one new directory.** A fresh directory keeps the collector
+  manifest consistent and makes the audit straightforward. Combining raw directories is
+  supported by repeating `-i` on `build-dataset`, but the audit tool takes a single `--raw`
+  directory, so audit each batch's own dataset before combining, and treat the union as
+  unaudited unless you verify it separately.
+- **Use four players.** Schema v1 encodes only three post piles per seat; two-player games lose
+  their fourth and fifth piles.
+- **Include `mid` in the mix.** The policy filter keeps only `mid` decisions, so a batch of
+  only `simple` and `random` seats produces no policy training data (it still produces
+  autoencoder data).
+- **Keep the target score realistic.** Target 75 matches the benchmark defaults. Lower targets
+  are useful for quick smoke runs but change the score dynamics and the length of games.
+- **Vary collection seeds across iterations.** New seeds mean new deals, which is the point of
+  collecting again. Reusing a seed and directory overwrites the same files.
+- **Grow the dataset id, not the old one.** Use `--dataset-id` values like `mid-100-v2` so the
+  provenance of every artifact stays readable.
+
+### 5.6 Keeping experiments comparable
+
+- Keep the dataset and its `--seed` fixed while tuning model settings. A different split seed
+  changes which games are in validation, so improvements and regressions are no longer
+  attributable to the change you made.
+- Use validation metrics for selection; leave the test split for the final `evaluate` run.
+  Repeatedly checking the test split turns it into a second validation set.
+- Benchmark with the same seed for paired comparisons, then repeat the final choice on other
+  seeds to estimate variance.
+- Record each run in `docs/bot-ml1/run-index.csv` with a descriptive label. `artifacts/` is
+  gitignored; the index and plots are the record that survives cleanup.
+- Compare like with like: same target score, player count, opponent kind, and game count.
+
+### 5.7 Promotion and stopping
+
+- **Gate 1** is the minimum bar: at least 50% sole wins over at least 100 games against three
+  `simple` bots, with a higher average score.
+- **Gate 2** is the stronger bar: more than 25% over at least 200 games against three `mid` bots,
+  with a higher average score.
+- A checkpoint is a candidate for promotion only if it clears the gate at the requested counts
+  **and** the result repeats across seeds. Promotion is manual; nothing in the pipeline replaces
+  an artifact automatically.
+- Stop iterating on a configuration when validation metrics and the benchmark both plateau, or
+  when the cost of more games outweighs the observed gain. At that point a different approach
+  (value learning, RL, a new schema) is a bigger lever than another 10 epochs.
+
+### 5.8 What not to do
+
+- Do not increase epochs and expect a better model once validation loss has plateaued.
+- Do not run the benchmark only at smoke counts (2–10 games) and conclude anything about
+  strength.
+- Do not change the feature schema as a "tuning" step. Schema v1 is baked into every artifact;
+  a v2 change invalidates old datasets and checkpoints.
+- Do not edit dataset shards by hand; rebuild from raw data.
+- Do not compare runs trained on different datasets or split seeds as if only the setting changed.
+- Do not promote an RL artifact on a single small comparison; the recorded spec-count run was a
+  negative result with a `NO` verdict.
+
+### 5.9 A concrete first iteration
+
+This is the smallest useful "more data" iteration. It assumes the smoke data exists and uses a
+new raw directory so nothing is overwritten:
+
+```sh
+# 1. collect a larger batch (new directory, new seed)
+cargo run --release -p dutch-blitz-bot --bin collect -- \
+  --out data/raw/batch-002 --games 100 --seed 100 --target-score 75 \
+  --players 4 --policy-mix simple,mid
+
+# 2. build and name the dataset
+cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
+  -i data/raw/batch-002 -o data/dataset/mid-100-v2 \
+  --seed 42 --dataset-id mid-100-v2
+
+# 3. audit it
+python3 tools/audit_dataset.py \
+  --raw data/raw/batch-002 --dataset data/dataset/mid-100-v2
+
+# 4. retrain the autoencoder with early stopping
+cargo run -q -p dutch-blitz-ml --bin train-autoencoder -- \
+  --dataset data/dataset/mid-100-v2 --out artifacts/mid-100-ae-z16 \
+  --epochs 50 --batch-size 2048 --latent-dim 16 --seed 42 --patience 5
+
+cargo run -q -p dutch-blitz-ml --bin evaluate -- \
+  --run-dir artifacts/mid-100-ae-z16 --dataset data/dataset/mid-100-v2
+
+# 5. retrain the policy against the new data and encoder
+cargo run -q -p dutch-blitz-ml --bin train-policy -- \
+  --raw data/raw/batch-002 --dataset data/dataset/mid-100-v2 \
+  --base-encoder artifacts/mid-100-ae-z16 --out artifacts/mid-100-policy \
+  --epochs 10 --batch-size 32 --seed 42 --patience 3
+
+# 6. benchmark the gates (record the result, even when it fails)
+cargo run -q --release -p dutch-blitz-bot --bin bench -- \
+  --opponent simple --games 100 --target-score 75 --seed 42 \
+  --model-dir artifacts/mid-100-policy --out data/bench/v2-gate1 --allow-fail
+
+cargo run -q --release -p dutch-blitz-bot --bin bench -- \
+  --opponent mid --games 200 --target-score 75 --seed 42 \
+  --model-dir artifacts/mid-100-policy --out data/bench/v2-gate2 --allow-fail
+
+# 7. record and inspect the curves
+python3 tools/plot_training.py \
+  --run artifacts/mid-100-ae-z16:ae-v2 \
+  --run artifacts/mid-100-policy:policy-v2 \
+  --out docs/bot-ml1/training-curves-v2.svg \
+  --index docs/bot-ml1/run-index.csv
+```
+
+Then follow §5.3 step 8: change one thing (for example, `--freeze-encoder`, latent 32, or a
+third collection batch) and rerun the same commands with a new run label. `--allow-fail` keeps
+these exploratory runs from aborting a script; drop it when you want the process exit code to be
+the gate signal (for example in CI).
+
+## 6. Model card
 
 | Field | Value |
 |---|---|
@@ -712,7 +964,7 @@ success, 2 on bad arguments or unreadable metrics.
 - Gates were not passed; the RL fine-tune did not improve the shipped artifact.
 - `model.mpk` is a filename-compatibility copy, not a MessagePack model.
 
-## 6. Recorded results (including negative outcomes)
+## 7. Recorded results (including negative outcomes)
 
 | Ticket / artifact | Result | Interpretation |
 |---|---|---|
@@ -727,7 +979,7 @@ success, 2 on bad arguments or unreadable metrics.
 | 14 — smaller RL runs | 3 games / lr 1e-4: no measurable change; 10 games / lr 0.01: Gate 2 rate +0.200 and score +4.600, but both games counts below 100/200 | Inconclusive; recorded rather than hidden |
 | 16 — tracked artifacts | `docs/bot-ml1/run-index.csv` holds one autoencoder and one policy smoke run; `docs/bot-ml1/training-curves.svg` regenerated deterministically | Curves and index survive `artifacts/` cleanup |
 
-## 7. Graph interpretation guide
+## 8. Graph interpretation guide
 
 `tools/plot_training.py` emits one SVG containing only the panels that have data for the runs
 passed via `--run`. Panel titles below are **exact** (`PANELS` in `tools/plot_training.py`), as
@@ -865,7 +1117,7 @@ A policy-specific warning applies to the accuracy and NLL panels taken together:
 - In plain language: "the optimizer's step size, shown so you can tell which learning rate the
   other curves belong to; it should be a flat line."
 
-## 8. Applications
+## 9. Applications
 
 This section is a reference manual for every executable in the pipeline, in man-page style. Each
 entry lists what the program is for, its synopsis, what it reads and writes, every option, exit
@@ -873,7 +1125,7 @@ status, and operational notes. All paths are relative to the repo root. Rust bin
 through Cargo, so `--` separates Cargo's own flags from the program's flags. "Exit 1" below means
 a general runtime error unless a more specific code is listed.
 
-### 8.1 `collect` — headless self-play data collector
+### 9.1 `collect` — headless self-play data collector
 
 **Synopsis**
 
@@ -905,7 +1157,7 @@ false`) because the dataset builder deduplicates repeated snapshots. Fresh runs 
 game/player UUIDs even with the same seed; determinism is verified by rebuilding from the *same
 raw input*.
 
-### 8.2 `build-dataset` — compact schema-v1 dataset builder
+### 9.2 `build-dataset` — compact schema-v1 dataset builder
 
 **Synopsis**
 
@@ -935,7 +1187,7 @@ validation, and test shards.
 **Notes:** duplicate `(game_id, state_version)` records collapse into one sample; unencodable
 records are dropped and counted as `excluded`. Splits are by whole game, never by state.
 
-### 8.3 `train-autoencoder` — representation pretraining
+### 9.3 `train-autoencoder` — representation pretraining
 
 **Synopsis**
 
@@ -967,7 +1219,7 @@ the policy.
 **Notes:** CPU only. `best.bpk` (lowest validation total loss) is canonical; `last.bpk` is the
 final epoch. Losses are reconstruction diagnostics only.
 
-### 8.4 `evaluate` — test-set metrics and latent export
+### 9.4 `evaluate` — test-set metrics and latent export
 
 **Synopsis**
 
@@ -995,7 +1247,7 @@ for inspection.
 **Notes:** does not retrain and does not modify weights. `eval.json` includes overall, per-phase,
 and early/middle/late-round slices.
 
-### 8.5 `train-policy` — supervised candidate scoring
+### 9.5 `train-policy` — supervised candidate scoring
 
 **Synopsis**
 
@@ -1031,7 +1283,7 @@ artifact.
 **Notes:** only accepted `mid` decisions whose chosen action is in the recorded candidate list
 are kept. Best checkpoint = lowest validation NLL.
 
-### 8.6 `train-selfplay` — experimental RL fine-tuning
+### 9.6 `train-selfplay` — experimental RL fine-tuning
 
 **Synopsis**
 
@@ -1075,7 +1327,7 @@ output.
 **Notes:** the source artifact is never written. Promotion is a manual decision after reviewing
 a `bench-compare` report.
 
-### 8.7 `bench` — seeded baseline benchmark and gates
+### 9.7 `bench` — seeded baseline benchmark and gates
 
 **Synopsis**
 
@@ -1110,7 +1362,7 @@ on error.
 **Notes:** the calibration series (four mid bots) always runs. Passing `--fallback` explicitly is
 what permits benchmarking without an artifact.
 
-### 8.8 `bench-compare` — supervised vs RL comparison
+### 9.8 `bench-compare` — supervised vs RL comparison
 
 **Synopsis**
 
@@ -1144,7 +1396,7 @@ operational error (bad path, same directory twice, benchmark failure).
 **Notes:** never copies, replaces, or deletes an artifact. A `NO` verdict means the RL
 checkpoint should not be promoted; promotion is manual.
 
-### 8.9 `bot-ml1` — model-driven bot client
+### 9.9 `bot-ml1` — model-driven bot client
 
 **Synopsis**
 
@@ -1180,7 +1432,7 @@ error, including a missing artifact when `--fallback` was **not** passed.
 a valid artifact, with a one-time warning. Ties prefer the first candidate. The bot never sees
 hidden cards.
 
-### 8.10 `latent-comparison` — latent-width reproducibility table
+### 9.10 `latent-comparison` — latent-width reproducibility table
 
 **Synopsis**
 
@@ -1207,7 +1459,7 @@ dataset, then write a Markdown comparison table.
 **Notes:** this is a reproducibility smoke check, not a model-selection experiment. The table is
 reconstruction-only and shows differences too small to choose a width from.
 
-### 8.11 `tools/plot_training.py` — training curves and run index
+### 9.11 `tools/plot_training.py` — training curves and run index
 
 **Synopsis**
 
@@ -1234,9 +1486,9 @@ tracked run index. Standard library only (no matplotlib or pip).
 **Exit status:** 0 on success; 2 on bad arguments or unreadable/malformed metrics.
 
 **Notes:** output is byte-identical for identical inputs. Panels whose flavor is absent are
-omitted. See §7 for how to read each panel.
+omitted. See §8 for how to read each panel.
 
-### 8.12 `tools/audit_dataset.py` — independent dataset verification
+### 9.12 `tools/audit_dataset.py` — independent dataset verification
 
 **Synopsis**
 
@@ -1264,7 +1516,7 @@ same raw input.
 **Notes:** re-derives all 160 card classes and 225 non-card values in Python. Duplicate records
 are expected and informational; a `FAIL` means do not train on the dataset.
 
-## 9. References
+## 10. References
 
 - Spec and tickets: `.scratch/bot-ml1/spec.md`, `.scratch/bot-ml1/issues/01..16-*.md`
 - Experiment plan: `docs/TRAINING_PLAN.md` (milestones 1–5)
