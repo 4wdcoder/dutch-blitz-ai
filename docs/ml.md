@@ -324,6 +324,19 @@ root as the working directory, Rust 1.95+ (workspace MSRV) and Python 3 for the 
 packages are needed. `data/` and `artifacts/` are gitignored; the tracked SVG, run index and
 benchmark comparison live under `docs/bot-ml1/`.
 
+Each step below is described in the same four terms, so you can tell exactly what is happening:
+
+- **Reads** — the files, directories or live services the command consumes.
+- **Does** — the transformation it performs.
+- **Produces** — the files or side effects it leaves behind.
+- **Check** — the result worth looking at before continuing.
+
+The pipeline is strictly layered: `collect` writes raw public snapshots, `build-dataset`
+compacts them, the trainers read the compact data plus raw candidates, and the benchmark is the
+only stage that plays games for score. Skipping a step or pointing a later step at the wrong
+directory is the most common way to get confusing results. Full per-application option
+references are in §8.
+
 ### 4.1 Collect raw transitions
 
 ```sh
@@ -339,6 +352,31 @@ Flags: `--out`, `--games` (default 20), `--seed` (42), `--target-score` (75), `-
 post slots per seat. A larger production-style collection uses more games, e.g. the recorded
 65-game / 10,801-record run from ticket 06.
 
+**Reads:** no input files. Each game is created in-process from
+`GameConfig::new(players, target_score, seed + game_index)` through the server's `GameSlot`
+API; nothing is fetched over HTTP.
+
+**Does:** seats one policy per player, cycling `--policy-mix` by seat index (seat 0 gets the
+first name, seat 1 the second, and so on). Each turn picks the first seat that has at least one
+legal candidate, lets that seat's policy choose, and submits the action. Every attempt is
+recorded, accepted or rejected, and rounds restart automatically until a player reaches the
+target score. Only public views and the candidate list are written; hidden cards are never
+serialized.
+
+**Produces:** one `<out>/<seed>-<game_index>.jsonl` per game (for example
+`data/raw/smoke-001/42-0.jsonl`) plus `<out>/manifest.json` holding the collection settings and
+total record count. Each line is a `kind: "transition"` record (game id, seed, round, step,
+acting player/seat/policy, `observation_before`, labeled `candidates`, `chosen`, `accepted`,
+`observation_after`) or a final `kind: "game_end"` record (finished flag, scores, winners,
+blitzer). Per-game and total counts go to stderr.
+
+**Check:** the final line says how many records were written. A high rejected-action share is
+informational; the dataset builder deduplicates the repeated snapshots. Pass the outcome to
+§4.2.
+
+**Example output size:** the smoke collection is 25,304 records over 20 games, about 1,265 per
+game.
+
 ### 4.2 Build the compact dataset
 
 ```sh
@@ -350,6 +388,27 @@ cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
 Flags: positional `[INPUT]...` **or** repeatable `-i/--input`, required `-o/--out`, `--seed`
 (42), `--dataset-id` (optional; pass one to avoid `dataset-<seed>` collisions). Output:
 `train.jsonl`, `val.jsonl`, `test.jsonl`, `manifest.json`, split 70/15/15 by whole game.
+
+**Reads:** collector JSONL under each input. Directories are scanned recursively and every file
+except `manifest.json` is read as JSONL; individual files may also be passed. This is the only
+source of samples; no game is replayed or regenerated.
+
+**Does:** validates every transition, re-encodes `observation_before` into the 3745-float
+schema-v1 layout, and writes one compact record per distinct `(game_id, state_version)`.
+Duplicate snapshots caused by rejected actions collapse into one sample, records that cannot be
+encoded are dropped and counted as excluded, and **whole games** are assigned 70/15/15 with
+`--seed`, so no state from a validation or test game can leak into training. The dataset id
+defaults to `dataset-<seed>` when `--dataset-id` is omitted.
+
+**Produces:** three compact shards (`train.jsonl`, `val.jsonl`, `test.jsonl`) holding 160 card
+classes, 88 numeric values and 137 binary values per record, plus `manifest.json` with the
+dataset id, feature schema version, input dimension, normalization constants, group offsets,
+split seed, per-split game ids and record counts. A one-line summary (games, samples, excluded,
+skipped games, duplicates) goes to stderr.
+
+**Check:** `duplicates > 0` is normal. `excluded_records` or `skipped_games` above zero means
+part of the raw input was unusable and is worth inspecting before training. Do not edit the
+shards by hand; rebuild from raw data instead. Verify with §4.3.
 
 ### 4.3 Audit before training
 
@@ -369,6 +428,20 @@ public views and compares them with the compact records; `--rerun` checks that t
 the same raw input are byte-identical. `PASS` exits 0, `FAIL` exits 1 (do not train on that
 dataset), bad input exits 2. Notes (e.g. duplicate records from rejected actions, score ratios
 outside `[0, 1]`) are informational. See `tools/README.md`.
+
+**Reads:** the raw collector directory, the built dataset, and — only with `--rerun` — a second
+dataset built from the same raw input with the same flags and seed.
+
+**Does:** recomputes every feature in Python from the raw public views instead of trusting the
+Rust encoders, then compares the result with each stored compact record. It also checks
+manifest accounting against the files on disk, split disjointness and coverage, card-class
+ranges, binary/numeric types, duplicate keys, and (with `--rerun`) byte equality of all shards.
+
+**Produces:** a stdout report only; it writes no files and changes nothing on disk.
+
+**Check:** treat `PASS` as permission to train. `FAIL` means the raw data, builder, or encoder
+disagree, and each bullet names a concrete broken invariant. `--rerun` is optional but is the
+only way to prove the build is deterministic.
 
 ### 4.4 Train and evaluate the autoencoder
 
@@ -391,6 +464,25 @@ manifest's dataset), `--seed` (manifest seed), `--batch-size` (256), `--checkpoi
 `test_metrics` to the manifest. For a full training run replace `--epochs 2` with the default
 50 (or use `--epochs 50 --batch-size 2048` as in ticket 09's recorded 61.92 s CPU run).
 
+**Reads:** `train-autoencoder` reads the dataset directory (`train.jsonl`, `val.jsonl` and
+`manifest.json`). `evaluate` reads the run directory plus the dataset's `test.jsonl`, defaulting
+to the dataset path recorded in the run manifest.
+
+**Does:** training initializes the autoencoder from `--seed`, shuffles the training split each
+epoch, minimizes the weighted `card + binary + numeric` reconstruction loss on CPU, and saves a
+checkpoint whenever validation total loss improves. `evaluate` does **not** retrain: it loads
+`best.bpk`, measures reconstruction on the held-out test split, and exports one latent vector
+per test state.
+
+**Produces:** the run directory from §3.1 — `best.bpk`/`last.bpk`, optimizer state,
+`metrics.jsonl` (one line per epoch), `config.json`, `manifest.json` — and then, from
+`evaluate`, `eval.json`, `latent.csv`, and a `test_metrics` block added to the manifest.
+`metrics.jsonl` is the input for plotting (§4.9).
+
+**Check:** the best epoch is chosen by validation total loss, not by the last epoch. If `eval`
+total is much worse than the best validation total, the model is overfitting the training
+games. Remember these are reconstruction numbers, not playing strength (§1.4).
+
 ### 4.5 Train the supervised policy
 
 ```sh
@@ -407,6 +499,27 @@ Flags: `--raw`, `--dataset`, `--base-encoder`, `-o/--out` (all required), `--epo
 widths, default `64`), `--freeze-encoder`, `--patience`. Training keeps accepted `mid` decisions
 whose chosen action is in the recorded candidate list and splits them by the autoencoder
 dataset's game IDs; best checkpoint is lowest validation NLL.
+
+**Reads:** the raw collector JSONL (for `candidates`, `chosen`, `accepted` and the acting
+policy), the dataset directory (for the game-level split and the normalization constants), and
+the autoencoder run directory given by `--base-encoder` (for the encoder weights and its latent
+width).
+
+**Does:** filters to accepted decisions made by the `mid` policy whose chosen action appears in
+the recorded candidate list, looks up each decision's game in the dataset manifest to assign it
+to train or validation, encodes the state with the base encoder, concatenates the fixed 40-float
+candidate encoding, and trains a softmax over however many candidates that state has with
+listwise cross-entropy. With `--freeze-encoder` the autoencoder weights stay fixed; otherwise
+they are fine-tuned with the scoring head. The dataset normalization must match the base
+artifact's, or training refuses to start.
+
+**Produces:** the policy run directory from §3.2 (`best.bpk`, `last.bpk`, optimizer state,
+`metrics.jsonl`, `config.json`, `manifest.json`) and a stderr summary with the decision counts,
+best epoch, and validation NLL.
+
+**Check:** compare `val.overall.accuracy` with `val.overall.random_baseline` in
+`metrics.jsonl`. Accuracy alone is misleading because many decisions have only one or two legal
+candidates; the baseline is high for the same reason.
 
 ### 4.6 Benchmark against the baselines
 
@@ -433,6 +546,24 @@ over ≥ 100 games; gate 2 requires > 0.25 over ≥ 200 games; both require a st
 average cumulative score than the opponents. A baseline calibration series (four mid bots)
 is always included.
 
+**Reads:** the policy artifact directory given by `--model-dir`, or nothing when an explicit
+`--fallback` is supplied. No server, dataset, or raw file is involved.
+
+**Does:** runs two seeded in-process series. The **primary** series seats `bot-ml1` in seat 0
+against three `simple` or `mid` opponents; the **calibration** series seats four `mid` bots and
+shows how much of the outcome is just the baseline. Game `i` uses `seed + i`, and each game is
+aborted with an error if it exceeds the step, round, or idle-poll cap. The harness aggregates
+sole wins, ties, win rate, average cumulative and round scores, per-opponent averages, and
+evaluates the requested gate.
+
+**Produces:** `bench.json` (full structured report plus per-game outcomes) and `bench.md` (short
+table and PASS/FAIL line) in `--out`, default `data/bench`. A failed gate exits 1 unless
+`--allow-fail` was given.
+
+**Check:** read `sole_wins`, `win_rate`, and both average scores, not just the gate verdict. The
+calibration series is the control: if four mid bots also win rarely, the seat or game length is
+doing more than the model. This stage is the only measure of playing strength (§1.4).
+
 ### 4.7 Run the bot
 
 Start the server with a matching `--players` count, then:
@@ -447,6 +578,24 @@ cargo run -p dutch-blitz-bot --bin bot-ml1 -- \
 `--verbosity`, `--apm`, `--jitter-pct`, `--seed`, `--rounds`) plus `--model-dir` and
 `--fallback {mid|simple|none}`. Omit `--fallback` to make a missing/incompatible artifact a
 hard startup error; pass it explicitly to opt into fallback-only startup.
+
+**Reads:** a running Dutch Blitz server over HTTP, plus the policy artifact directory if
+`--model-dir` is given.
+
+**Does:** joins the server-configured lobby, starts each round, polls the public view, encodes
+the state once, scores every legal candidate with the artifact, and submits the highest-scoring
+action. If the artifact is missing, incompatible, or inference fails (empty candidate list,
+scoring error, malformed scores), it uses `--fallback` and reports the reason **once per run**.
+With `none` it submits no action and leaves the decision to the runner's existing last resort.
+Otherwise the runner behaves exactly like the other bot binaries.
+
+**Produces:** stdout action logs (`JOINED`, `START`, step blocks, `SCORES`; detail depends on
+`--verbosity`) and the submitted actions in the live game. No local files are written. It exits
+0 after `--rounds` completed rounds or a finished game, and 1 on a startup or runtime error.
+
+**Check:** start the server with the same `--players` count. Expect one run-level warning if the
+fallback was used; repeated per-poll warnings would indicate a bug. This connects to the same
+server API as a human client, so it sees only public information.
 
 ### 4.8 Optional: self-play RL and comparison
 
@@ -477,6 +626,26 @@ promotes an artifact.
 The recorded spec-count command used the exact flags above with target 10 and seed 7; its
 reports are tracked at `docs/bot-ml1/bench-compare-spec/`.
 
+**Reads:** the supervised artifact given by `--source-artifact`. Self-play games are simulated
+in-process against three additional copies of the same policy; no server and no raw data are
+used.
+
+**Does:** samples actions from the policy softmax at `--temperature` instead of always taking
+the argmax, records state/candidates/action/reward/terminal result, assigns outcome rewards
+(`--reward-win`, `--reward-tie`, `--reward-loss`) with optional per-seat shaping
+(`--shaping {off|round_score|dutch_progress}` and `--shaping-weight`), and applies `--updates`
+REINFORCE passes with a mean-return baseline. The encoder is frozen unless `--train-encoder` is
+given. The source artifact is opened read-only and the output directory must be new.
+
+**Produces:** a **new** artifact directory containing the usual policy files plus
+`rl-manifest.json`, `rl-config.json`, `trajectories.jsonl` and RL metrics. `bench-compare` then
+runs both checkpoints through the same gate harness and writes `comparison.json` and
+`comparison.md`; it never copies, replaces, or deletes either artifact, and its promotion
+verdict is advisory. The recorded spec-count comparison was a negative result (§6).
+
+**Check:** look at the per-gate rate and score deltas, not only the verdict. A higher rate with a
+lower average score, or a result below the minimum game count, is not a promotion candidate.
+
 ### 4.9 Plot training curves and update the run index
 
 ```sh
@@ -494,6 +663,22 @@ shape (`train.card` = autoencoder, `train.overall` = policy), so both flavors ca
 Re-running with identical inputs is byte-identical. Run `python3 tools/test_plot_training.py`
 for the seven unit tests. The panel-by-panel reading guide is in §7 and is also linked from
 `tools/README.md`.
+
+**Reads:** each run directory's `metrics.jsonl` for the curves and `config.json` /
+`manifest.json` for the legend label, seed, training configuration, and best/final validation
+metrics used in the index row. It never modifies the run directory.
+
+**Does:** detects each run's flavor, builds one SVG containing only the panels that flavor
+supports, and optionally writes a tidy `run,flavor,epoch,series,value` CSV and appends one row
+per run to a tracked index CSV. Mixed autoencoder and policy runs can be overlaid in a single
+figure. Output bytes are deterministic for identical inputs, so figures can be committed.
+
+**Produces:** the SVG named by `--out`, an optional CSV named by `--csv`, and optional rows in
+`--index` (header created on first use; identical rows are skipped unless `--force`). Exit 0 on
+success, 2 on bad arguments or unreadable metrics.
+
+**Check:** open the SVG and read it with §7. If a panel is missing, that run has no such series
+(for example, policy panels never appear for an autoencoder run).
 
 ## 5. Model card
 
@@ -680,7 +865,406 @@ A policy-specific warning applies to the accuracy and NLL panels taken together:
 - In plain language: "the optimizer's step size, shown so you can tell which learning rate the
   other curves belong to; it should be a flat line."
 
-## 8. References
+## 8. Applications
+
+This section is a reference manual for every executable in the pipeline, in man-page style. Each
+entry lists what the program is for, its synopsis, what it reads and writes, every option, exit
+status, and operational notes. All paths are relative to the repo root. Rust binaries are run
+through Cargo, so `--` separates Cargo's own flags from the program's flags. "Exit 1" below means
+a general runtime error unless a more specific code is listed.
+
+### 8.1 `collect` — headless self-play data collector
+
+**Synopsis**
+
+```text
+cargo run --release -p dutch-blitz-bot --bin collect -- [OPTIONS]
+```
+
+**Purpose:** generate supervised training data by playing complete four-player games in-process
+and recording every public observation, candidate list, action attempt, and final result.
+
+**Reads:** nothing. Games are created directly from `GameConfig`; no server or network is used.
+
+**Writes:** `<out>/<seed>-<game_index>.jsonl` per game and `<out>/manifest.json`.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--out` | directory | `data/raw` | Output directory; created if missing |
+| `--games` | integer | `20` | Number of complete games |
+| `--seed` | integer | `42` | Base seed; game `i` uses `seed + i` |
+| `--target-score` | integer | `75` | Cumulative score that ends a game |
+| `--players` | 2–4 | `4` | Players per game; use 4 for schema v1 |
+| `--policy-mix` | comma list of `simple`, `mid`, `random` | `simple,mid,random` | Seat policies, cycled by seat index |
+
+**Exit status:** 0 on success; 2 for an empty mix or unknown policy name; non-zero on I/O
+failure.
+
+**Notes:** hidden cards are never recorded. Rejected action attempts are recorded (`accepted:
+false`) because the dataset builder deduplicates repeated snapshots. Fresh runs produce new
+game/player UUIDs even with the same seed; determinism is verified by rebuilding from the *same
+raw input*.
+
+### 8.2 `build-dataset` — compact schema-v1 dataset builder
+
+**Synopsis**
+
+```text
+cargo run --release -p dutch-blitz-ml --bin build-dataset -- INPUT... -o DIR [OPTIONS]
+cargo run --release -p dutch-blitz-ml --bin build-dataset -- -i DIR [-i DIR]... -o DIR [OPTIONS]
+```
+
+**Purpose:** convert collector JSONL into compact, deduplicated, whole-game-split training,
+validation, and test shards.
+
+**Reads:** collector JSONL files. Directories are scanned recursively; every file except
+`manifest.json` is read as JSONL.
+
+**Writes:** `train.jsonl`, `val.jsonl`, `test.jsonl`, `manifest.json` under `--out`.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `INPUT...` | files/directories | none | Positional inputs; at least one input is required overall |
+| `-i`, `--input` | file/directory | none | Repeatable input, combined with positional inputs |
+| `-o`, `--out` | directory | required | Output dataset directory |
+| `--seed` | integer | `42` | Split seed for the 70/15/15 whole-game split |
+| `--dataset-id` | text | `dataset-<seed>` | Stable id copied into every downstream manifest |
+
+**Exit status:** 0 on success; 1 on a build error; 2 when no input is supplied.
+
+**Notes:** duplicate `(game_id, state_version)` records collapse into one sample; unencodable
+records are dropped and counted as `excluded`. Splits are by whole game, never by state.
+
+### 8.3 `train-autoencoder` — representation pretraining
+
+**Synopsis**
+
+```text
+cargo run -p dutch-blitz-ml --bin train-autoencoder -- --dataset DIR -o DIR [OPTIONS]
+```
+
+**Purpose:** train the schema-v1 reconstruction autoencoder that supplies the state latent for
+the policy.
+
+**Reads:** a dataset directory (`train.jsonl`, `val.jsonl`, `manifest.json`).
+
+**Writes:** a run directory (§3.1): checkpoints, optimizer state, `metrics.jsonl`,
+`config.json`, `manifest.json`.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--dataset` | directory | required | Dataset directory |
+| `-o`, `--out` | directory | required | New/existing run directory |
+| `--epochs` | integer | `50` | Training epochs |
+| `--batch-size` | integer | `128` | Samples per optimizer step |
+| `--learning-rate` | float | `0.001` | Adam learning rate |
+| `--latent-dim` | integer | `16` | Latent width |
+| `--seed` | integer | `42` | Weight init and per-epoch shuffle seed |
+| `--patience` | integer | omitted (off) | Stop after N non-improving epochs; `0` also disables |
+
+**Exit status:** 0 on success; 1 on error.
+
+**Notes:** CPU only. `best.bpk` (lowest validation total loss) is canonical; `last.bpk` is the
+final epoch. Losses are reconstruction diagnostics only.
+
+### 8.4 `evaluate` — test-set metrics and latent export
+
+**Synopsis**
+
+```text
+cargo run -p dutch-blitz-ml --bin evaluate -- -r DIR [-d DIR] [OPTIONS]
+```
+
+**Purpose:** measure a trained autoencoder on the held-out test split and export latent vectors
+for inspection.
+
+**Reads:** an autoencoder run directory and the dataset's `test.jsonl`.
+
+**Writes:** `eval.json`, `latent.csv`, and an updated `manifest.json` with `test_metrics`.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `-r`, `--run-dir` | directory | required | Run directory containing `manifest.json` and a checkpoint |
+| `-d`, `--dataset` | directory | manifest's dataset | Dataset holding `test.jsonl` |
+| `--seed` | integer | manifest's seed | Batch-order seed |
+| `--batch-size` | integer | `256` | Samples per evaluation batch |
+| `--checkpoint` | filename | `best.bpk` | Checkpoint file inside the run directory |
+
+**Exit status:** 0 on success; 1 on error (missing checkpoint, empty test split, mismatch).
+
+**Notes:** does not retrain and does not modify weights. `eval.json` includes overall, per-phase,
+and early/middle/late-round slices.
+
+### 8.5 `train-policy` — supervised candidate scoring
+
+**Synopsis**
+
+```text
+cargo run -p dutch-blitz-ml --bin train-policy -- \
+  --raw DIR --dataset DIR --base-encoder DIR -o DIR [OPTIONS]
+```
+
+**Purpose:** train the candidate-scoring policy that `bot-ml1` runs, by imitating recorded `mid`
+decisions.
+
+**Reads:** raw collector JSONL; dataset manifest (splits and normalization); base autoencoder
+artifact.
+
+**Writes:** a policy run directory (§3.2).
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--raw` | directory | required | Raw collector JSONL |
+| `--dataset` | directory | required | Dataset directory with game splits |
+| `--base-encoder` | directory | required | Autoencoder artifact reused as the encoder |
+| `-o`, `--out` | directory | required | Output run directory |
+| `--epochs` | integer | `10` | Training epochs |
+| `--batch-size` | integer | `32` | Decisions per optimizer step |
+| `--learning-rate` | float | `0.001` | Adam learning rate |
+| `--seed` | integer | `42` | Per-epoch shuffle seed |
+| `--head-hidden` | comma-separated widths | `64` | Scoring-head hidden layers |
+| `--freeze-encoder` | flag | off | Train only the head |
+| `--patience` | integer | omitted (off) | Stop after N non-improving epochs; `0` disables |
+
+**Exit status:** 0 on success; 1 on error, including a base/dataset normalization mismatch.
+
+**Notes:** only accepted `mid` decisions whose chosen action is in the recorded candidate list
+are kept. Best checkpoint = lowest validation NLL.
+
+### 8.6 `train-selfplay` — experimental RL fine-tuning
+
+**Synopsis**
+
+```text
+cargo run -p dutch-blitz-ml --bin train-selfplay -- \
+  --source-artifact DIR -o NEW_DIR [OPTIONS]
+```
+
+**Purpose:** fine-tune a supervised policy with listwise REINFORCE (mean-return baseline) from
+seeded self-play; experimental, and never promoted automatically.
+
+**Reads:** the source policy artifact; self-play games run in-process.
+
+**Writes:** a new artifact directory with the usual policy files plus `rl-manifest.json`,
+`rl-config.json`, `trajectories.jsonl`, and RL metrics.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--source-artifact` | directory | required | Supervised policy to start from; read-only |
+| `-o`, `--out` | directory | required | New directory; must not exist or must be empty |
+| `--games` | integer | `4` | Self-play games recorded before each update pass |
+| `--updates` | integer | `1` | Optimizer passes over recorded decisions |
+| `--batch-size` | integer | `32` | Decisions per optimizer step |
+| `--learning-rate` | float | `0.0001` | Adam learning rate |
+| `--temperature` | float | `1.0` | Softmax sampling temperature (higher = more random) |
+| `--seed` | integer | `42` | Deals, sampling, and shuffle seed |
+| `--target-score` | integer | `75` | Winning cumulative score per game |
+| `--train-encoder` | flag | off | Also update the encoder (default frozen) |
+| `--max-steps` | integer | `100000` | Abort a game after this many actions |
+| `--max-rounds` | integer | `1000` | Abort a game after this many start barriers |
+| `--max-idle-polls` | integer | `2000` | Abort a game after this many idle polls |
+| `--shaping` | `off`, `round_score`, `dutch_progress` | `off` | Optional per-seat reward shaping |
+| `--shaping-weight` | float | `0.01` | Shaping multiplier (term clamped to [-1, 1]) |
+| `--reward-win` | float | `1.0` | Reward for a sole win |
+| `--reward-tie` | float | `0.25` | Reward for a shared win |
+| `--reward-loss` | float | `-1.0` | Reward for a loss or unfinished game |
+
+**Exit status:** 0 on success; 1 on error, including a source/output collision or non-empty
+output.
+
+**Notes:** the source artifact is never written. Promotion is a manual decision after reviewing
+a `bench-compare` report.
+
+### 8.7 `bench` — seeded baseline benchmark and gates
+
+**Synopsis**
+
+```text
+cargo run -p dutch-blitz-bot --bin bench -- [--opponent simple|mid] [OPTIONS]
+```
+
+**Purpose:** measure playing strength by seating `bot-ml1` in seat 0 against three baseline bots
+over seeded complete games.
+
+**Reads:** a policy artifact via `--model-dir`, or an explicit fallback. No server or dataset.
+
+**Writes:** `bench.json` and `bench.md` under `--out`.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--opponent` | `simple`, `mid` | `simple` | Baseline policy in seats 1–3 |
+| `--games` | integer | `100` | Games per series (primary and calibration) |
+| `--target-score` | integer | `75` | Winning cumulative score |
+| `--seed` | integer | `42` | Base seed; game `i` uses `seed + i` |
+| `--model-dir` | directory | none | Trained policy artifact |
+| `--fallback` | `mid`, `simple`, `none` | unset (mid at runtime) | Policy used when the model cannot decide; passing it explicitly also permits benchmarking without an artifact |
+| `--out` | directory | `data/bench` | Report directory |
+| `--allow-fail` / `--no-gate` | flag | off | Write reports and exit 0 even if the gate fails |
+| `--max-steps` | integer | `100000` | Abort a game after this many actions |
+| `--max-rounds` | integer | `1000` | Abort a game after this many start barriers |
+| `--max-idle-polls` | integer | `2000` | Abort a game after this many idle polls |
+
+**Exit status:** 0 when the requested gate passes or `--allow-fail` is given; 1 when it fails or
+on error.
+
+**Notes:** the calibration series (four mid bots) always runs. Passing `--fallback` explicitly is
+what permits benchmarking without an artifact.
+
+### 8.8 `bench-compare` — supervised vs RL comparison
+
+**Synopsis**
+
+```text
+cargo run -p dutch-blitz-bot --bin bench-compare -- \
+  --supervised DIR --rl DIR [OPTIONS]
+```
+
+**Purpose:** run both spec gates for a supervised and an RL checkpoint and report deltas plus an
+advisory promotion verdict.
+
+**Reads:** two policy artifact directories; games run in-process.
+
+**Writes:** `comparison.json` and `comparison.md` under `--out`.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--supervised` | directory | required | Supervised artifact |
+| `--rl` | directory | required | Self-play artifact; must differ from `--supervised` |
+| `--games-simple` | integer | `100` | Gate 1 games |
+| `--games-mid` | integer | `200` | Gate 2 games |
+| `--target-score` | integer | `75` | Winning cumulative score |
+| `--seed` | integer | `42` | Base seed |
+| `--fallback` | `mid`, `simple`, `none` | `mid` | Fallback when a model cannot decide |
+| `--out` | directory | `data/bench/compare` | Report directory |
+| `--max-steps`, `--max-rounds`, `--max-idle-polls` | integers | `100000`, `1000`, `2000` | Stall caps |
+
+**Exit status:** 0 when the comparison is produced (including a `NO` verdict); 1 on an
+operational error (bad path, same directory twice, benchmark failure).
+
+**Notes:** never copies, replaces, or deletes an artifact. A `NO` verdict means the RL
+checkpoint should not be promoted; promotion is manual.
+
+### 8.9 `bot-ml1` — model-driven bot client
+
+**Synopsis**
+
+```text
+cargo run -p dutch-blitz-bot --bin bot-ml1 -- --name NAME [--model-dir DIR] [OPTIONS]
+```
+
+**Purpose:** play on a live server using the trained candidate-scoring policy, with a
+configurable fallback.
+
+**Reads:** the server's HTTP API and, optionally, a policy artifact.
+
+**Writes:** stdout action logs only; actions are submitted to the server.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--server` | URL | `http://127.0.0.1:8080` | Server base URL |
+| `--name` | text | required | Display name used when joining |
+| `--join-id` | text | generated UUID | Idempotency key for the lobby join |
+| `--poll-ms` | milliseconds | `250` | Polling interval |
+| `--verbosity` | `quiet`, `normal`, `debug` | `normal` | Log detail |
+| `--apm` | integer | `30` | Actions per minute; 0 = as fast as possible |
+| `--jitter-pct` | integer | `50` | Jitter applied to each action gap |
+| `--seed` | integer | none | Deterministic jitter seed |
+| `--rounds` | integer | `0` | Stop after N rounds; 0 = play until the game finishes |
+| `--model-dir` | directory | none | Policy artifact |
+| `--fallback` | `mid`, `simple`, `none` | unset (mid at runtime) | Policy used when the model cannot decide; passing it explicitly also permits startup without an artifact |
+
+**Exit status:** 0 after the requested rounds or a finished game; 1 on a startup or runtime
+error, including a missing artifact when `--fallback` was **not** passed.
+
+**Notes:** strict startup by default. Passing `--fallback` explicitly opts into starting without
+a valid artifact, with a one-time warning. Ties prefer the first candidate. The bot never sees
+hidden cards.
+
+### 8.10 `latent-comparison` — latent-width reproducibility table
+
+**Synopsis**
+
+```text
+cargo run -p dutch-blitz-ml --bin latent-comparison -- [OPTIONS]
+```
+
+**Purpose:** train and evaluate latent widths 8, 16, and 32 on a tiny deterministic synthetic
+dataset, then write a Markdown comparison table.
+
+**Reads:** no external data; the dataset is generated in a temporary directory from `--seed`.
+
+**Writes:** a Markdown file at `--out` (default `docs/bot-ml1/latent-dim-comparison.md`).
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `-o`, `--out` | path | `docs/bot-ml1/latent-dim-comparison.md` | Output Markdown |
+| `--seed` | integer | `42` | Dataset generation, weight init, and shuffle seed |
+| `--epochs` | integer | `3` | Epochs per latent width |
+| `--batch-size` | integer | `32` | Samples per optimizer step |
+
+**Exit status:** 0 on success; 1 on error.
+
+**Notes:** this is a reproducibility smoke check, not a model-selection experiment. The table is
+reconstruction-only and shows differences too small to choose a width from.
+
+### 8.11 `tools/plot_training.py` — training curves and run index
+
+**Synopsis**
+
+```text
+python3 tools/plot_training.py --run DIR[:LABEL] [--run DIR[:LABEL]]... --out PATH.svg \
+  [--csv PATH] [--index PATH] [--force]
+```
+
+**Purpose:** plot per-epoch training metrics for one or more artifact runs and maintain a
+tracked run index. Standard library only (no matplotlib or pip).
+
+**Reads:** each run's `metrics.jsonl`, `config.json`, and `manifest.json`.
+
+**Writes:** an SVG; optionally a tidy CSV and index rows.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--run` | `DIR[:LABEL]` | required, repeatable | Artifact run directory and optional legend label |
+| `--out` | path | required | SVG output path |
+| `--csv` | path | none | Also write `run,flavor,epoch,series,value` rows |
+| `--index` | path | none | Append one row per run to this CSV (header created if missing) |
+| `--force` | flag | off | Append even when an identical row already exists |
+
+**Exit status:** 0 on success; 2 on bad arguments or unreadable/malformed metrics.
+
+**Notes:** output is byte-identical for identical inputs. Panels whose flavor is absent are
+omitted. See §7 for how to read each panel.
+
+### 8.12 `tools/audit_dataset.py` — independent dataset verification
+
+**Synopsis**
+
+```text
+python3 tools/audit_dataset.py --raw DIR --dataset DIR [--rerun DIR]
+```
+
+**Purpose:** independently verify that collector output and a built dataset agree with schema v1,
+without trusting the Rust encoders.
+
+**Reads:** the raw collector directory, the built dataset, and optionally a second build from the
+same raw input.
+
+**Writes:** a stdout report only; nothing on disk is changed.
+
+| Option | Value | Default | Meaning |
+|---|---|---|---|
+| `--raw` | directory | required | Collector JSONL plus `manifest.json` |
+| `--dataset` | directory | required | Dataset from `build-dataset` |
+| `--rerun` | directory | none | Second build from the same raw input, for byte comparison |
+
+**Exit status:** 0 all checks pass (notes may still print); 1 one or more concrete failures;
+2 bad arguments or unreadable input.
+
+**Notes:** re-derives all 160 card classes and 225 non-card values in Python. Duplicate records
+are expected and informational; a `FAIL` means do not train on the dataset.
+
+## 9. References
 
 - Spec and tickets: `.scratch/bot-ml1/spec.md`, `.scratch/bot-ml1/issues/01..16-*.md`
 - Experiment plan: `docs/TRAINING_PLAN.md` (milestones 1–5)
