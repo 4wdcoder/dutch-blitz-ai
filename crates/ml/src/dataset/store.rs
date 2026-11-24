@@ -1,5 +1,8 @@
 //! Compact dataset storage records and (de)serialization helpers (ticket 06).
 
+/// Filename of the dataset manifest. Shared with policy dataset loading.
+pub const MANIFEST_FILENAME: &str = "manifest.json";
+
 use crate::features::schema::FeatureGroup;
 use crate::features::schema::FeatureSchema;
 use crate::Normalization;

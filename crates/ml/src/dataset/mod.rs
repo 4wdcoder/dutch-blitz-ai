@@ -3,6 +3,7 @@
 pub mod builder;
 pub mod integrity;
 pub mod loader;
+pub mod policy;
 pub mod split;
 pub mod store;
 
@@ -17,8 +18,12 @@ pub use loader::{
     load_shard, load_shards, load_split, Batch, BatchIter, Batcher, DatasetSplit, Epochs, Sample,
     Shards, Split,
 };
+pub use policy::{
+    load_policy_dataset, PolicyDataError, PolicyDataset, PolicyFilterCounts, PolicySample,
+    RawCandidate, RawTransition,
+};
 pub use split::{split, split_game_ids, split_game_ids_str, split_games, GameSplit};
 pub use store::{
     read_jsonl, write_jsonl, CompactRecord, DatasetManifest, DatasetRecord, DatasetSample,
-    ShardRecord, SplitGameIds, SplitSampleCounts, TrainingSample,
+    ShardRecord, SplitGameIds, SplitSampleCounts, TrainingSample, MANIFEST_FILENAME,
 };

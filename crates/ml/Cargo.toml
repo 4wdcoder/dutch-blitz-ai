@@ -36,3 +36,7 @@ path = "src/bin/evaluate.rs"
 [[bin]]
 name = "latent-comparison"
 path = "src/bin/latent-comparison.rs"
+
+[[bin]]
+name = "train-policy"
+path = "src/bin/train-policy.rs"

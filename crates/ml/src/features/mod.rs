@@ -1,5 +1,6 @@
 //! Feature extraction and validation for observable Dutch Blitz game states.
 
+pub mod candidate_encoder;
 pub mod card_encoder;
 pub mod context_encoder;
 pub mod dutch_encoder;

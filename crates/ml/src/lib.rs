@@ -6,9 +6,25 @@ pub mod model;
 pub mod train;
 
 pub use dataset::loader::{Batch, Batcher, Sample, Shards, Split};
+pub use dataset::policy::{
+    load_policy_dataset, PolicyDataset, PolicyFilterCounts, PolicySample, RawCandidate,
+    RawTransition,
+};
+pub use features::candidate_encoder::{
+    encode_candidate, encode_candidates, ActionType, CandidateEncoder, CANDIDATE_DIM,
+    CANDIDATE_SCHEMA_VERSION,
+};
 pub use features::card_encoder::CardLocationFeatures;
 pub use features::schema::FeatureSchema;
 pub use features::state_encoder::{EncodedState, Normalization, StateEncoder};
+
+// Ticket-12 inference entry point. Burn stays behind `PolicyArtifact`:
+// `PolicyArtifact::load(dir)` followed by `score_candidates(&PublicGameView,
+// &[GameAction])` (or `choose_action`) needs only protocol types and plain
+// `Vec<f32>` / `GameAction` values. See `train::policy` for the full API.
+pub use train::policy::{
+    PolicyArtifact, PolicyArtifactError, PolicyTrainConfig, PolicyTrainError, PolicyTrainReport,
+};
 
 #[doc(hidden)]
 pub use burn as _burn;

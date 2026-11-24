@@ -2,6 +2,7 @@
 
 pub mod artifact;
 pub mod eval;
+pub mod policy;
 pub mod runner;
 
 pub use eval::{
@@ -23,4 +24,18 @@ pub use runner::{
     TrainingConfig, ARTIFACT_VERSION, BEST_CHECKPOINT, BEST_OPTIMIZER, CONFIG_FILE,
     LAST_CHECKPOINT, LAST_OPTIMIZER, LEGACY_MODEL_CHECKPOINT, MANIFEST_FILE, METRICS_FILE,
     MODEL_CHECKPOINT, MODEL_VERSION,
+};
+
+// `PolicyArtifact` is the deliberate inference boundary: it takes protocol
+// types and returns plain values, so ticket 12's bot crate needs no Burn.
+pub use policy::{
+    build_policy, evaluate_policy, load_policy_checkpoint, read_manifest as read_policy_manifest,
+    save_policy_checkpoint, train_policy, validate_dataset as validate_policy_dataset,
+    validate_manifest as validate_policy_manifest, write_manifest_json as write_policy_manifest,
+    ActionTypeBreakdown, ActionTypeMetric, BaseEncoderRef, PolicyArtifact, PolicyArtifactError,
+    PolicyConfig, PolicyEpochMetric, PolicyEvalMetrics, PolicyManifest, PolicyMetrics,
+    PolicyTrainConfig, PolicyTrainError, PolicyTrainReport, POLICY_ARTIFACT_VERSION,
+    POLICY_BEST_CHECKPOINT, POLICY_BEST_OPTIMIZER, POLICY_CONFIG_FILE, POLICY_LAST_CHECKPOINT,
+    POLICY_LAST_OPTIMIZER, POLICY_LEGACY_MODEL_CHECKPOINT, POLICY_MANIFEST_FILE,
+    POLICY_METRICS_FILE, POLICY_MODEL_CHECKPOINT, POLICY_MODEL_VERSION,
 };
