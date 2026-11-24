@@ -14,7 +14,8 @@ Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect
 | `crates/protocol` | JSON request/response DTOs shared by server and clients |
 | `crates/server` | Axum HTTP server, in-memory registry, runtime configuration, tracing |
 | `crates/test-client` | Print-only CLI client that joins the server-configured lobby, starts it, and polls public state |
-| `crates/bot` | Automated bot clients (`bot-simple`, `bot-mid`, `bot-template`) for training and play-testing |
+| `crates/bot` | Automated bot clients (`bot-simple`, `bot-mid`, `bot-template`, `bot-ml1`) for training and play-testing |
+| `crates/ml` | Burn feature encoders, datasets, autoencoder/policy training, evaluation, and artifacts for `bot-ml1` |
 
 ## Run
 
@@ -243,3 +244,24 @@ python3 tools/audit_dataset.py \
 
 See [tools/README.md](tools/README.md) for the full procedure, pass criteria,
 and expected non-failures.
+
+## ML bot (bot-ml1)
+
+`bot-ml1` loads a trained policy artifact and scores every legal action with a Burn model;
+it is experimental and has not passed the benchmark win gates. Start the server with a
+matching `--players` count, then:
+
+```sh
+cargo run -p dutch-blitz-bot --bin bot-ml1 -- \
+  --server http://127.0.0.1:8080 --name Alice \
+  --model-dir artifacts/policy-smoke-001 --fallback mid
+```
+
+`--model-dir` must contain a policy artifact (`manifest.json` + `best.bpk`). Without a valid
+artifact the bot fails at startup unless `--fallback {mid|simple|none}` is passed explicitly;
+runtime inference failures use the same fallback. Trained artifacts are not checked in.
+
+See [docs/ml.md](docs/ml.md) for the complete pipeline (collect → audit → build dataset →
+train autoencoder → evaluate → train policy → benchmark, plus optional self-play RL),
+feature schema v1, the artifact contract, model card, recorded results (including negative
+ones), and the training-curve interpretation guide.

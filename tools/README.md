@@ -214,6 +214,9 @@ Panels: total loss (train/val), card/binary/numeric losses (autoencoder), policy
 NLL (train/val), policy accuracy against `random_baseline`, and learning rate.
 The x axis is the zero-based epoch index. Solid lines are train, dashed are
 validation, dotted/dash-dot are the random baseline; the legend lists run labels.
+For a panel-by-panel explanation of what each curve measures, its units, positive and
+negative trends, and a plain-language reading, see the
+[graph interpretation guide](../docs/ml.md#7-graph-interpretation-guide).
 
 The SVG contains no timestamps, UUIDs, or absolute paths, and runs are ordered
 by label, so identical inputs always produce byte-identical files. An empty or

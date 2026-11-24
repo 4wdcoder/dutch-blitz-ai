@@ -1,0 +1,690 @@
+# bot-ml1 — ML pipeline and reproducibility
+
+This document is the maintainer's and end user's guide to the Dutch Blitz machine-learning
+work: how it is designed, what the feature and artifact contracts are, how to reproduce every
+stage from the CLI, what the recorded results actually show, and how to read the training
+graphs. It covers tickets 01–16 of `.scratch/bot-ml1/spec.md`.
+
+> **Read this first:** the autoencoder's metrics are **reconstruction** metrics. A low loss
+> does not mean the model understands strategy, plays well, or has learned anything about
+> hidden cards. Playing strength is measured only by the seeded benchmark (ticket 13/14).
+
+## 1. Design
+
+### 1.1 Phased delivery
+
+The work is deliberately staged so each phase produces a verifiable artifact before the next
+one depends on it.
+
+| Phase | Tickets | Deliverable |
+|---|---|---|
+| 1 — observable-state foundation | 01–03 | `dutch-blitz-ml` crate, headless collector, typed validation of public snapshots |
+| 2 — feature encoding and data | 04–07 | feature schema v1 encoders, game-level 70/15/15 dataset, compact loader/batcher |
+| 3 — representation learning | 08–10 | Burn CPU autoencoder with composite reconstruction loss, training loop, evaluation, latent export, artifact loader |
+| 4 — playing policy | 11–13 | supervised candidate-scoring head, `bot-ml1` inference, seeded benchmark against `bot-simple` / `bot-mid` |
+| 5 — optional RL | 14 | experimental self-play policy-gradient fine-tuning and supervised-vs-RL comparison (no promotion) |
+| 6 — reproducibility tooling | 15–16 | this document, dataset audit, training-curve plots and tracked run index |
+
+The phased boundary matters: phase 3 answers "can we encode and reconstruct visible states?";
+phase 4 answers "can a model choose actions that win?". The first question being answered
+positively is **not** evidence for the second.
+
+### 1.2 Public-observation constraint
+
+Every model input comes from `PublicGameView`, i.e. exactly what a player at the table can
+see. The collector drives four in-process players through the public `GameSlot` API; there is
+no HTTP recorder and no privileged state in the training path.
+
+Explicitly **excluded** from model inputs: hidden Blitz/Post/Wood card identities, buried
+post-pile card identities, game IDs, player names, timestamps, state version, winners, blitzer
+and any other post-game outcome. Full post-pile contents *are* serialized by the server and
+are used by validation for identity checks, but the feature encoder deliberately keeps only
+the three exposed tops per player; buried cards are encoded as location class `0` (unknown).
+
+Implementation evidence: `features::validation` rejects duplicate visible card IDs and
+inconsistent counts rather than repairing them; `features::card_encoder` leaves unseen cards
+at class 0; `state_encoder::tests::no_terminal_outcome` asserts that changing winners/blitzer
+does not change the encoded vector.
+
+### 1.3 Crate layout
+
+```text
+crates/ml/                         (dutch-blitz-ml; Burn stays here)
+  src/features/     schema.rs, validation.rs, card/player/dutch/context/state encoders,
+                    candidate_encoder.rs (40-float action layout, ticket 11)
+  src/dataset/      builder, split, integrity, store, loader/batcher, policy-sample filter
+  src/model/        autoencoder.rs, policy.rs
+  src/train/        runner.rs, eval.rs, artifact.rs, policy.rs, selfplay.rs
+  src/bin/          build-dataset, evaluate, train-autoencoder, train-policy,
+                    train-selfplay, latent-comparison
+crates/bot/                        (dutch-blitz-bot)
+  src/bin/collect.rs               headless self-play collector
+  src/bin/bot-ml1.rs               model-driven bot binary
+  src/bin/bench.rs, bench.rs       seeded in-process benchmark + gates
+  src/bin/bench-compare.rs         supervised-vs-RL comparison
+  src/ml1.rs                       artifact loading, candidate scoring, fallback policy
+```
+
+`bot-ml1` never imports Burn: `dutch_blitz_ml::PolicyArtifact` accepts and returns protocol
+types and plain `Vec<f32>` scores. The one historical exception to the original layering note
+is ticket 14: the self-play driver lives in `crates/ml` and therefore added dependencies on
+`dutch-blitz-core`, `dutch-blitz-server`, `tokio` and `uuid`. No cycle was introduced.
+
+### 1.4 Reconstruction quality is not playing strength
+
+- The **autoencoder** is trained unsupervised to reproduce the input vector. `total/card/
+  binary/numeric` losses, card top-1, binary accuracy and numeric MAE say how faithfully it
+  rebuilds *visible* features. They say nothing about which action to take.
+- The **policy** is trained supervised on actions recorded from a `mid`-policy seat. Its NLL
+  and top-1 accuracy measure imitation of those recorded decisions, not wins.
+- **Playing strength** is measured only by `bench` / `bench-compare`: seeded, in-process games
+  where `bot-ml1` sits in seat 0 and three baseline bots fill the other seats. See §6.
+
+The recorded results are a good illustration: the smoke autoencoder reached a test total loss
+of ~1.53 and the policy reached ~0.98 top-1 accuracy, yet the benchmark gates did **not**
+pass and the RL fine-tune was a negative result.
+
+## 2. Feature schema v1
+
+The schema version is `ml-feature-schema-v1` (`FeatureSchema::VERSION`). The dense vector has
+**3745** dimensions (`FeatureSchema::V1_INPUT_DIM`), split into four fixed, contiguous groups.
+Offsets and lengths are stored in every autoencoder manifest (`group_offsets`) and checked on
+load.
+
+| Group | Offset | Length | Contents |
+|---|---:|---:|---|
+| `card_location` | 0 | 3520 | 160 cards × 22 one-hot location classes |
+| `player` | 3520 | 152 | 4 seats × 38 features |
+| `central_dutch` | 3672 | 64 | 4 colours × 4 pile slots × 4 features |
+| `context` | 3736 | 9 | game-level context |
+| **Total** | | **3745** | |
+
+Compact dataset records store 160 `u8` card classes, **88 numeric** values and **137 binary**
+values (225 non-card values interleaved back into group order by the `noncard_is_binary()`
+mask). The autoencoder expands the card classes to one-hot logits per batch.
+
+### 2.1 Card identity and location (group A)
+
+Card identity index:
+
+```text
+index = seat * 40 + color_index * 10 + (number - 1)
+color_index: blue=0, red=1, yellow=2, green=3
+```
+
+Seat comes from the public player list, so player list order does not affect the encoding.
+Location classes:
+
+| Class | Meaning |
+|---:|---|
+| 0 | unknown / hidden |
+| 1–5 | seat 0: Blitz, Post1, Post2, Post3, Wood |
+| 6–10 | seat 1: same five slots |
+| 11–15 | seat 2: same five slots |
+| 16–20 | seat 3: same five slots |
+| 21 | any central Dutch pile |
+
+Only visible tops are encoded for Blitz/Post/Wood. Every card in a central Dutch pile gets
+class 21. Buried post-pile cards and unseen cards stay class 0.
+
+### 2.2 Player features (group B)
+
+Each seat occupies 38 slots. The encoder's `base = seat * 38` is **local to group B**; the
+corresponding **absolute** dense offset is `3520 + seat * 38`:
+
+| Slots | Feature | Normalization |
+|---|---|---|
+| +0 | score | `score / max(target_score, 1)` (not clamped) |
+| +1 | round score | `round_score / max(target_score, 1)` (not clamped) |
+| +2 | Blitz count | `clamp(count / 10, 0, 1)` |
+| +3 | Wood count | `clamp(count / 30, 0, 1)` |
+| +4 | hand count | `clamp(count / 30, 0, 1)` |
+| +5..+7 | Post pile counts (first 3 piles) | `clamp(len / 10, 0, 1)` |
+| +8, +9 | Blitz / Wood presence masks | binary 0/1 |
+| +10..+12 | Post-top presence masks | binary 0/1 |
+| +13..+17 | Blitz top: 4-colour one-hot + `number / 10` | 1 binary one-hot group + 1 numeric |
+| +18..+22 | Wood top: same layout | |
+| +23..+27, +28..+32, +33..+37 | Post 1/2/3 tops: same layout | |
+
+An absent top yields presence mask 0 and all five value slots 0 — no sentinel card identity.
+Note the **score and round-score inputs are already present** in schema v1; they are the
+`score/target` and `round_score/target` values referenced by the ticket 16 notes.
+
+### 2.3 Central Dutch features (group C)
+
+`dutch_encoder.rs` computes `local_base = (color_index * 4 + slot) * 4` for 16 slots in
+protocol pile-creation order. That base is **local to group C** (0-based), so it maps to the
+**absolute** dense offset `3672 + local_base` — equivalently `3520 + 152 + (color_index * 4 +
+slot) * 4`, matching the `central_dutch` offset of 3672 in the §2 table. The `+0..+3` offsets
+below are relative to that slot base:
+
+| Offset | Feature |
+|---|---|
+| +0 | occupied (binary) |
+| +1 | top number / 10 (numeric, clamped) |
+| +2 | card count / 10 (numeric, clamped) |
+| +3 | complete (binary) |
+
+### 2.4 Context features (group D)
+
+The **absolute** dense-vector base is `3736` (= `3520 + 152 + 64`), matching the `context`
+group offset in the §2 table and `off_d = off_c + DUTCH_GROUP_LEN` in `state_encoder.rs`:
+
+| Offset | Feature | Normalization |
+|---|---|---|
+| +0 | round | `clamp(round / 10, 0, 1)` |
+| +1 | target score | `clamp(target / 100, 0, 1)` |
+| +2..+6 | phase one-hot | waiting=0, ready=1, in_progress=2, round_over=3, finished=4 |
+| +7 | completed pile count | `clamp(completed / 16, 0, 1)` |
+| +8 | total Dutch cards | `clamp(total / 160, 0, 1)` |
+
+### 2.5 Normalization parameters
+
+Stored in the serializable `Normalization` value and copied from the dataset manifest into
+each run manifest. Defaults:
+
+| Parameter | Default |
+|---|---:|
+| `max_round` | 10 |
+| `max_target_score` | 100 |
+| `max_blitz_count` | 10 |
+| `max_wood_count` | 30 |
+| `max_hand_count` | 30 |
+| `max_post_count` | 10 |
+| `max_dutch_pile_count` | 10 |
+| `max_completed_piles` | 16 |
+| `max_total_dutch_cards` | 160 |
+
+Counts and progress features are clamped to `[0, 1]`; score ratios are deliberately **not**
+clamped. Divisions guard against zero by using `max(value, 1)`. Normalization is dataset
+metadata, not a constant that loaders hard-code: `validate_manifest` does not reject custom
+values, but `load_with_dataset` requires artifact and dataset normalization to agree, and
+`bot-ml1` additionally requires a policy artifact's normalization to match the encoder
+compiled into the binary.
+
+### 2.6 Resolved visibility decisions (ticket 03)
+
+The five open questions from `docs/TRAINING_PLAN.md` §15 were resolved as follows:
+
+1. **Duplicate `BOT4:red:9` in the plan snapshot.** No duplicate visible ID occurs in 415
+   collected transitions. `apply_action` removes a card from its source before adding it to a
+   Dutch pile. The plan snapshot was synthetic/stale; validation now rejects duplicate visible
+   IDs.
+2. **Zero Blitz count with non-null top.** Never observed. Validation requires `blitz_top`
+   (and `wood_top`) to be `None` exactly when the corresponding count is zero.
+3. **Maximum concurrent Dutch piles per colour.** Four; validation rejects more.
+4. **Post-pile counts.** Available as `post_piles[i].len()`. Four-player games have 3 post
+   piles per player; two-player games have 5. **Schema v1 encodes only the first 3**, so a
+   two-player game's 4th and 5th post piles are silently dropped from group A/B. Use four
+   players when collecting data.
+5. **Full post-pile contents.** Genuinely public in the serialized view (`build_view`
+   serializes every card), and validation uses them for identity checks. Feature encoding
+   intentionally keeps the plan's **top-only** rule: buried post cards remain class 0 while
+   the full contents stay in the raw snapshot for later work.
+
+## 3. Artifact contract
+
+Each training stage writes a self-contained run directory `artifacts/<run>/`.
+
+### 3.1 Autoencoder artifacts
+
+Produced by `train-autoencoder`, extended by `evaluate`:
+
+| File | Purpose |
+|---|---|
+| `best.bpk` | **Canonical checkpoint** — lowest validation total loss; used by `Artifact::load`, `evaluate` and `train-policy` |
+| `last.bpk` | Most recent epoch's weights |
+| `model.bpk`, `model.mpk` | Byte-for-byte compatibility copies of `best.bpk` |
+| `best_optimizer.bpk`, `last_optimizer.bpk` | Adam state |
+| `metrics.jsonl` | One JSON object per epoch (also flat compatibility aliases such as `train_total`) |
+| `config.json` | Fully resolved `TrainingConfig` |
+| `manifest.json` | `RunManifest` (fields below) |
+| `eval.json` | Test metrics + provenance, written by `evaluate` |
+| `latent.csv` | `game_id,state_version,round,phase,z0..zN-1`, encoder only |
+
+`RunManifest` fields: `artifact_version` (`ml-train-artifact-v1`), `model_version`
+(`ml-autoencoder-v1`), `normalization`, `group_offsets`, `test_metrics` (added by `evaluate`),
+`dataset_id`, `feature_schema_version`, `input_dim`, `model` (`AutoencoderConfig`: input/latent
+dims and hidden widths), `config`, `train_samples`, `val_samples`, `epochs_completed`,
+`best_epoch`, `best_validation`, `last_validation`, `best_checkpoint`, `last_checkpoint`,
+`created_at_unix_secs`. Ticket-09 manifests lacking `model_version`, `normalization`,
+`group_offsets` or `test_metrics` are still accepted (serde defaults).
+
+`EvalRecord` (`eval.json`) records `artifact_version`, `model_version`, `dataset_id`,
+`feature_schema_version`, `split` (`test`), `checkpoint` (the file actually loaded), `seed`,
+`batch_size`, the full metric breakdown (`overall`, `by_phase`, `by_round_bucket`) and
+`created_at_unix_secs`.
+
+> **Why `model.mpk` is not the real model file:** Burn 0.22 has no MessagePack `Recorder`;
+> `.mpk` files cannot be written or read by this version. `model.mpk` and `model.bpk` are byte
+> copies of the canonical Burnpack checkpoint `best.bpk`, kept only for the filename in the
+> original spec. **`best.bpk` is canonical.**
+
+### 3.2 Policy artifacts
+
+Produced by `train-policy` (and reused by `bot-ml1`, `bench`, `bench-compare` and
+`train-selfplay`). Same checkpoint naming convention: `best.bpk` canonical, `last.bpk`,
+`model.bpk`/`model.mpk` copies, optimizer records, `metrics.jsonl`, `config.json`,
+`manifest.json`. Self-play adds `rl-manifest.json`, `rl-config.json` and
+`trajectories.jsonl`; a fresh RL run never overwrites its source artifact.
+
+`PolicyManifest` fields: `artifact_version` (`ml-policy-artifact-v1`), `model_version`
+(`ml-candidate-policy-v1`), `feature_schema_version`, `candidate_schema_version`,
+`normalization`, `dataset_id`, `raw_dir`, `dataset_dir`, `base_encoder` (`BaseEncoderRef`:
+artifact dir, artifact/model versions, feature schema, input/latent dims, normalization,
+frozen flag), `config`, `model`, `train_samples`, `val_samples`, `filter_counts`,
+`epochs_completed`, `best_epoch`, `best_validation`, `last_validation`, `best_checkpoint`,
+`last_checkpoint`, `created_at_unix_secs`, and optional `rl` (only for self-play artifacts).
+
+### 3.3 Compatibility rules
+
+`Artifact::load` (autoencoder) rejects, with a path-bearing error, any of:
+
+- feature schema version ≠ `ml-feature-schema-v1`;
+- non-empty model version ≠ `ml-autoencoder-v1`;
+- manifest or architecture `input_dim` ≠ 3745;
+- zero latent dimension, or config latent dimension ≠ architecture latent dimension;
+- invalid architecture or segment layout; non-empty `group_offsets` must equal the canonical
+  v1 groups and the groups must cover the input vector;
+- missing checkpoint, or a checkpoint with missing/unused/mismatched tensors.
+
+`Artifact::load_with_dataset` additionally requires the dataset manifest to agree on schema,
+input dimension, dataset id and normalization. Normalization is deliberately *not* compared
+with schema defaults in the manifest check, so a dataset trained with custom constants stays
+loadable.
+
+`PolicyArtifact::load` rejects wrong artifact/model/feature/candidate schema versions,
+invalid model config, `config.head_hidden` ≠ `model.head_hidden`, an empty base-encoder
+reference, base-encoder schema/input-dim/latent/frozen/normalization mismatch with the policy
+manifest, and non-finite normalization. `bot-ml1` then calls
+`validate_compiled_normalization`, rejecting an artifact whose normalization differs from the
+state encoder compiled into the binary (an error naming both normalizations).
+
+### 3.4 What `bot-ml1` refuses, and fallback behavior
+
+Startup is **strict by default**:
+
+- no `--model-dir` → `no policy artifact configured` error;
+- unreadable/missing manifest or checkpoint, or any compatibility failure above → startup
+  error with a hint; the process exits with failure.
+
+Passing `--fallback` **explicitly** (`mid`, `simple` or `none`) is what authorizes starting
+without a valid artifact: a warning is printed and the bot runs on that fallback policy. It
+does not silently ignore a bad model when `--fallback` is absent.
+
+At runtime, an empty candidate list, a scoring error, or malformed (short/non-finite) scores
+also trigger the configured fallback. The trigger is logged **once per run** ("reported once
+per run"), not on every poll. `--fallback mid` is the default; `none` returns no action and
+lets the runner's existing simple-policy last resort decide. Ties prefer the first candidate.
+
+## 4. Reproduction
+
+All commands below were checked against the binaries' `--help` output. They assume the repo
+root as the working directory, Rust 1.95+ (workspace MSRV) and Python 3 for the tools. No pip
+packages are needed. `data/` and `artifacts/` are gitignored; the tracked SVG, run index and
+benchmark comparison live under `docs/bot-ml1/`.
+
+### 4.1 Collect raw transitions
+
+```sh
+rm -rf data/raw/smoke-001 data/dataset/smoke-001 data/dataset/smoke-001-rerun
+
+cargo run --release -p dutch-blitz-bot --bin collect -- \
+  --out data/raw/smoke-001 --games 20 --seed 42 --target-score 75 \
+  --players 4 --policy-mix simple,mid
+```
+
+Flags: `--out`, `--games` (default 20), `--seed` (42), `--target-score` (75), `--players` (4),
+`--policy-mix` (default `simple,mid,random`). Use **four players**: schema v1 has only three
+post slots per seat. A larger production-style collection uses more games, e.g. the recorded
+65-game / 10,801-record run from ticket 06.
+
+### 4.2 Build the compact dataset
+
+```sh
+cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
+  -i data/raw/smoke-001 -o data/dataset/smoke-001 \
+  --seed 42 --dataset-id smoke-001
+```
+
+Flags: positional `[INPUT]...` **or** repeatable `-i/--input`, required `-o/--out`, `--seed`
+(42), `--dataset-id` (optional; pass one to avoid `dataset-<seed>` collisions). Output:
+`train.jsonl`, `val.jsonl`, `test.jsonl`, `manifest.json`, split 70/15/15 by whole game.
+
+### 4.3 Audit before training
+
+```sh
+cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
+  -i data/raw/smoke-001 -o data/dataset/smoke-001-rerun \
+  --seed 42 --dataset-id smoke-001
+
+python3 tools/audit_dataset.py \
+  --raw data/raw/smoke-001 \
+  --dataset data/dataset/smoke-001 \
+  --rerun data/dataset/smoke-001-rerun
+```
+
+The audit independently re-derives all 160 card classes and 225 non-card values from the raw
+public views and compares them with the compact records; `--rerun` checks that two builds from
+the same raw input are byte-identical. `PASS` exits 0, `FAIL` exits 1 (do not train on that
+dataset), bad input exits 2. Notes (e.g. duplicate records from rejected actions, score ratios
+outside `[0, 1]`) are informational. See `tools/README.md`.
+
+### 4.4 Train and evaluate the autoencoder
+
+```sh
+cargo run -q -p dutch-blitz-ml --bin train-autoencoder -- \
+  --dataset data/dataset/smoke-001 --out artifacts/smoke-001-z16 \
+  --epochs 2 --batch-size 2048 --latent-dim 16 --seed 42
+
+cargo run -q -p dutch-blitz-ml --bin evaluate -- \
+  --run-dir artifacts/smoke-001-z16 --dataset data/dataset/smoke-001
+```
+
+`train-autoencoder` flags: `--dataset <DIR>` and `-o/--out <DIR>` (both required), `--epochs`
+(50), `--batch-size` (128), `--learning-rate` (0.001), `--latent-dim` (16), `--seed` (42),
+`--patience` (omit = no early stopping; `0` disables it explicitly).
+
+`evaluate` flags: `-r/--run-dir <DIR>` (required), `-d/--dataset <DIR>` (defaults to the
+manifest's dataset), `--seed` (manifest seed), `--batch-size` (256), `--checkpoint`
+(`best.bpk`). It evaluates the **test** split, writes `eval.json` and `latent.csv`, and adds
+`test_metrics` to the manifest. For a full training run replace `--epochs 2` with the default
+50 (or use `--epochs 50 --batch-size 2048` as in ticket 09's recorded 61.92 s CPU run).
+
+### 4.5 Train the supervised policy
+
+```sh
+cargo run -q -p dutch-blitz-ml --bin train-policy -- \
+  --raw data/raw/smoke-001 \
+  --dataset data/dataset/smoke-001 \
+  --base-encoder artifacts/smoke-001-z16 \
+  --out artifacts/policy-smoke-001 \
+  --epochs 2 --batch-size 64 --head-hidden 32 --seed 42
+```
+
+Flags: `--raw`, `--dataset`, `--base-encoder`, `-o/--out` (all required), `--epochs` (10),
+`--batch-size` (32), `--learning-rate` (0.001), `--seed` (42), `--head-hidden` (comma-separated
+widths, default `64`), `--freeze-encoder`, `--patience`. Training keeps accepted `mid` decisions
+whose chosen action is in the recorded candidate list and splits them by the autoencoder
+dataset's game IDs; best checkpoint is lowest validation NLL.
+
+### 4.6 Benchmark against the baselines
+
+```sh
+# Gate 1: >= 50% sole wins in 100 seeded games vs three bot-simple opponents
+cargo run -q -p dutch-blitz-bot --bin bench -- \
+  --opponent simple --games 100 --target-score 75 --seed 42 \
+  --model-dir artifacts/policy-smoke-001 \
+  --out data/bench/gate1 --allow-fail
+
+# Gate 2: > 25% sole wins in 200 seeded games vs three bot-mid opponents
+cargo run -q -p dutch-blitz-bot --bin bench -- \
+  --opponent mid --games 200 --target-score 75 --seed 42 \
+  --model-dir artifacts/policy-smoke-001 \
+  --out data/bench/gate2 --allow-fail
+```
+
+`bench` flags: `--opponent {simple|mid}` (simple), `--games` (100), `--target-score` (75),
+`--seed` (42), `--model-dir`, `--fallback {mid|simple|none}`, `--out` (default `data/bench`),
+`--allow-fail`, `--max-steps` (100000), `--max-rounds` (1000), `--max-idle-polls` (2000).
+Without `--allow-fail` the process exits 1 when the requested gate fails; `--allow-fail` still
+writes `bench.json` / `bench.md` for experimentation. Gate 1 requires ≥ 0.50 sole-win rate
+over ≥ 100 games; gate 2 requires > 0.25 over ≥ 200 games; both require a strictly higher
+average cumulative score than the opponents. A baseline calibration series (four mid bots)
+is always included.
+
+### 4.7 Run the bot
+
+Start the server with a matching `--players` count, then:
+
+```sh
+cargo run -p dutch-blitz-bot --bin bot-ml1 -- \
+  --server http://127.0.0.1:8080 --name Alice \
+  --model-dir artifacts/policy-smoke-001 --fallback mid --rounds 1
+```
+
+`bot-ml1` accepts the shared bot flags (`--server`, `--name`, `--join-id`, `--poll-ms`,
+`--verbosity`, `--apm`, `--jitter-pct`, `--seed`, `--rounds`) plus `--model-dir` and
+`--fallback {mid|simple|none}`. Omit `--fallback` to make a missing/incompatible artifact a
+hard startup error; pass it explicitly to opt into fallback-only startup.
+
+### 4.8 Optional: self-play RL and comparison
+
+```sh
+cargo run -q -p dutch-blitz-ml --bin train-selfplay -- \
+  --source-artifact artifacts/policy-smoke-001 \
+  --out artifacts/policy-rl-001 \
+  --games 2 --updates 2 --learning-rate 0.01 \
+  --target-score 5 --seed 7
+
+cargo run -q --release -p dutch-blitz-bot --bin bench-compare -- \
+  --supervised artifacts/policy-smoke-001 --rl artifacts/policy-rl-001 \
+  --games-simple 100 --games-mid 200 --target-score 10 --seed 7 \
+  --out docs/bot-ml1/bench-compare-spec
+```
+
+`train-selfplay` flags: `--source-artifact` and `-o/--out` (required; `--out` must be fresh),
+`--games` (4), `--updates` (1), `--batch-size` (32), `--learning-rate` (0.0001),
+`--temperature` (1), `--seed` (42), `--target-score` (75), `--train-encoder`, `--max-steps`,
+`--max-rounds`, `--max-idle-polls`, `--shaping {off|round_score|dutch_progress}` (off),
+`--shaping-weight` (0.01), `--reward-win` (1), `--reward-tie` (0.25), `--reward-loss` (-1).
+
+`bench-compare` flags: `--supervised` and `--rl` (required), `--games-simple` (100),
+`--games-mid` (200), `--target-score` (75), `--seed` (42), `--fallback` (mid), `--out`
+(`data/bench/compare`), plus the three stall caps. The verdict is **advisory only** — it never
+promotes an artifact.
+
+The recorded spec-count command used the exact flags above with target 10 and seed 7; its
+reports are tracked at `docs/bot-ml1/bench-compare-spec/`.
+
+### 4.9 Plot training curves and update the run index
+
+```sh
+python3 tools/plot_training.py \
+  --run artifacts/smoke-001-z16:ae-z16 \
+  --run artifacts/policy-smoke-001:policy \
+  --out docs/bot-ml1/training-curves.svg \
+  --csv /tmp/curves.csv \
+  --index docs/bot-ml1/run-index.csv
+```
+
+Flags: repeatable `--run DIR[:LABEL]` (required), `--out PATH.svg` (required), `--csv PATH`,
+`--index PATH`, `--force` (allow duplicate index rows). The flavor is detected from the metric
+shape (`train.card` = autoencoder, `train.overall` = policy), so both flavors can be overlaid.
+Re-running with identical inputs is byte-identical. Run `python3 tools/test_plot_training.py`
+for the seven unit tests. The panel-by-panel reading guide is in §7 and is also linked from
+`tools/README.md`.
+
+## 5. Model card
+
+| Field | Value |
+|---|---|
+| Model | `bot-ml1`: schema-v1 autoencoder (pretraining) + supervised candidate-scoring policy |
+| Model versions | `ml-autoencoder-v1` / `ml-candidate-policy-v1` |
+| Training data source | Headless in-process self-play through public `GameSlot`; collector `data/raw/smoke-001`, policy mix `simple,mid`; **no HTTP recorder** |
+| Dataset id | `smoke-001` (from `build-dataset --dataset-id`) |
+| Dataset size | 20 collected games (65 games / 10,801 records in the larger ticket-06 run); 17,526 train / 3,824 val / 3,954 test autoencoder samples; 8,741 train / 1,906 val policy decisions |
+| Splits | Whole games, seeded 70/15/15 (`--seed 42`) |
+| Feature schema | `ml-feature-schema-v1`, 3745 dims, normalization copied from the dataset manifest |
+| Candidate schema | 40 floats per action (action/source/type/index/colour/number/target), variable candidate count, no padding |
+| Autoencoder test metrics | total 1.528563; card 1.016572; binary 0.433284; numeric 0.078707; card top-1 0.7325; binary accuracy 0.8221; numeric MAE 0.204005 |
+| Policy validation metrics | best val NLL 0.0724622; top-1 accuracy 0.975866; random baseline 0.717104 (2 epochs, head `[32]`, batch 64) |
+| Win gates | Gate 1: ≥ 50% sole wins / 100 games vs three `bot-simple`, higher avg score. Gate 2: > 25% sole wins / 200 games vs three `bot-mid`, higher avg score. **Neither met.** |
+| Hidden cards | **Excluded.** Buried post-pile cards and unseen cards are class 0; game IDs, names, timestamps, winners, blitzer are never inputs |
+| Intended use | Demonstration and research baseline for observable-state representation learning and imitation; not a competitive player |
+| Out of scope | Reconstructing hidden cards, GPU/distributed training, alternating-turn Q-learning, production deployment |
+
+### Known limitations
+
+- Training data is a small smoke dataset; every recorded transition is `in_progress`, so
+  `eval.json` has only that phase key. Results are not a model-selection study.
+- Schema v1 encodes only the first three post piles per seat; two-player games lose two piles.
+- Score ratios are unclamped and can fall outside `[0, 1]`; only counts/progress are clamped.
+- A fresh collector run produces different UUIDs even with the same seed; determinism is
+  checked by rebuilding from the *same raw input*, not by re-collecting.
+- Autoencoder losses are reconstruction diagnostics, not strategy or win probability.
+- Policy accuracy measures imitation of `mid` decisions, not optimality.
+- Gates were not passed; the RL fine-tune did not improve the shipped artifact.
+- `model.mpk` is a filename-compatibility copy, not a MessagePack model.
+
+## 6. Recorded results (including negative outcomes)
+
+| Ticket / artifact | Result | Interpretation |
+|---|---|---|
+| 03 — snapshot investigation | No duplicate visible IDs in 415 transitions; max 4 Dutch piles/colour; post counts available; full post contents public but top-only encoded | Resolves the plan's five open questions; strict validation adopted |
+| 06 — dataset build | 10,801 records / 65 games; repeat builds with same seed identical | Data pipeline is deterministic |
+| 09 — 50-epoch CPU run | 17,526 train + 3,824 val, best epoch 40, val total 1.267043, 61.92 s | Training loop completes at default scale |
+| 10 — autoencoder evaluation | 3,954 test samples, total 1.528563, card 1.016572, binary 0.433284, numeric 0.078707, card top-1 0.7325, binary acc 0.8221, numeric MAE 0.204005 | Reconstruction only; **not** playing strength |
+| 10 — latent width comparison (`docs/bot-ml1/latent-dim-comparison.md`) | z=8 validation total 3.8169 vs z=16 3.8199 vs z=32 3.8214 on a tiny deterministic synthetic dataset (seed 42, 3 epochs) | Reproducibility smoke check; differences are small and inconclusive, not a model-selection result |
+| 11 — supervised policy | 8,741 train / 1,906 val decisions; best val NLL 0.0725, top-1 0.976 vs random 0.717 | The policy imitates recorded `mid` decisions well on the smoke data |
+| 13 — benchmark | Spec-count gates **not executed** there; 2-game smoke (target 5, seed 7) gave 0/2 sole wins, ML avg −0.5 vs simple 7.333, gate1 FAIL (exit 1 without `--allow-fail`) | No evidence of gate-level strength; smoke result is negative |
+| 14 — self-play RL (spec-count) | Gate 1: supervised 32/100 (0.320, score 8.200) vs RL 30/100 (0.300, score 7.440). Gate 2: supervised 36/200 (0.180, score 5.110) vs RL 40/200 (0.200, score 4.580). Both gates fail; advisory verdict `NO` | **Negative result:** RL regressed Gate 1 and did not improve Gate 2's score; artifact **not promoted** |
+| 14 — smaller RL runs | 3 games / lr 1e-4: no measurable change; 10 games / lr 0.01: Gate 2 rate +0.200 and score +4.600, but both games counts below 100/200 | Inconclusive; recorded rather than hidden |
+| 16 — tracked artifacts | `docs/bot-ml1/run-index.csv` holds one autoencoder and one policy smoke run; `docs/bot-ml1/training-curves.svg` regenerated deterministically | Curves and index survive `artifacts/` cleanup |
+
+## 7. Graph interpretation guide
+
+`tools/plot_training.py` emits one SVG containing only the panels that have data for the runs
+passed via `--run`. Panel titles below are **exact** (`PANELS` in `tools/plot_training.py`), as
+are the series names. The x axis is always the **zero-based epoch index** from
+`metrics.jsonl` — **not game rounds, steps, or wall-clock time**. Solid lines are training,
+dashed lines are validation, dotted/dash-dot lines are the random baseline; color identifies
+the run label (sorted by label, fixed palette).
+
+A few general rules help when reading the loss/NLL panels:
+
+- **Widening train/val gap.** Training loss falling while validation loss flattens or rises
+  means the model is memorizing the training split rather than generalizing (overfitting).
+  Prefer the checkpoint with the best validation value (`best.bpk`), not the last epoch.
+- **Flat or plateaued curves.** Little or no movement usually means too few epochs, a learning
+  rate that is too small, saturated gradients, or a data/encoding problem. A plateau after an
+  initial drop can also be a genuine convergence limit — check the artifact's `best_epoch` and
+  validation metrics before concluding learning failed.
+
+A policy-specific warning applies to the accuracy and NLL panels taken together:
+
+- **Accuracy up while NLL up (policy).** This is a warning sign of overconfidence/
+  miscalibration: more choices are correct, but the model assigns *lower* probability to the
+  correct action when it is wrong. Reward predictions that are both accurate and well
+  calibrated, not accuracy alone.
+
+### Panel: `Total loss (train/val)`
+
+- Series: `total_train` = `train.total` (solid), `total_val` = `val.total` (dashed).
+- Applies to: autoencoder runs only.
+- Measures: sample-weighted mean of the composite reconstruction loss,
+  `card + binary + numeric` (default weights 1.0 each).
+- Units/range: dimensionless per-sample loss, ≥ 0 and unbounded; an untrained model is
+  roughly `ln(22) + ln(2) + small MSE ≈ 3.8`, and about 1.53 was observed on the smoke test
+  split. Lower is better.
+- Reading: both curves should fall; `val` is the generalization estimate and is what selects
+  `best.bpk`.
+- Positive: steady decline in both, converging to a similar low value.
+- Negative/warning: falling train with flat/rising val (overfit); flat curves (not learning);
+  non-finite values.
+- In plain language: "how badly the model rebuilds a whole visible board, on data it has and
+  has not seen — smaller is better on both."
+
+### Panel: `Card loss`
+
+- Series: `card_train` = `train.card` (solid), `card_val` = `val.card` (dashed).
+- Applies to: autoencoder runs only.
+- Measures: categorical cross-entropy over the 160 cards' 22 location classes.
+- Units/range: nats per card, ≥ 0; uniform guessing gives `ln(22) ≈ 3.09`; lower is better.
+- Reading: train vs val as above; this group dominates the total because it has the most
+  elements.
+- Positive: both decline toward near-zero for frequently visible classes.
+- Negative/warning: a high floor (hidden cards can never be reconstructed, so some residual
+  loss is expected) or a widening gap.
+- In plain language: "how well the model predicts where each card is, using only the cards a
+  player can actually see."
+
+### Panel: `Binary loss`
+
+- Series: `binary_train` = `train.binary` (solid), `binary_val` = `val.binary` (dashed).
+- Applies to: autoencoder runs only.
+- Measures: BCE-with-logits over the 137 binary features (presence masks, colour one-hots,
+  occupied/complete flags, phase one-hot).
+- Units/range: nats per binary feature, ≥ 0; chance ≈ `ln(2) ≈ 0.693`; lower is better.
+- Reading: train vs val; this panel is sensitive to whether absent tops and phase flags are
+  learned correctly.
+- Positive: both curves fall below chance and converge.
+- Negative/warning: flat at ~0.69 (no signal learned) or val rising while train falls.
+- In plain language: "how well the model gets the yes/no facts right, like whether a pile has
+  a visible top."
+
+### Panel: `Numeric loss`
+
+- Series: `numeric_train` = `train.numeric` (solid), `numeric_val` = `val.numeric` (dashed).
+- Applies to: autoencoder runs only.
+- Measures: mean squared error over the 88 normalized numeric features (scores, counts,
+  progress).
+- Units/range: squared error in normalized `[0, 1]`-ish units, ≥ 0 and typically < 1;
+  score ratios are unclamped so it is not strictly bounded. Lower is better.
+- Reading: train vs val; this group is small, so it can move noisily.
+- Positive: both fall, e.g. the smoke test reached numeric MSE 0.078707.
+- Negative/warning: a flat floor or a spike on val (a normalization mismatch between dataset
+  and artifact is a separate load-time failure, but bad scaling can show up here).
+- In plain language: "how close the model's predicted counts and scores are to the real ones,
+  after normalization."
+
+### Panel: `Policy NLL`
+
+- Series: `nll_train` = `train.overall.nll` (solid), `nll_val` = `val.overall.nll` (dashed).
+- Applies to: policy runs only.
+- Measures: listwise softmax cross-entropy, `−log P(recorded action | candidates)`; one logit
+  per legal action, no padding.
+- Units/range: nats, ≥ 0; random choice gives `ln(k)` for `k` candidates; lower is better.
+  The smoke policy reached 0.0724622 on validation.
+- Reading: `val` selects the best policy checkpoint; train below val is normal, a growing gap
+  indicates overfitting to recorded decisions.
+- Positive: both decline; validation NLL stays close to training NLL.
+- Negative/warning: rising validation NLL, or NLL rising while accuracy rises (see the
+  calibration warning above).
+- In plain language: "how confident the bot is in the action it was taught to take — lower
+  means it assigns more probability to the right move."
+
+### Panel: `Policy accuracy vs random baseline`
+
+- Series: `acc_train` = `train.overall.accuracy` (solid), `acc_val` = `val.overall.accuracy`
+  (dashed), `baseline_train` = `train.overall.random_baseline` (dotted),
+  `baseline_val` = `val.overall.random_baseline` (dash-dot).
+- Applies to: policy runs only.
+- Measures: fraction of decisions where the argmax exactly matches the recorded action;
+  baseline is `1 / candidate_count` for that decision.
+- Units/range: fraction in `[0, 1]`; higher is better. Smoke run: accuracy 0.975866 vs
+  baseline 0.717104.
+- Reading: accuracy should sit clearly above the baseline; the baseline is high because many
+  decisions have only one or two legal actions, so a large accuracy number alone is not
+  impressive.
+- Positive: accuracy climbs above baseline on both splits and the val/train gap stays small.
+- Negative/warning: accuracy near the baseline (no learned preference), a widening gap, or
+  **accuracy rising while NLL also rises** (overconfidence/miscalibration).
+- In plain language: "how often the bot picks the same move as the recorded mid bot, compared
+  with picking a legal move at random."
+
+### Panel: `Learning rate`
+
+- Series: `lr` = `learning_rate` (solid).
+- Applies to: both autoencoder and policy runs (and any future flavor).
+- Measures: Adam step size recorded for each epoch.
+- Units/range: positive step-size multiplier; defaults are 0.001 for `train-autoencoder` and
+  `train-policy`, and 0.0001 for `train-selfplay`. No LR scheduler is configured.
+- Reading: there is no train/val pair here — a single line per run. A flat line at the
+  configured value is the **expected, correct** result; compare runs to confirm which
+  learning rate produced the loss curves above.
+- Positive: stable at the configured value; a run with a deliberately different rate shows a
+  different constant level.
+- Negative/warning: an unexpected drop/step (implies config or code changed mid-run) or a zero
+  value (no updates).
+- In plain language: "the optimizer's step size, shown so you can tell which learning rate the
+  other curves belong to; it should be a flat line."
+
+## 8. References
+
+- Spec and tickets: `.scratch/bot-ml1/spec.md`, `.scratch/bot-ml1/issues/01..16-*.md`
+- Experiment plan: `docs/TRAINING_PLAN.md` (milestones 1–5)
+- Dataset audit and plotting procedures: `tools/README.md`
+- Latent-width table: `docs/bot-ml1/latent-dim-comparison.md`
+- Tracked runs/curves: `docs/bot-ml1/run-index.csv`, `docs/bot-ml1/training-curves.svg`
+- Benchmark comparison: `docs/bot-ml1/bench-compare-spec/comparison.{json,md}`
