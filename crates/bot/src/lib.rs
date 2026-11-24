@@ -5,6 +5,7 @@
 //! polling until the round ends. The template bot exposes a `Policy` hook.
 
 pub mod api;
+pub mod bench;
 pub mod cli;
 pub mod ml1;
 pub mod pacing;

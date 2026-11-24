@@ -25,6 +25,10 @@ name = "bot-ml1"
 path = "src/bin/bot-ml1.rs"
 
 [[bin]]
+name = "bench"
+path = "src/bin/bench.rs"
+
+[[bin]]
 name = "collect"
 path = "src/bin/collect.rs"
 
