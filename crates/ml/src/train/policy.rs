@@ -1103,6 +1103,35 @@ pub fn validate_manifest(
     Ok(())
 }
 
+/// Normalization parameters used by the state encoder compiled into this build.
+///
+/// Inference artifacts must use these parameters: the policy head was trained
+/// against latents produced with this normalization, so silently applying a
+/// different one would feed out-of-distribution states to the model.
+#[must_use]
+pub fn compiled_normalization() -> Normalization {
+    Normalization::default()
+}
+
+/// Reject a policy artifact whose normalization differs from the compiled state
+/// encoder, with an actionable error naming both sides of the mismatch.
+pub fn validate_compiled_normalization(
+    manifest: &PolicyManifest,
+    path: &Path,
+) -> Result<(), PolicyArtifactError> {
+    let compiled = compiled_normalization();
+    if manifest.normalization != compiled {
+        return Err(PolicyArtifactError::incompatible(
+            path,
+            format!(
+                "artifact normalization {:?} != compiled encoder normalization {:?}; retrain the policy with the compiled feature schema",
+                manifest.normalization, compiled
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Cross-check a policy artifact against its source autoencoder dataset.
 pub fn validate_dataset(
     manifest: &PolicyManifest,

@@ -23,7 +23,8 @@ pub use features::state_encoder::{EncodedState, Normalization, StateEncoder};
 // &[GameAction])` (or `choose_action`) needs only protocol types and plain
 // `Vec<f32>` / `GameAction` values. See `train::policy` for the full API.
 pub use train::policy::{
-    PolicyArtifact, PolicyArtifactError, PolicyTrainConfig, PolicyTrainError, PolicyTrainReport,
+    compiled_normalization, validate_compiled_normalization, PolicyArtifact, PolicyArtifactError,
+    PolicyTrainConfig, PolicyTrainError, PolicyTrainReport,
 };
 
 #[doc(hidden)]
