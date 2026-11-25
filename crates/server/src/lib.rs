@@ -9,6 +9,7 @@ pub mod handlers;
 pub mod live;
 pub mod registry;
 pub mod replay;
+pub mod replay_stream;
 pub mod sse;
 
 use clap::Parser;

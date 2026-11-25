@@ -149,14 +149,8 @@ impl ReplayFrame {
     ///
     /// Parsed frames keep the parse-time timestamp in `event.ts` for
     /// inspection, but spec line 99 requires synthetic emission time. Ticket
-    /// 04's SSE producer MUST call this seam instead of using `frame.event`
+    /// 04's SSE producer calls this seam instead of using `frame.event`
     /// directly, so each replay gets fresh timestamps when it is streamed.
-    // The first SSE consumer is implemented in ticket 04. The unit test below
-    // already uses the seam, so suppress only the test-build variant of the
-    // unfulfilled-expectation lint; ticket 04's production use will make the
-    // expectation itself stale and fail the lint gate.
-    #[expect(dead_code)]
-    #[cfg_attr(test, allow(unfulfilled_lint_expectations))]
     pub(crate) fn emitted_event(&self) -> ActivityEvent {
         let mut event = self.event.clone();
         event.ts = rfc3339_now();

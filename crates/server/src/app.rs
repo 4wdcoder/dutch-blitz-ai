@@ -17,6 +17,7 @@ use crate::{
     handlers, live,
     registry::GameRegistry,
     replay::{list_games, list_replays},
+    replay_stream,
 };
 
 /// Shared application state.
@@ -70,6 +71,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/v1/games/{game_id}/actions", post(handlers::submit_action))
         .route("/v1/replays", get(list_replays))
         .route("/v1/replays/{run}", get(list_games))
+        .route(
+            "/v1/replays/{run}/{index}/events",
+            get(replay_stream::stream_replay),
+        )
         .fallback(handlers::route_not_found)
         .layer(middleware::from_fn(log_requests))
         // Axum answers a path that exists with the wrong method with an empty-bodied

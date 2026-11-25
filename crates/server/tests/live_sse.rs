@@ -1,5 +1,7 @@
 //! Integration tests for the live game activity SSE stream.
 
+mod common;
+
 use std::{path::PathBuf, time::Duration};
 
 use axum::{
@@ -8,45 +10,12 @@ use axum::{
     response::Response,
     Router,
 };
+use common::{parse_sse, read_more, read_until};
 use dutch_blitz_server::{build_app, AppState, GameRegistry, ServerConfig};
 use http_body_util::BodyExt as _;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
-
-struct SseFrame {
-    event: String,
-    id: Option<String>,
-    data: Value,
-}
-
-fn parse_sse(raw: &str) -> Vec<SseFrame> {
-    raw.split("\n\n")
-        .filter(|block| !block.trim().is_empty())
-        .map(|block| {
-            let mut event = String::new();
-            let mut id = None;
-            let mut data = String::new();
-            for line in block.lines() {
-                if let Some(value) = line.strip_prefix("event:") {
-                    event = value.trim().to_owned();
-                } else if let Some(value) = line.strip_prefix("id:") {
-                    id = Some(value.trim().to_owned());
-                } else if let Some(value) = line.strip_prefix("data:") {
-                    if !data.is_empty() {
-                        data.push('\n');
-                    }
-                    data.push_str(value.strip_prefix(' ').unwrap_or(value));
-                }
-            }
-            SseFrame {
-                event,
-                id,
-                data: serde_json::from_str(&data).unwrap_or(Value::Null),
-            }
-        })
-        .collect()
-}
 
 fn app_with_seed(seed: u64) -> (Router, GameRegistry) {
     let config = ServerConfig::from_parts(
@@ -206,31 +175,6 @@ async fn get_events(app: &Router, game_id: &str, last_event_id: Option<&str>) ->
         .oneshot(builder.body(Body::empty()).expect("valid SSE request"))
         .await
         .expect("router should respond")
-}
-
-/// Appends body frames to `raw` until `done` is satisfied.
-async fn read_more(body: &mut Body, raw: &mut String, done: impl Fn(&str) -> bool) {
-    loop {
-        let frame = tokio::time::timeout(Duration::from_secs(3), body.frame())
-            .await
-            .expect("SSE body produced a frame before the timeout")
-            .expect("SSE body frame")
-            .expect("SSE body frame is not an error");
-        let chunk = frame.into_data().expect("SSE data frame");
-        raw.push_str(std::str::from_utf8(&chunk).expect("SSE body is UTF-8"));
-        if done(raw) {
-            return;
-        }
-    }
-}
-
-/// Reads body frames until `done` is satisfied. Dropping the body afterwards
-/// cancels the never-ending live stream.
-async fn read_until(response: Response, done: impl Fn(&str) -> bool) -> String {
-    let mut body = response.into_body();
-    let mut raw = String::new();
-    read_more(&mut body, &mut raw, done).await;
-    raw
 }
 
 #[tokio::test]
