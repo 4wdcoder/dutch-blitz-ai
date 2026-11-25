@@ -2,9 +2,10 @@
 
 Server-authoritative REST API for Dutch Blitz (2–4 players).
 
-Current status: **Tickets 01–30 — round/game flow, in-memory activity, stdout tracing, replay helpers,
-server-configured lobby join, and automated bot clients.**
-Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect, four-player load test, property/fuzz tests.
+Current status: **Tickets 01–30 plus web-monitor-replay tickets 01–08 — round/game flow, in-memory
+activity, stdout tracing, replay helpers, server-configured lobby join, automated bot clients, live
+SSE monitor stream, HTML monitor/replay pages, and replay playback.**
+Deferred: JSONL file logging, four-player load test, property/fuzz tests.
 
 ## Workspace layout
 
@@ -21,10 +22,12 @@ Deferred: SSE stream, HTML monitor page, JSONL file logging, heartbeat/reconnect
 
 ```sh
 cargo run -p dutch-blitz-server
+# or point at a replay root:
+cargo run -p dutch-blitz-server -- --replay-root crates/server/tests/fixtures/replays
 ```
 
 The server binds to `127.0.0.1:8080` by default. It logs structured JSON to stdout. Shut it down
-with `Ctrl+C` (graceful shutdown).
+with `Ctrl+C` (graceful shutdown). `--replay-root` / `DBZ_REPLAY_ROOT` defaults to `data/raw`.
 
 ## Configuration
 
@@ -38,9 +41,11 @@ Every setting can be supplied as a CLI flag or environment variable. CLI flags w
 | Start barrier timeout | `--start-timeout-ms` | `DBZ_START_TIMEOUT_MS` | `30000` |
 | Stall grace period | `--stall-grace-ms` | `DBZ_STALL_GRACE_MS` | `1000` |
 | Lobby player count | `--players` | `DBZ_PLAYERS` | `4` |
+| Replay root | `--replay-root` | `DBZ_REPLAY_ROOT` | `data/raw` |
 
 `DBZ_LOG_DIR` is created on startup and reserved for future JSONL training logs; no files are
-written yet. Set `RUST_LOG` to change the structured log filter, e.g.
+written yet. The replay root is not created on startup: a missing root yields empty listings and
+`replay_not_found` for direct replays. Set `RUST_LOG` to change the structured log filter, e.g.
 `RUST_LOG=dutch_blitz_server=debug`.
 
 `--players` (2–4) configures the server's single open lobby. A configured `--seed` is reused by
@@ -55,14 +60,24 @@ Base path `/v1`. Player endpoints require `Authorization: Bearer <token>`.
 | `GET` | `/healthz` | Liveness check |
 | `POST` | `/v1/join` | Join the server-configured lobby (no game ID) |
 | `POST` | `/v1/games` | Create a game |
-| `GET` | `/v1/games/{game_id}` | Public game view |
 | `POST` | `/v1/games/{game_id}/players` | Join a game |
 | `GET` | `/v1/games/{game_id}/me` | Player's view plus `you` |
 | `POST` | `/v1/games/{game_id}/start` | Blocking start barrier |
 | `POST` | `/v1/games/{game_id}/actions` | Submit one action |
+| `GET` | `/v1/games` | List active (non-finished) games (monitor index) |
+| `GET` | `/v1/games/{game_id}` | Public game view |
 | `GET` | `/v1/games/{game_id}/activity` | Activity JSON (`after`/`limit`) |
-| `GET` | `/v1/games/{game_id}/events` | SSE activity stream (not yet implemented) |
-| `GET` | `/monitor/{game_id}` | HTML activity page (not yet implemented) |
+| `GET` | `/v1/games/{game_id}/events` | Live SSE activity stream |
+| `GET` | `/v1/replays` | List replay runs |
+| `GET` | `/v1/replays/{run}` | List games in a replay run |
+| `GET` | `/v1/replays/{run}/{index}/events` | Replay SSE activity stream (`?speed=`, `?after=`) |
+| `GET` | `/monitor` | Monitor index page |
+| `GET` | `/monitor/` | Monitor index page |
+| `GET` | `/monitor/{game_id}` | Live HTML monitor page |
+| `GET` | `/replay` | Replay run browser page |
+| `GET` | `/replay/{run}` | Replay game browser page |
+| `GET` | `/replay/{run}/{index}` | Replay HTML viewer page |
+| `GET` | `/static/{asset}` | Embedded CSS/JS |
 
 ## Create and join
 
@@ -131,8 +146,15 @@ A rule-invalid action returns `200 OK` with an unchanged `state_version` (silent
 ## Monitoring
 
 - `GET /v1/games/{game_id}/activity?after=0&limit=100` returns public activity events (in-memory ring).
-- SSE stream (`/v1/games/{game_id}/events`), `Last-Event-ID` replay, heartbeat, and the
-  HTML monitor page (`/monitor/{game_id}`) are not yet implemented.
+- `GET /v1/games/{game_id}/events` is a live SSE stream. On connect it sends a `snapshot` event with
+  the current public view, then `activity` events. It supports `Last-Event-ID` and `?after=N` replay
+  from the in-memory ring, and sends a 15-second keep-alive comment.
+- `GET /monitor` (and `/monitor/`) lists active games; `GET /monitor/{game_id}` serves the HTML
+  monitor page, which shows a graphical board built only from public data.
+- SSE envelope: `snapshot` (`{"view": PublicGameView}`), `activity` (`{"event": ActivityEvent,
+  "view": PublicGameView}` with `id` = activity seq, or the 1-based frame number in replay mode),
+  `end` (replay only), `error` (`{"code", "message"}`).
+- Hidden card identities never appear in activity events or views.
 
 ## Training logs
 
@@ -144,15 +166,36 @@ full hidden state appears only at round boundaries.
 
 ## Replay
 
-A replay loads a `round_start` hidden snapshot and applies the logged actions in order, asserting
-that the computed public view matches each logged `observation_after`. Mismatches fail with a
-diagnostic. Replay never exposes hidden card data.
+Replay mode plays back a collector JSONL game from `data/raw/<run>/<seed>-<index>.jsonl`, where the
+seed comes from the run's `manifest.json`. It uses the same SSE envelope as live mode.
+
+- `GET /v1/replays` lists runs (from `manifest.json`); `GET /v1/replays/{run}` lists games with
+  index, file size, and best-effort final step count and winner.
+- `GET /v1/replays/{run}/{index}/events` streams paced activity: `snapshot` for the first recorded
+  view (or frame `N` when resuming with `?after=N`), then one `activity` per frame at 300 ms by
+  default, then `end` (`{"steps": N}`) and close. Accepted speeds: `?speed=0.5`, `?speed=1`,
+  `?speed=2`.
+- Resume via `Last-Event-ID` (automatic reconnect) or `?after=N` (manual reconnect for play/pause/
+  speed changes). A request with `after >= N` returns `204 No Content` so `EventSource` stops.
+- Every recorded transition is shown, including rejected attempts, which are marked and carry their
+  candidate list in `details`. Frame mapping: accepted transition -> `action`; rejected ->
+  `action_rejected` with `details.candidates`; transition whose `observation_after.phase` is
+  `round_over` -> `round_ended` with `blitzer`; `game_end` record -> `game_ended` with winner names.
+- Timestamps are synthetic emission time. `state_version` is `observation_after.state_version` for
+  accepted frames and `observation_before.state_version` for rejected frames.
+- `GET /replay` browses runs, `/replay/{run}` browses games, `/replay/{run}/{index}` opens the
+  viewer. The viewer is the same graphical page as `/monitor/{game_id}`, built only from public
+  data; replay controls (play/pause, speed, restart) are shown in replay mode.
+- Replay never exposes hidden card data. Traversal attempts on run/index return `invalid_replay_ref`
+  (400); a missing run returns `replay_not_found` (404); malformed JSONL returns `replay_invalid`
+  (422).
 
 ## Stable error codes
 
 `game_not_found`, `route_not_found`, `method_not_allowed`, `game_full`, `not_accepting_players`,
 `not_a_player`, `invalid_request`, `start_not_ready`, `start_timeout`, `already_started`,
-`round_over`, `game_finished`, `action_id_conflict`, `join_id_conflict`, `internal`.
+`round_over`, `game_finished`, `action_id_conflict`, `join_id_conflict`, `internal`,
+`replay_not_found` (404), `invalid_replay_ref` (400), `replay_invalid` (422).
 
 ## Silent no-op behavior
 

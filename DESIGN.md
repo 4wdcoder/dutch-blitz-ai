@@ -17,11 +17,12 @@ The service is a real-time, server-authoritative Dutch Blitz game for 2–4 play
 - All actions are linearized by the actor, so shared Dutch Pile races are safe.
 - The start of every round is a blocking barrier: all players call `POST /start`; all responses release together.
 - Public game views never contain hidden hand, Blitz, or Wood cards.
-- A JSONL log records applied actions and full hidden state at round boundaries for future neural-network training.
-- An SSE activity stream and a small HTML monitor page provide live observation.
+- A JSONL log (future/deferred, see §8) would record applied actions and full hidden state at round boundaries for future neural-network training; today only stdout tracing is emitted.
+- An SSE activity stream and an embedded HTML monitor/replay viewer provide live observation and
+  replay playback, including a graphical board built only from public data.
 - A print-only test client joins, starts, and prints the current public state.
 
-The initial build is server-only. It does not include an AI player agent, a graphical board, or persistent live games.
+The initial build is server-only. It does not include an AI player agent or persistent live games.
 
 ---
 
@@ -50,9 +51,9 @@ These decisions resolve conflicts or ambiguities in `RULES.MD`. They are binding
 | Per-player concurrency | At most one in-flight action per player. Different players act concurrently. |
 | `Dutch!` | Not implemented. There is no pause/resume. Invalid moves are silent no-ops. |
 | Stall handling | If no player has a legal Dutch or Post play, the server forcibly rotates the top card to the bottom of every non-empty Wood Pile once, broadcasts the new public state, and repeats on the next stall check. There is no player-facing `rotate_wood` action. |
-| Monitoring | SSE activity stream plus a simple HTML activity-list page. |
-| Training logs | Public before/after views for every applied action, plus full hidden-state snapshots at round start and round end. |
-| Persistence/auth | Games are in memory. Each player gets a bearer token. Monitor endpoints are read-only and public. Games are lost on restart; logs remain on disk. |
+| Monitoring | SSE activity stream plus an embedded graphical monitor/replay viewer built only from public data. |
+| Training logs | Future/deferred per §8: public before/after views for every applied action, plus full hidden-state snapshots at round start and round end. Today only stdout tracing is emitted. |
+| Persistence/auth | Games are in memory. Each player gets a bearer token. Monitor endpoints are read-only and public. Games are lost on restart. |
 | Deck designs | Assigned by seat: seat 0 Pump, seat 1 Carriage, seat 2 Pail, seat 3 Plow. |
 
 ### 2.1 Deviations from `RULES.MD` that are intentional
@@ -76,7 +77,7 @@ These decisions resolve conflicts or ambiguities in `RULES.MD`. They are binding
 - Concurrent actions with linearizable ordering.
 - Blocking start barrier before every round.
 - Public monitor activity API, SSE stream, and HTML page.
-- JSONL training logs and replay support.
+- Replay support for the collector source (`data/raw/<run>/<seed>-<index>.jsonl`); server-side JSONL training logs are future work (see §8).
 - Print-only test client.
 
 ### Out of scope for the initial build
@@ -86,7 +87,6 @@ These decisions resolve conflicts or ambiguities in `RULES.MD`. They are binding
 - Persistence of live game state across server restarts.
 - Accounts, OAuth, or IAM.
 - 5–8 player expansion.
-- Full graphical board UI.
 - `Dutch!` pause/resume.
 - Cross-region or distributed deployment.
 
@@ -508,9 +508,19 @@ Authorization: Bearer <player_token>
 | `GET` | `/v1/games/{game_id}/me` | bearer | Player's view plus `you` |
 | `POST` | `/v1/games/{game_id}/start` | bearer | Blocking start barrier |
 | `POST` | `/v1/games/{game_id}/actions` | bearer | Submit one action |
+| `GET` | `/v1/games` | none | List active (non-finished) games (monitor index) |
 | `GET` | `/v1/games/{game_id}/activity` | none | Activity JSON, `after`/`limit` |
-| `GET` | `/v1/games/{game_id}/events` | none | SSE activity stream |
-| `GET` | `/monitor/{game_id}` | none | HTML activity page |
+| `GET` | `/v1/games/{game_id}/events` | none | Live SSE activity stream |
+| `GET` | `/v1/replays` | none | List replay runs |
+| `GET` | `/v1/replays/{run}` | none | List games in a replay run |
+| `GET` | `/v1/replays/{run}/{index}/events` | none | Replay SSE activity stream |
+| `GET` | `/monitor` | none | Monitor index page |
+| `GET` | `/monitor/` | none | Monitor index page |
+| `GET` | `/monitor/{game_id}` | none | Live HTML monitor page (graphical) |
+| `GET` | `/replay` | none | Replay run browser page |
+| `GET` | `/replay/{run}` | none | Replay game browser page |
+| `GET` | `/replay/{run}/{index}` | none | Replay HTML viewer page (graphical) |
+| `GET` | `/static/{asset}` | none | Embedded CSS/JS |
 
 `GET /v1/games/{game_id}/me` returns:
 
@@ -839,9 +849,33 @@ when the game finishes (or after `--rounds N` completed rounds).
 
 ---
 
-## 7. Monitoring
+## 7. Monitoring and Replay
 
-### 7.1 SSE stream
+### 7.1 SSE envelope (shared by live and replay)
+
+```text
+event: snapshot
+data: {"view": PublicGameView}
+
+event: activity
+id: 42
+data: {"event": ActivityEvent, "view": PublicGameView}
+
+event: end
+data: {"steps": 1145}
+
+event: error
+data: {"code": "...", "message": "..."}
+```
+
+- `snapshot` carries no `id`, so a dropped connection never skips history.
+- `activity.id` is the activity `seq` in live mode and the 1-based frame number in replay mode.
+- Both modes send a 15-second SSE keep-alive comment.
+- Every `activity` carries `view`: the latest public view in live mode (including historical ring
+  events) and the frame's resulting view in replay mode.
+- The stream is read-only and public.
+
+### 7.2 Live SSE stream
 
 ```http
 GET /v1/games/{game_id}/events
@@ -850,40 +884,88 @@ Accept: text/event-stream
 
 On connect:
 
-1. Send a `snapshot` event with the current public view.
-2. Stream `activity` events.
-3. Support `Last-Event-ID` to replay missed events from an in-memory ring buffer.
-4. Send a heartbeat comment every 15 seconds.
+1. Subscribe to the broadcast channel before reading the snapshot and ring.
+2. Send a `snapshot` event with the current public view.
+3. Send ring events after the client's last id, then live events, deduplicating by `seq`.
+4. On a lagged broadcast, send a fresh snapshot and continue.
+5. Support `Last-Event-ID` and `?after=N` (manual reconnect); `Last-Event-ID` takes precedence.
+6. Send a heartbeat comment every 15 seconds.
 
-```text
-event: snapshot
-id: 0
-data: { }
+### 7.3 Replay catalog and SSE stream
 
-event: activity
-id: 12
-data: { }
-```
+Replay roots are configured via `--replay-root` / `DBZ_REPLAY_ROOT` (default `data/raw`).
+A missing root yields empty listings and `replay_not_found` for direct replays.
 
-The SSE stream is read-only and public.
+Routes:
 
-### 7.2 HTML monitor page
+- `GET /v1/replays` — run list JSON (from `manifest.json`).
+- `GET /v1/replays/{run}` — game list JSON for one run (index, file, size, best-effort steps/winner).
+- `GET /v1/replays/{run}/{index}/events` — replay SSE stream.
+- `GET /replay` — run browser page.
+- `GET /replay/{run}` — game browser page.
+- `GET /replay/{run}/{index}` — replay viewer page (same graphical viewer as live).
 
-`GET /monitor/{game_id}` serves a single embedded HTML page. It:
+Replay mapping (materialized in `spawn_blocking`, 128 MiB file cap; unknown record kinds skipped):
 
-- fetches `GET /v1/games/{game_id}` for the header and scores;
-- connects to `/v1/games/{game_id}/events` with `EventSource`;
-- displays a scrolling activity list: time, player, summary;
-- shows connection status and current scores;
-- reconnects automatically and uses `Last-Event-ID`.
+| Record | Emitted frame |
+|---|---|
+| transition with `accepted: true` | `action` |
+| transition with `accepted: false` | `action_rejected`, with `details.candidates` |
+| transition whose `observation_after.phase` is `round_over` | `round_ended` with `blitzer` |
+| `game_end` record | `game_ended` with winner names |
 
-Initial scope is an activity list, not a full board visualization.
+- Accepted/rejected summaries and details come from the shared formatter in
+  `crates/server/src/activity.rs`, so replay matches live wording.
+- `state_version` is `observation_after.state_version` for accepted frames and
+  `observation_before.state_version` for rejected frames.
+- Timestamps are synthetic emission time; collector records have no per-action timestamps.
+- Every frame stores the public view it leaves behind, used for the header and for resume.
+
+Pacing and resume:
+
+- Server-paced at 300 ms per frame by default. Accepted `?speed`: `0.5`, `1`, `2`.
+- Send `snapshot` for the first recorded view (or the view of frame `N` when resuming with
+  `after=N`), then one `activity` per frame at the paced interval, then `end` (`{"steps": N}`)
+  and close.
+- A request for `after >= N` returns `204 No Content` so `EventSource` stops reconnecting.
+- Resume uses `Last-Event-ID` (automatic reconnect) and `?after=N` (manual reconnect for
+  play/pause/speed changes).
+
+### 7.4 HTML monitor and replay pages
+
+One embedded `viewer.html` serves both `/monitor/{game_id}` and `/replay/{run}/{index}`; it infers
+its mode from `location.pathname`. `/monitor` and `/monitor/` list active games (monitor index);
+`/replay` and `/replay/{run}` browse runs/games.
+
+The page is a graphical board built only from public data:
+
+- Header: game or run identifier, round, phase, per-player scores.
+- Body: graphical board (shared Dutch piles, per-player panels with post piles, blitz count and
+  top, wood count and top, hand count), plus a scrolling activity list (newest at bottom,
+  auto-scroll in live mode).
+- Status: connecting/connected/disconnected/replay complete.
+- Replay controls: play/pause, speed 0.5×/1×/2×, restart (hidden in live mode).
+- Render summaries with `textContent`; never inject HTML from event data.
+
+All pages and assets are embedded with `include_str!`; no Node, frontend framework, CDN, inline
+script, or inline style. CSP is enforced.
+
+### 7.5 Public-only visibility
+
+Only public observations are used. No hidden card identities are read, stored, or sent over any
+surface (replay JSON, replay SSE, live SSE, or viewer HTML). Replay candidates drop recorded
+`card_id` and any hand/private fields. Hidden Blitz card ids never appear in serialized views.
 
 ---
 
 ## 8. Training Logs
 
-### 8.1 File layout
+**Status: NOT implemented.** The server emits structured `tracing` JSON to stdout only. `DBZ_LOG_DIR`
+is created on startup but no JSONL files are written yet, and self-play `trajectories.jsonl`
+playback is not implemented. The collector format under `data/raw/<run>/<seed>-<index>.jsonl`
+(see §7.3) is implemented and is the only replay source today.
+
+### 8.1 File layout (future, not implemented)
 
 ```text
 logs/{game_id}/game.jsonl
@@ -943,7 +1025,12 @@ Silently ignored rule-invalid actions are not logged. The training log therefore
 
 **`game_end`** — winners, final scores, full hidden-state snapshot, public view.
 
-### 8.3 Replay
+### 8.3 Replay (future: server-side logs only, not implemented)
+
+The replay tool described here (round-start snapshot plus action log) is future work that depends on
+the unimplemented server-side `logs/{game_id}/` JSONL logging. The implemented replay source is the
+collector format in §7.3 (`data/raw/<run>/<seed>-<index>.jsonl`). Self-play `trajectories.jsonl`
+playback is not implemented.
 
 A replay tool/test can:
 
@@ -1133,6 +1220,7 @@ Suggested environment variables:
 | `DBZ_START_TIMEOUT_MS` | `30000` | Start barrier timeout |
 | `DBZ_STALL_GRACE_MS` | `1000` | Delay before forced Wood rotation |
 | `DBZ_PLAYERS` | `4` | Player count for the server-configured lobby |
+| `DBZ_REPLAY_ROOT` | `data/raw` | Root directory for replay runs (`--replay-root`) |
 | `DBZ_ACTIVITY_BUFFER` | `1024` | In-memory activity ring size |
 | `DBZ_ACTION_CACHE` | `256` | Per-player idempotency cache size |
 | `DBZ_REDEAL_MAX_ATTEMPTS` | `1000` | Safety cap for the redeal loop |
