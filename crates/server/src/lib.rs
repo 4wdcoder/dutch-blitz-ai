@@ -1,11 +1,13 @@
 //! HTTP server for Dutch Blitz.
 
+pub mod activity;
 pub mod app;
 pub mod config;
 pub mod error;
 pub mod game;
 pub mod handlers;
 pub mod registry;
+pub mod sse;
 
 use clap::Parser;
 

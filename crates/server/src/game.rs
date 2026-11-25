@@ -24,7 +24,7 @@ use thiserror::Error;
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
-use crate::registry::StoredGame;
+use crate::{activity::describe_action_by_player_id, registry::StoredGame};
 
 /// Errors returned when joining a game.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -775,21 +775,12 @@ impl GameSlot {
                 });
             }
 
-            let summary = format!(
-                "{} dealt {} cards to Wood",
-                state
-                    .players
-                    .iter()
-                    .find(|player| player.player_id == player_id)
-                    .map(|player| player.name.clone())
-                    .unwrap_or_default(),
-                count
+            let (summary, details) = describe_action_by_player_id(
+                &action,
+                &before_view,
+                &after_view,
+                &player_id.to_string(),
             );
-            let details = serde_json::json!({
-                "action": "deal_wood",
-                "source": "hand",
-                "count": count,
-            });
             return Ok(self.finalize_action_tail(
                 &mut state,
                 player_id,
@@ -852,26 +843,12 @@ impl GameSlot {
                 });
             }
 
-            let player_name = state
-                .players
-                .iter()
-                .find(|player| player.player_id == player_id)
-                .map(|player| player.name.clone())
-                .unwrap_or_default();
-
-            let wood_count_before = before_view
-                .players
-                .iter()
-                .find(|p| p.player_id == player_id.to_string())
-                .map(|p| p.wood_count)
-                .unwrap_or(0);
-
-            let summary = format!("{} recycled their Wood Pile", player_name);
-            let details = serde_json::json!({
-                "action": "recycle_hand",
-                "source": "wood",
-                "count": wood_count_before,
-            });
+            let (summary, details) = describe_action_by_player_id(
+                &action,
+                &before_view,
+                &after_view,
+                &player_id.to_string(),
+            );
             return Ok(self.finalize_action_tail(
                 &mut state,
                 player_id,
@@ -891,9 +868,7 @@ impl GameSlot {
         let mut is_valid = false;
         let mut source_post_index: Option<usize> = None;
         let mut source_wood = false;
-        let mut refilled = false;
         let mut is_move = false;
-        let mut move_target_post: Option<u8> = None;
         let mut move_target_index: Option<usize> = None;
 
         match &action {
@@ -995,7 +970,6 @@ impl GameSlot {
                 is_move = true;
                 let card_id = move_card_id.clone();
                 let target_post_val = *target_post;
-                move_target_post = Some(target_post_val);
 
                 let post_piles_len = hidden.players[player_index].post_piles.len();
                 let target_idx = target_post_val as usize;
@@ -1047,7 +1021,6 @@ impl GameSlot {
                                                 }
                                                 _ => None,
                                             };
-                                            // source_str set later
                                         }
                                     }
                                 }
@@ -1091,7 +1064,6 @@ impl GameSlot {
                         {
                             if let Some(refill) = player_state.blitz.pop() {
                                 player_state.post_piles[idx].push(refill);
-                                refilled = true;
                             }
                         }
                     }
@@ -1114,7 +1086,6 @@ impl GameSlot {
                 if player_state.post_piles[idx].is_empty() && !player_state.blitz.is_empty() {
                     if let Some(refill) = player_state.blitz.pop() {
                         player_state.post_piles[idx].push(refill);
-                        refilled = true;
                     }
                 }
             } else if source_wood {
@@ -1295,92 +1266,19 @@ impl GameSlot {
         }
 
         // Emit activity event.
+        let (summary, details) = describe_action_by_player_id(
+            &action,
+            &before_view,
+            &after_view,
+            &player_id.to_string(),
+        );
+
+        state.activity_seq += 1;
         let player_name = state
             .players
             .iter()
             .find(|player| player.player_id == player_id)
-            .map(|player| player.name.clone())
-            .unwrap_or_default();
-
-        let played_color = match played.color {
-            dutch_blitz_core::Color::Blue => CardColor::Blue,
-            dutch_blitz_core::Color::Red => CardColor::Red,
-            dutch_blitz_core::Color::Yellow => CardColor::Yellow,
-            dutch_blitz_core::Color::Green => CardColor::Green,
-        };
-        let color_name = match played_color {
-            CardColor::Blue => "Blue",
-            CardColor::Red => "Red",
-            CardColor::Yellow => "Yellow",
-            CardColor::Green => "Green",
-        };
-        let summary = if is_move {
-            format!(
-                "{} moved {} {} to Post Pile {}",
-                player_name,
-                color_name,
-                played.number,
-                move_target_post.unwrap_or_default()
-            )
-        } else {
-            format!(
-                "{} played {} {} to a {} Dutch Pile",
-                player_name, color_name, played.number, color_name
-            )
-        };
-
-        let public_card = PublicCard {
-            id: played.id.clone(),
-            owner: played.owner.clone(),
-            color: played_color,
-            number: played.number,
-        };
-
-        let (action_name, source_str) = match &action {
-            GameAction::DealWood => ("deal_wood", "hand"),
-            GameAction::RecycleHand => ("recycle_hand", "wood"),
-            GameAction::PlayToDutch { source, .. } => (
-                "play_to_dutch",
-                match source {
-                    ActionSource::Blitz => "blitz",
-                    ActionSource::Post { .. } => "post",
-                    ActionSource::Wood => "wood",
-                },
-            ),
-            GameAction::MoveToPost { source, .. } => (
-                "move_to_post",
-                match source {
-                    ActionSource::Blitz => "blitz",
-                    ActionSource::Post { .. } => "post",
-                    ActionSource::Wood => "wood",
-                },
-            ),
-        };
-
-        let mut details = if is_move {
-            serde_json::json!({
-                "action": action_name,
-                "source": source_str,
-                "card": public_card,
-            })
-        } else {
-            serde_json::json!({
-                "action": action_name,
-                "source": source_str,
-                "card": public_card,
-                "dutch_top": played.number,
-            })
-        };
-        if source_post_index.is_some() {
-            details["refilled"] = serde_json::json!(refilled);
-        }
-        if is_move {
-            if let Some(t) = move_target_post {
-                details["target_post"] = serde_json::json!(t);
-            }
-        }
-
-        state.activity_seq += 1;
+            .map_or_else(String::new, |player| player.name.clone());
         let event = ActivityEvent {
             seq: state.activity_seq,
             ts: rfc3339_now(),
@@ -2176,6 +2074,69 @@ mod tests {
         slot.join(name.to_owned()).expect("join should succeed")
     }
 
+    async fn start_two(first_name: &str, second_name: &str) -> (Arc<GameSlot>, Uuid, Uuid) {
+        let slot = Arc::new(GameSlot::new_with_stall_grace(
+            config(2),
+            Duration::from_secs(60),
+        ));
+        let first = join(&slot, first_name);
+        let second = join(&slot, second_name);
+        let first_id = first.player_id;
+        let second_id = second.player_id;
+        let second_token = second.token;
+        let first_slot = Arc::clone(&slot);
+        let second_slot = Arc::clone(&slot);
+        tokio::join!(
+            async move {
+                first_slot
+                    .start(first.token, Duration::from_secs(5))
+                    .await
+                    .expect("first start")
+            },
+            async move {
+                second_slot
+                    .start(second_token, Duration::from_secs(5))
+                    .await
+                    .expect("second start")
+            },
+        );
+        (slot, first_id, second_id)
+    }
+
+    fn hidden_card(
+        owner: &str,
+        color: dutch_blitz_core::Color,
+        number: u8,
+    ) -> dutch_blitz_core::Card {
+        dutch_blitz_core::Card {
+            id: format!("{owner}:{}:{number}", color.as_str()),
+            owner: owner.to_owned(),
+            color,
+            number,
+        }
+    }
+
+    fn set_hidden<F>(slot: &GameSlot, player_id: Uuid, mutate: F)
+    where
+        F: FnOnce(&mut dutch_blitz_core::PlayerState, &mut Vec<dutch_blitz_core::DutchPile>),
+    {
+        let mut state = slot.lock_write();
+        let hidden = state.hidden.as_mut().expect("round should be dealt");
+        let index = hidden
+            .players
+            .iter()
+            .position(|player| player.player_id == player_id.to_string())
+            .expect("player should be in hidden state");
+        let dutch_piles = &mut hidden.dutch_piles;
+        let player = &mut hidden.players[index];
+        mutate(player, dutch_piles);
+        state.view = build_view(slot.game_id(), &slot.config(), &state);
+    }
+
+    fn last_activity(slot: &GameSlot) -> ActivityEvent {
+        slot.activity().pop().expect("activity event")
+    }
+
     #[test]
     fn join_assigns_seats_tokens_and_deck_designs_in_order() {
         let slot = GameSlot::new(config(4));
@@ -2404,6 +2365,260 @@ mod tests {
         assert_eq!(
             format_rfc3339(1_735_689_599, 250),
             "2024-12-31T23:59:59.250Z"
+        );
+    }
+
+    #[tokio::test]
+    async fn deal_wood_activity_keeps_its_live_wording_and_fields() {
+        let slot = Arc::new(GameSlot::new(config(2)));
+        let alice = join(&slot, "Alice");
+        let bob = join(&slot, "Bob");
+        let alice_id = alice.player_id;
+        let bob_token = bob.token;
+        let alice_slot = Arc::clone(&slot);
+        let bob_slot = Arc::clone(&slot);
+        tokio::join!(
+            async move {
+                alice_slot
+                    .start(alice.token, Duration::from_secs(5))
+                    .await
+                    .expect("alice start")
+            },
+            async move {
+                bob_slot
+                    .start(bob_token, Duration::from_secs(5))
+                    .await
+                    .expect("bob start")
+            },
+        );
+
+        slot.apply_action(alice_id, "deal-1".to_owned(), GameAction::DealWood)
+            .expect("deal wood should succeed");
+
+        let event = slot.activity().pop().expect("one activity event");
+        assert_eq!(event.summary, "Alice dealt 3 cards to Wood");
+        assert_eq!(
+            event.details,
+            serde_json::json!({"action": "deal_wood", "source": "hand", "count": 3})
+        );
+    }
+
+    #[tokio::test]
+    async fn play_to_dutch_activity_keeps_its_live_wording_and_fields() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, dutch_piles| {
+            player.post_piles = vec![Vec::new(); 5];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Blue, 4),
+                hidden_card("p1", dutch_blitz_core::Color::Blue, 5),
+            ];
+            *dutch_piles = vec![dutch_blitz_core::DutchPile {
+                color: dutch_blitz_core::Color::Blue,
+                cards: vec![hidden_card("dutch", dutch_blitz_core::Color::Blue, 4)],
+            }];
+        });
+
+        slot.apply_action(
+            alice_id,
+            "play-1".to_owned(),
+            GameAction::PlayToDutch {
+                source: ActionSource::Blitz,
+                card_id: "p1:blue:5".to_owned(),
+                target_color: CardColor::Blue,
+            },
+        )
+        .expect("play should succeed");
+
+        let event = last_activity(&slot);
+        assert_eq!(event.summary, "Alice played Blue 5 to a Blue Dutch Pile");
+        assert_eq!(
+            event.details,
+            serde_json::json!({
+                "action": "play_to_dutch",
+                "source": "blitz",
+                "card": {"id": "p1:blue:5", "owner": "p1", "color": "blue", "number": 5},
+                "dutch_top": 5,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn play_to_dutch_from_post_reports_the_public_refill() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, dutch_piles| {
+            player.post_piles = vec![
+                vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 1)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 8),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 9),
+            ];
+            *dutch_piles = Vec::new();
+        });
+
+        slot.apply_action(
+            alice_id,
+            "play-post-1".to_owned(),
+            GameAction::PlayToDutch {
+                source: ActionSource::Post { index: 0 },
+                card_id: "p1:blue:1".to_owned(),
+                target_color: CardColor::Blue,
+            },
+        )
+        .expect("post play should succeed");
+
+        let event = last_activity(&slot);
+        assert_eq!(event.summary, "Alice played Blue 1 to a Blue Dutch Pile");
+        assert_eq!(
+            event.details,
+            serde_json::json!({
+                "action": "play_to_dutch",
+                "source": "post",
+                "card": {"id": "p1:blue:1", "owner": "p1", "color": "blue", "number": 1},
+                "dutch_top": 1,
+                "refilled": true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn move_to_post_activity_keeps_its_live_wording_and_fields() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, _| {
+            player.post_piles = vec![
+                Vec::new(),
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 5)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Blue, 3),
+                hidden_card("p1", dutch_blitz_core::Color::Blue, 4),
+            ];
+        });
+
+        slot.apply_action(
+            alice_id,
+            "move-1".to_owned(),
+            GameAction::MoveToPost {
+                source: ActionSource::Blitz,
+                card_id: "p1:blue:4".to_owned(),
+                target_post: 1,
+            },
+        )
+        .expect("move should succeed");
+
+        let event = last_activity(&slot);
+        assert_eq!(event.summary, "Alice moved Blue 4 to Post Pile 1");
+        assert_eq!(
+            event.details,
+            serde_json::json!({
+                "action": "move_to_post",
+                "source": "blitz",
+                "card": {"id": "p1:blue:4", "owner": "p1", "color": "blue", "number": 4},
+                "target_post": 1,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn recycle_hand_activity_keeps_its_live_wording_and_fields() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, _| {
+            player.hand = Vec::new();
+            player.wood = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Green, 2),
+                hidden_card("p1", dutch_blitz_core::Color::Green, 3),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 1),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 2),
+            ];
+        });
+
+        slot.apply_action(alice_id, "recycle-1".to_owned(), GameAction::RecycleHand)
+            .expect("recycle should succeed");
+
+        let event = last_activity(&slot);
+        assert_eq!(event.summary, "Alice recycled their Wood Pile");
+        assert_eq!(
+            event.details,
+            serde_json::json!({"action": "recycle_hand", "source": "wood", "count": 2})
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_display_names_use_the_acting_players_card() {
+        let (slot, other_id, acting_id) = start_two("Alice", "Alice").await;
+        set_hidden(&slot, other_id, |player, _| {
+            player.post_piles = vec![Vec::new(); 5];
+            player.blitz = vec![hidden_card("other", dutch_blitz_core::Color::Red, 7)];
+        });
+        set_hidden(&slot, acting_id, |player, dutch_piles| {
+            player.post_piles = vec![Vec::new(); 5];
+            player.blitz = vec![
+                hidden_card("acting", dutch_blitz_core::Color::Blue, 3),
+                hidden_card("acting", dutch_blitz_core::Color::Blue, 5),
+            ];
+            *dutch_piles = vec![dutch_blitz_core::DutchPile {
+                color: dutch_blitz_core::Color::Blue,
+                cards: vec![hidden_card("dutch", dutch_blitz_core::Color::Blue, 4)],
+            }];
+        });
+
+        slot.apply_action(
+            acting_id,
+            "same-name-play".to_owned(),
+            GameAction::PlayToDutch {
+                source: ActionSource::Blitz,
+                card_id: "acting:blue:5".to_owned(),
+                target_color: CardColor::Blue,
+            },
+        )
+        .expect("play should succeed");
+
+        let event = last_activity(&slot);
+        assert_eq!(event.summary, "Alice played Blue 5 to a Blue Dutch Pile");
+        assert_eq!(
+            event.details["card"],
+            serde_json::json!({
+                "id": "acting:blue:5",
+                "owner": "acting",
+                "color": "blue",
+                "number": 5,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_display_names_use_the_acting_players_count() {
+        let (slot, other_id, acting_id) = start_two("Alice", "Alice").await;
+        set_hidden(&slot, other_id, |player, _| {
+            player.hand = vec![hidden_card("other", dutch_blitz_core::Color::Red, 7); 9];
+            player.wood = Vec::new();
+            player.blitz = vec![hidden_card("other", dutch_blitz_core::Color::Red, 8)];
+        });
+        set_hidden(&slot, acting_id, |player, _| {
+            player.hand = (1..=5)
+                .map(|number| hidden_card("acting", dutch_blitz_core::Color::Blue, number))
+                .collect();
+            player.wood = Vec::new();
+            player.blitz = vec![hidden_card("acting", dutch_blitz_core::Color::Blue, 6)];
+        });
+
+        slot.apply_action(acting_id, "same-name-deal".to_owned(), GameAction::DealWood)
+            .expect("deal should succeed");
+
+        let event = last_activity(&slot);
+        assert_eq!(event.summary, "Alice dealt 3 cards to Wood");
+        assert_eq!(
+            event.details,
+            serde_json::json!({"action": "deal_wood", "source": "hand", "count": 3})
         );
     }
 
