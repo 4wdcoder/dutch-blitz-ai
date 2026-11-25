@@ -11,6 +11,7 @@ pub mod registry;
 pub mod replay;
 pub mod replay_stream;
 pub mod sse;
+pub mod web;
 
 use clap::Parser;
 

@@ -383,7 +383,7 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn validate_run_name(run: &str) -> Result<(), ApiError> {
+pub(crate) fn validate_run_name(run: &str) -> Result<(), ApiError> {
     // Path::components() collapses trailing separators and `.` segments, so
     // reject literal separators and dot segments before using it.
     if run.is_empty()

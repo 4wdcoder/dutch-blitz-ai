@@ -17,7 +17,7 @@ use crate::{
     handlers, live,
     registry::GameRegistry,
     replay::{list_games, list_replays},
-    replay_stream,
+    replay_stream, web,
 };
 
 /// Shared application state.
@@ -59,6 +59,11 @@ impl AppState {
 /// Every response — routed or not — carries the stable error envelope.
 pub fn build_app(state: AppState) -> Router {
     Router::new()
+        .route("/monitor/{game_id}", get(web::monitor_page))
+        .route("/replay", get(web::browse_index_page))
+        .route("/replay/{run}", get(web::browse_games_page))
+        .route("/replay/{run}/{index}", get(web::replay_page))
+        .route("/static/{asset}", get(web::static_asset))
         .route("/healthz", get(handlers::health))
         .route("/v1/join", post(handlers::join_lobby))
         .route("/v1/games", post(handlers::create_game))
