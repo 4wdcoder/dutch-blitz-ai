@@ -194,6 +194,12 @@ async fn pages_have_required_dom_hooks() {
             "speed-1",
             "speed-2",
             "restart",
+            "scorecard",
+            "game-board",
+            "dutch-piles",
+            "player-panels",
+            "activity-panel",
+            "layout",
         ] {
             assert!(text.contains(&format!("id=\"{id}\"")), "{uri} missing {id}");
         }
@@ -256,4 +262,167 @@ async fn pages_match_embedded_assets() {
     assert_eq!(body, include_str!("../src/web/browse.html").as_bytes());
     let (_, _, body) = get(&app, "/replay/demo").await;
     assert_eq!(body, include_str!("../src/web/browse.html").as_bytes());
+}
+
+#[tokio::test]
+async fn viewer_assets_have_graphical_hooks_and_no_leaks() {
+    use dutch_blitz_server::web::{APP_CSS, VIEWER_HTML, VIEWER_JS};
+
+    for token in [
+        "dutch_piles",
+        "post_piles",
+        "blitz_count",
+        "wood_count",
+        "round_ended",
+        "round_score",
+        "textContent",
+        "♂",
+        "♀",
+        "Shared Blitz Piles",
+        "scorecard-name",
+        "Wood + Hand",
+        "wood_count + hand_count",
+        "Total",
+    ] {
+        assert!(VIEWER_JS.contains(token), "viewer.js missing {token}");
+    }
+    assert!(
+        VIEWER_JS.contains("color === \"blue\" || color === \"red\""),
+        "viewer.js missing blue/red glyph branch"
+    );
+    assert!(
+        VIEWER_JS.contains("if (color === \"blue\" || color === \"red\") return \"♂\";"),
+        "viewer.js missing blue/red glyph return"
+    );
+    assert!(
+        VIEWER_JS.contains("return \"♀\";"),
+        "viewer.js missing fallback glyph return"
+    );
+    assert!(
+        VIEWER_JS.contains("p.wood_top"),
+        "viewer.js missing wood top render"
+    );
+    assert!(
+        !VIEWER_JS.contains("hand_top"),
+        "viewer.js leaked hand_top render"
+    );
+
+    for token in [
+        ".card.blue",
+        ".card.red",
+        ".card.yellow",
+        ".card.green",
+        "#scorecard",
+        "#game-board",
+        "#player-panels",
+        "#controls[hidden]",
+        "writing-mode: vertical-rl",
+        "text-orientation: mixed",
+        ".count",
+        "margin-right: 0.35rem",
+        "#scorecard, #dutch-piles, .player-panel, #activity-panel",
+        ".scorecard-name",
+        "#fafafa",
+        "box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12)",
+    ] {
+        assert!(APP_CSS.contains(token), "app.css missing {token}");
+    }
+
+    let combined = format!("{VIEWER_HTML}\n{VIEWER_JS}\n{APP_CSS}");
+    for forbidden in [
+        "innerHTML",
+        ".id",
+        ".owner",
+        "player_token",
+        "card_id",
+        "hidden:",
+    ] {
+        assert!(
+            !combined.contains(forbidden),
+            "viewer assets leaked {forbidden}"
+        );
+    }
+    assert!(
+        !contains_card_id_pattern(&combined),
+        "viewer assets leaked a card id"
+    );
+    assert!(!contains_uuid(&combined), "viewer assets leaked a UUID");
+}
+
+fn contains_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 36 {
+        return false;
+    }
+    for i in 0..=bytes.len() - 36 {
+        let slice = &bytes[i..i + 36];
+        if slice[8] == b'-' && slice[13] == b'-' && slice[18] == b'-' && slice[23] == b'-' {
+            let groups = [0usize, 9, 14, 19, 24];
+            let lengths = [8usize, 4, 4, 4, 12];
+            let mut ok = true;
+            for (g, len) in groups.iter().zip(lengths.iter()) {
+                for j in 0..*len {
+                    let b = slice[*g + j];
+                    let hex = b.is_ascii_hexdigit();
+                    if !hex {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    break;
+                }
+            }
+            // ensure boundaries are not hex (avoid matching longer hex runs)
+            if ok {
+                let before_ok = i == 0 || !bytes[i - 1].is_ascii_hexdigit();
+                let after_ok = i + 36 == bytes.len() || !bytes[i + 36].is_ascii_hexdigit();
+                if before_ok && after_ok {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn contains_card_id_pattern(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let colors: [&[u8]; 4] = [b"blue", b"red", b"yellow", b"green"];
+    for color in colors {
+        let mut search_from = 0;
+        while let Some(pos) = find_subslice(bytes, color, search_from) {
+            // preceding must be ':' then seat [A-Za-z][0-9]*
+            if pos > 0 && bytes[pos - 1] == b':' {
+                let mut j = pos as isize - 2;
+                while j >= 0 && bytes[j as usize].is_ascii_digit() {
+                    j -= 1;
+                }
+                if j >= 0 && bytes[j as usize].is_ascii_alphabetic() {
+                    let boundary_ok = j == 0 || !bytes[(j - 1) as usize].is_ascii_alphanumeric();
+                    if boundary_ok {
+                        let after = pos + color.len();
+                        if after + 1 < bytes.len()
+                            && bytes[after] == b':'
+                            && bytes[after + 1].is_ascii_digit()
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            search_from = pos + color.len();
+        }
+    }
+    false
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || from > haystack.len() {
+        return None;
+    }
+    haystack[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| p + from)
 }
