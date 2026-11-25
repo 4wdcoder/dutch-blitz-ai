@@ -8,10 +8,12 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-stream.workspace = true
 axum.workspace = true
 clap.workspace = true
 dutch-blitz-core = { path = "../core" }
 dutch-blitz-protocol = { path = "../protocol" }
+futures-util.workspace = true
 # `rc` lets `Json<Arc<PublicGameView>>` serialize without deep-cloning the view.
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
@@ -22,6 +24,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+http-body-util.workspace = true
 serde_json.workspace = true
 tower.workspace = true
 

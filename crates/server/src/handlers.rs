@@ -400,7 +400,7 @@ pub async fn route_not_found(method: Method, uri: Uri) -> ApiError {
     ApiError::route_not_found(format!("no route matches {method} {uri}"))
 }
 
-fn parse_game_id(raw_game_id: &str) -> Result<Uuid, ApiError> {
+pub(crate) fn parse_game_id(raw_game_id: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw_game_id).map_err(|_| ApiError::bad_request("game_id must be a UUID"))
 }
 
