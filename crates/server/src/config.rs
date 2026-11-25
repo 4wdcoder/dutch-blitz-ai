@@ -36,6 +36,7 @@ pub struct ServerConfig {
     start_timeout: Duration,
     stall_grace: Duration,
     players: u8,
+    replay_root: PathBuf,
 }
 
 impl ServerConfig {
@@ -73,7 +74,14 @@ impl ServerConfig {
             start_timeout: Duration::from_millis(start_timeout_ms),
             stall_grace: Duration::from_millis(stall_grace_ms),
             players,
+            replay_root: PathBuf::from("data/raw"),
         })
+    }
+
+    /// Returns a copy of this configuration with a different replay root.
+    pub fn with_replay_root(mut self, replay_root: impl Into<PathBuf>) -> Self {
+        self.replay_root = replay_root.into();
+        self
     }
 
     /// Returns the HTTP bind address.
@@ -104,6 +112,11 @@ impl ServerConfig {
     /// Returns the configured number of players for the implicit lobby.
     pub const fn players(&self) -> u8 {
         self.players
+    }
+
+    /// Returns the root directory containing collector replay runs.
+    pub fn replay_root(&self) -> &std::path::Path {
+        &self.replay_root
     }
 }
 
@@ -179,5 +192,36 @@ mod tests {
         let error = config_from_args(&["--players", "5"]).expect_err("invalid player count");
 
         assert_eq!(error, ConfigError::InvalidPlayers { value: 5 });
+    }
+
+    #[test]
+    fn replay_root_defaults_to_data_raw() {
+        let config = config_from_args(&[]).expect("valid default config");
+
+        assert_eq!(config.replay_root(), std::path::Path::new("data/raw"));
+    }
+
+    #[test]
+    fn replay_root_accepts_cli_override() {
+        let config =
+            config_from_args(&["--replay-root", "/tmp/dbz-replays"]).expect("valid CLI config");
+
+        assert_eq!(
+            config.replay_root(),
+            std::path::Path::new("/tmp/dbz-replays")
+        );
+    }
+
+    #[test]
+    fn with_replay_root_builder_keeps_other_settings() {
+        let config = config_from_args(&["--bind", "127.0.0.1:9090"])
+            .expect("valid CLI config")
+            .with_replay_root("fixtures/replays");
+
+        assert_eq!(config.bind().to_string(), "127.0.0.1:9090");
+        assert_eq!(
+            config.replay_root(),
+            std::path::Path::new("fixtures/replays")
+        );
     }
 }

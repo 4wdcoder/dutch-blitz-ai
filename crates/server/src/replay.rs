@@ -1,0 +1,1569 @@
+//! Read-only collector replay catalog, resolver, and frame builder.
+
+use std::{
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
+
+use axum::{
+    extract::{Path as PathParam, State},
+    Json,
+};
+use dutch_blitz_protocol::{GameAction, GamePhase, PlayerScoreView, PublicGameView};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::task::JoinError;
+
+use crate::{
+    activity::{describe_action_by_player_id, describe_rejected_action_by_player_id},
+    app::AppState,
+    error::ApiError,
+    game::{rfc3339_now, ActivityEvent, ActivityPlayer},
+};
+
+const MAX_REPLAY_BYTES: u64 = 128 * 1024 * 1024;
+/// Conservative ceiling for manifest reads, independent of the game count cap.
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const TAIL_BYTES: u64 = 64 * 1024;
+/// Conservative ceiling for a manifest-controlled game count.
+const MAX_GAMES_PER_RUN: u32 = 10_000;
+/// Total tail bytes one game listing may read across all games.
+const MAX_LISTING_TAIL_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+struct Manifest {
+    seed: u64,
+    games: u32,
+}
+
+/// Distinguishes a missing/unreadable manifest from a manifest whose declared
+/// values are outside the replay limits, so existing error codes are kept.
+#[derive(Debug)]
+enum ManifestError {
+    Unavailable,
+    Invalid(ApiError),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind")]
+enum ReplayRecord {
+    #[serde(rename = "transition")]
+    Transition(Box<TransitionRecord>),
+    #[serde(rename = "game_end")]
+    GameEnd(GameEndRecord),
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Deserialize)]
+struct TransitionRecord {
+    game_id: String,
+    #[serde(rename = "seed")]
+    _seed: u64,
+    round: u32,
+    #[serde(rename = "step")]
+    _step: u64,
+    player_id: String,
+    #[serde(rename = "seat")]
+    _seat: u8,
+    #[serde(rename = "policy")]
+    _policy: String,
+    observation_before: PublicGameView,
+    candidates: Vec<CandidateRecord>,
+    chosen: GameAction,
+    accepted: bool,
+    observation_after: PublicGameView,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct CandidateRecord {
+    label: String,
+    action: GameAction,
+}
+
+#[derive(Debug, Deserialize)]
+struct GameEndRecord {
+    game_id: String,
+    #[serde(rename = "seed")]
+    _seed: u64,
+    finished: bool,
+    scores: Vec<PlayerScoreView>,
+    winners: Vec<String>,
+    blitzer: Option<String>,
+    /// Optional terminal state version; older records omit it.
+    #[serde(default)]
+    state_version: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct TailInfo {
+    steps: Option<u64>,
+    winner: Option<String>,
+}
+
+/// One collector run discovered in the replay root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunListing {
+    /// Directory name of the run.
+    pub name: String,
+    /// Seed recorded in the run manifest.
+    pub seed: u64,
+    /// Number of games recorded in the run manifest.
+    pub games: u32,
+}
+
+/// One collector game discovered in a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GameListing {
+    /// Zero-based collector game index.
+    pub index: u32,
+    /// JSONL file name inside the run directory.
+    pub file: String,
+    /// Size of the JSONL file in bytes.
+    pub size: u64,
+    /// Highest transition step found in the file's 64 KiB tail, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u64>,
+    /// Winner names found in the file's 64 KiB tail, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub winner: Option<String>,
+}
+
+/// One paced activity frame in a replay.
+#[derive(Debug, Clone)]
+pub struct ReplayFrame {
+    /// One-based frame number, used as the SSE event id.
+    pub seq: u64,
+    /// Activity event emitted for this frame.
+    pub event: ActivityEvent,
+    /// Public view left behind by this frame.
+    pub view: Arc<PublicGameView>,
+    /// Public state version represented by this frame.
+    pub state_version: u64,
+}
+
+impl ReplayFrame {
+    /// Returns this frame's event stamped at emission time.
+    ///
+    /// Parsed frames keep the parse-time timestamp in `event.ts` for
+    /// inspection, but spec line 99 requires synthetic emission time. Ticket
+    /// 04's SSE producer MUST call this seam instead of using `frame.event`
+    /// directly, so each replay gets fresh timestamps when it is streamed.
+    // The first SSE consumer is implemented in ticket 04. The unit test below
+    // already uses the seam, so suppress only the test-build variant of the
+    // unfulfilled-expectation lint; ticket 04's production use will make the
+    // expectation itself stale and fail the lint gate.
+    #[expect(dead_code)]
+    #[cfg_attr(test, allow(unfulfilled_lint_expectations))]
+    pub(crate) fn emitted_event(&self) -> ActivityEvent {
+        let mut event = self.event.clone();
+        event.ts = rfc3339_now();
+        event
+    }
+}
+
+/// A parsed collector game ready for paced playback.
+#[derive(Debug, Clone)]
+pub struct ReplayData {
+    /// Public view at the start of the game.
+    pub snapshot: Arc<PublicGameView>,
+    /// The authoritative SSE sequence, including the final `game_ended` frame.
+    pub frames: Vec<ReplayFrame>,
+    /// The final `game_ended` event, identical to the last frame's event.
+    ///
+    /// Kept for the ticket's data shape and easy inspection. Only `frames`
+    /// should be streamed; emitting this field as well would duplicate the end
+    /// event.
+    pub game_end: Option<ActivityEvent>,
+}
+
+/// Discovers and resolves collector runs beneath a configured root.
+#[derive(Debug, Clone)]
+pub struct ReplayCatalog {
+    root: PathBuf,
+}
+
+impl ReplayCatalog {
+    /// Builds a catalog rooted at `root`.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Lists runs containing a readable manifest, sorted by name.
+    ///
+    /// Directory scanning and manifest reads are offloaded here so callers
+    /// cannot accidentally block a Tokio worker with catalog I/O.
+    pub async fn list_runs(&self) -> Result<Vec<RunListing>, ApiError> {
+        let catalog = self.clone();
+        tokio::task::spawn_blocking(move || catalog.list_runs_sync())
+            .await
+            .map_err(|error| join_error("replay catalog", error))?
+    }
+
+    fn list_runs_sync(&self) -> Result<Vec<RunListing>, ApiError> {
+        let Ok(root) = self.root.canonicalize() else {
+            return Ok(Vec::new());
+        };
+        let Ok(entries) = fs::read_dir(&root) else {
+            return Ok(Vec::new());
+        };
+        let entries = entries
+            .flatten()
+            .map(|entry| (entry.path(), entry.file_name()))
+            .collect::<Vec<_>>();
+        Ok(self.list_runs_from_entries(&root, entries))
+    }
+
+    /// Shared entry-processing path used by `list_runs_sync`; taking explicit
+    /// names also lets unit tests exercise unnameable entries on filesystems
+    /// that reject non-UTF-8 directory names.
+    fn list_runs_from_entries(
+        &self,
+        root: &Path,
+        entries: impl IntoIterator<Item = (PathBuf, std::ffi::OsString)>,
+    ) -> Vec<RunListing> {
+        let mut runs = Vec::new();
+        for (path, file_name) in entries {
+            let Some(name) = utf8_run_name(&file_name) else {
+                // A run that cannot be named in UTF-8 cannot be addressed by
+                // the JSON API, so it is not listed.
+                continue;
+            };
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
+            if !canonical.starts_with(root) || !canonical.is_dir() {
+                continue;
+            }
+            let Ok(manifest) = read_manifest(&canonical) else {
+                continue;
+            };
+            runs.push(RunListing {
+                name,
+                seed: manifest.seed,
+                games: manifest.games,
+            });
+        }
+        runs.sort_by(|left, right| left.name.cmp(&right.name));
+        runs
+    }
+
+    /// Lists the games declared by a run's manifest.
+    ///
+    /// As with [`Self::list_runs`], all blocking catalog work stays behind
+    /// this async seam.
+    pub async fn list_games(&self, run: &str) -> Result<Vec<GameListing>, ApiError> {
+        let (catalog, run) = (self.clone(), run.to_owned());
+        tokio::task::spawn_blocking(move || catalog.list_games_sync(&run))
+            .await
+            .map_err(|error| join_error("replay catalog", error))?
+    }
+
+    fn list_games_sync(&self, run: &str) -> Result<Vec<GameListing>, ApiError> {
+        self.list_games_with_tail_budget(run, MAX_LISTING_TAIL_BYTES)
+    }
+
+    fn list_games_with_tail_budget(
+        &self,
+        run: &str,
+        mut tail_budget: u64,
+    ) -> Result<Vec<GameListing>, ApiError> {
+        let (run_dir, manifest) = self.read_run(run)?;
+        let mut games = Vec::new();
+        for index in 0..manifest.games {
+            let file = format!("{}-{index}.jsonl", manifest.seed);
+            let path = run_dir.join(&file);
+            let confined = self.confine(&path);
+            let size = confined
+                .as_ref()
+                .ok()
+                .and_then(|path| fs::metadata(path).ok())
+                .map_or(0, |metadata| metadata.len());
+            // The 0..manifest.games contract still holds after the budget is
+            // spent; those entries simply omit best-effort tail fields.
+            let tail = if tail_budget > 0 {
+                let tail = confined
+                    .as_ref()
+                    .ok()
+                    .and_then(|path| read_tail(path).ok())
+                    .unwrap_or_default();
+                tail_budget = tail_budget.saturating_sub(size.min(TAIL_BYTES));
+                tail
+            } else {
+                TailInfo::default()
+            };
+            games.push(GameListing {
+                index,
+                file,
+                size,
+                steps: tail.steps,
+                winner: tail.winner,
+            });
+        }
+        Ok(games)
+    }
+
+    /// Resolves a run and game index to a JSONL path inside the replay root.
+    pub fn resolve_game(&self, run: &str, index: u32) -> Result<PathBuf, ApiError> {
+        let (run_dir, manifest) = self.read_run(run)?;
+        if index >= manifest.games {
+            return Err(ApiError::replay_not_found(format!(
+                "replay game {index} is not in run {run:?}"
+            )));
+        }
+        let path = run_dir.join(format!("{}-{index}.jsonl", manifest.seed));
+        let path = self.confine(&path)?;
+        if !path.is_file() {
+            return Err(ApiError::replay_not_found(format!(
+                "replay game {index} is missing from run {run:?}"
+            )));
+        }
+        Ok(path)
+    }
+
+    /// Parses a resolved game on a blocking worker thread.
+    pub async fn load_game(&self, run: &str, index: u32) -> Result<ReplayData, ApiError> {
+        let (catalog, run, index) = (self.clone(), run.to_owned(), index);
+        let path = tokio::task::spawn_blocking(move || catalog.resolve_game(&run, index))
+            .await
+            .map_err(|error| join_error("replay resolver", error))??;
+        tokio::task::spawn_blocking(move || parse_game_file(path))
+            .await
+            .map_err(|error| join_error("replay parser", error))?
+    }
+
+    fn read_run(&self, run: &str) -> Result<(PathBuf, Manifest), ApiError> {
+        validate_run_name(run)?;
+        let root = self
+            .root
+            .canonicalize()
+            .map_err(|_| ApiError::replay_not_found("the configured replay root is unavailable"))?;
+        let run_dir = self.confine(&root.join(run))?;
+        let manifest = match read_manifest(&run_dir) {
+            Ok(manifest) => manifest,
+            Err(ManifestError::Unavailable) => {
+                return Err(ApiError::replay_not_found(format!(
+                    "run {run:?} has no readable manifest.json"
+                )));
+            }
+            Err(ManifestError::Invalid(error)) => return Err(error),
+        };
+        Ok((run_dir, manifest))
+    }
+
+    fn confine(&self, path: &Path) -> Result<PathBuf, ApiError> {
+        let root = self
+            .root
+            .canonicalize()
+            .map_err(|_| ApiError::replay_not_found("the configured replay root is unavailable"))?;
+        let canonical = path.canonicalize().map_err(|_| {
+            tracing::warn!(path = %path.display(), "replay path is unavailable");
+            ApiError::replay_not_found("replay path is unavailable")
+        })?;
+        if !canonical.starts_with(&root) {
+            tracing::warn!(path = %path.display(), "replay path escapes the replay root");
+            return Err(ApiError::invalid_replay_ref(
+                "replay path escapes the replay root",
+            ));
+        }
+        Ok(canonical)
+    }
+}
+
+fn utf8_run_name(name: &std::ffi::OsStr) -> Option<String> {
+    name.to_str().map(str::to_owned)
+}
+
+fn validate_manifest(manifest: &Manifest) -> Result<(), ApiError> {
+    if manifest.games > MAX_GAMES_PER_RUN {
+        tracing::warn!(
+            games = manifest.games,
+            "replay manifest exceeds the game cap"
+        );
+        return Err(ApiError::replay_invalid(format!(
+            "run manifest declares more than {MAX_GAMES_PER_RUN} games"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_run_name(run: &str) -> Result<(), ApiError> {
+    // Path::components() collapses trailing separators and `.` segments, so
+    // reject literal separators and dot segments before using it.
+    if run.is_empty()
+        || run.contains('/')
+        || run.contains('\\')
+        || run
+            .split(['/', '\\'])
+            .any(|segment| segment == "." || segment == "..")
+        || Path::new(run).is_absolute()
+    {
+        return Err(ApiError::invalid_replay_ref("invalid replay run name"));
+    }
+    let mut components = Path::new(run).components();
+    let valid =
+        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+    if !valid {
+        return Err(ApiError::invalid_replay_ref("invalid replay run name"));
+    }
+    Ok(())
+}
+
+fn join_error(context: &str, error: JoinError) -> ApiError {
+    ApiError::internal(format!("{context} task failed: {error}"))
+}
+
+fn read_manifest(run_dir: &Path) -> Result<Manifest, ManifestError> {
+    let bytes = fs::read(run_dir.join("manifest.json")).map_err(|_| ManifestError::Unavailable)?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        tracing::warn!(
+            bytes = bytes.len(),
+            "replay manifest exceeds the byte limit"
+        );
+        return Err(ManifestError::Invalid(ApiError::replay_invalid(format!(
+            "run manifest exceeds the {MAX_MANIFEST_BYTES} byte limit"
+        ))));
+    }
+    let manifest = serde_json::from_slice(&bytes).map_err(|_| ManifestError::Unavailable)?;
+    // Enforced on every read path, including run listing.
+    validate_manifest(&manifest).map_err(ManifestError::Invalid)?;
+    Ok(manifest)
+}
+
+fn read_tail(path: &Path) -> Result<TailInfo, std::io::Error> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let skipped = length.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(skipped))?;
+    let mut bytes = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines = text.lines();
+    if skipped > 0 {
+        // The first line may start before the tail window.
+        let _ = lines.next();
+    }
+
+    let mut info = TailInfo::default();
+    for line in lines {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value["kind"] == "transition" {
+            if let Some(step) = value["step"].as_u64() {
+                info.steps = Some(step);
+            }
+        } else if value["kind"] == "game_end" {
+            if let Some(winners) = value["winners"].as_array() {
+                let names: Vec<String> = winners
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|id| {
+                        value["scores"]
+                            .as_array()
+                            .and_then(|scores| scores.iter().find(|score| score["player_id"] == id))
+                            .and_then(|score| score["name"].as_str())
+                            .unwrap_or(id)
+                            .to_owned()
+                    })
+                    .collect();
+                if !names.is_empty() {
+                    info.winner = Some(names.join(", "));
+                }
+            }
+        }
+    }
+    Ok(info)
+}
+
+fn parse_game_file(path: PathBuf) -> Result<ReplayData, ApiError> {
+    let metadata = fs::metadata(&path).map_err(|error| {
+        tracing::warn!(path = %path.display(), %error, "replay file is unavailable");
+        ApiError::replay_not_found("replay file is unavailable")
+    })?;
+    if metadata.len() > MAX_REPLAY_BYTES {
+        return Err(ApiError::replay_invalid(format!(
+            "replay file exceeds the {} byte limit",
+            MAX_REPLAY_BYTES
+        )));
+    }
+    let bytes = fs::read(&path).map_err(|error| {
+        tracing::warn!(path = %path.display(), %error, "replay file could not be read");
+        ApiError::replay_not_found("replay file could not be read")
+    })?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| ApiError::replay_invalid(format!("replay file is not UTF-8: {error}")))?;
+
+    let records = parse_records(text)?;
+    let terminal_blitzer = records.iter().rev().find_map(|record| match record {
+        ReplayRecord::GameEnd(end) => end.blitzer.clone(),
+        _ => None,
+    });
+
+    let mut snapshot: Option<Arc<PublicGameView>> = None;
+    let mut last_view: Option<Arc<PublicGameView>> = None;
+    let mut frames = Vec::new();
+
+    for record in records {
+        match record {
+            ReplayRecord::Transition(transition) => {
+                let transition = *transition;
+                let before = Arc::new(transition.observation_before);
+                let after = Arc::new(transition.observation_after);
+                if snapshot.is_none() {
+                    snapshot = Some(Arc::clone(&before));
+                }
+
+                let (kind, summary, mut details) = if transition.accepted {
+                    let (summary, details) = describe_action_by_player_id(
+                        &transition.chosen,
+                        &before,
+                        &after,
+                        &transition.player_id,
+                    );
+                    ("action", summary, details)
+                } else {
+                    let (summary, details) = describe_rejected_action_by_player_id(
+                        &transition.chosen,
+                        &before,
+                        &after,
+                        &transition.player_id,
+                    );
+                    ("action_rejected", summary, details)
+                };
+                strip_hidden_details(&mut details);
+                if !transition.accepted {
+                    // Only the replay adapter adds the candidate list; the
+                    // live activity details keep their original shape.
+                    details["candidates"] = json!(transition
+                        .candidates
+                        .iter()
+                        .map(public_candidate)
+                        .collect::<Vec<_>>());
+                }
+                let state_version = if transition.accepted {
+                    after.state_version
+                } else {
+                    before.state_version
+                };
+                let seq = frame_seq(&frames);
+                let event = ActivityEvent {
+                    seq,
+                    ts: rfc3339_now(),
+                    game_id: transition.game_id.clone(),
+                    round: transition.round,
+                    kind: kind.to_owned(),
+                    state_version,
+                    player: Some(ActivityPlayer {
+                        id: transition.player_id.clone(),
+                        name: before.player_name(&transition.player_id),
+                    }),
+                    summary,
+                    details,
+                };
+                frames.push(ReplayFrame {
+                    seq,
+                    event,
+                    view: Arc::clone(&after),
+                    state_version,
+                });
+
+                if after.phase == GamePhase::RoundOver {
+                    let seq = frame_seq(&frames);
+                    // The terminal record is authoritative; the after-view is
+                    // a best-effort hint, and the acting player is only a
+                    // fallback for collectors that record neither.
+                    let blitzer = terminal_blitzer
+                        .clone()
+                        .or_else(|| after.blitzer.clone())
+                        .unwrap_or_else(|| transition.player_id.clone());
+                    let event = ActivityEvent {
+                        seq,
+                        ts: rfc3339_now(),
+                        game_id: transition.game_id,
+                        round: transition.round,
+                        kind: "round_ended".to_owned(),
+                        state_version: after.state_version,
+                        player: None,
+                        summary: "Round ended".to_owned(),
+                        details: json!({"blitzer": blitzer}),
+                    };
+                    frames.push(ReplayFrame {
+                        seq,
+                        event,
+                        view: Arc::clone(&after),
+                        state_version: after.state_version,
+                    });
+                }
+                last_view = Some(after);
+            }
+            ReplayRecord::GameEnd(end) => {
+                // Clone the last public view, then apply the terminal record.
+                // The public view has no separate `finished` flag, so the
+                // record's `finished: true` is reflected by phase Finished
+                // (and in the event details).
+                let mut view = last_view.as_deref().map_or_else(
+                    || PublicGameView::waiting(end.game_id.clone(), 0),
+                    |view| (*view).clone(),
+                );
+                if end.finished {
+                    view.phase = GamePhase::Finished;
+                }
+                view.scores = end.scores.clone();
+                view.winners = end.winners.clone();
+                view.blitzer = end.blitzer.clone();
+                let next_version = view.state_version.saturating_add(1);
+                view.state_version = end
+                    .state_version
+                    .map_or(next_version, |recorded| recorded.max(next_version));
+                let view = Arc::new(view);
+                if snapshot.is_none() {
+                    snapshot = Some(Arc::clone(&view));
+                }
+                let winners: Vec<String> =
+                    end.winners.iter().map(|id| view.player_name(id)).collect();
+                let seq = frame_seq(&frames);
+                let event = ActivityEvent {
+                    seq,
+                    ts: rfc3339_now(),
+                    game_id: end.game_id,
+                    round: view.round,
+                    kind: "game_ended".to_owned(),
+                    state_version: view.state_version,
+                    player: None,
+                    summary: "Game ended".to_owned(),
+                    details: json!({"winners": winners, "finished": end.finished}),
+                };
+                frames.push(ReplayFrame {
+                    seq,
+                    event,
+                    view: Arc::clone(&view),
+                    state_version: view.state_version,
+                });
+                last_view = Some(view);
+            }
+            ReplayRecord::Unknown => {}
+        }
+    }
+
+    let snapshot = snapshot.unwrap_or_else(|| Arc::new(PublicGameView::waiting("unknown", 0)));
+    // `frames` is the single authoritative stream; this is the same event as
+    // its final frame, not a second copy to emit.
+    let game_end = frames
+        .last()
+        .filter(|frame| frame.event.kind == "game_ended")
+        .map(|frame| frame.event.clone());
+    Ok(ReplayData {
+        snapshot,
+        frames,
+        game_end,
+    })
+}
+
+fn invalid_record(index: usize, error: impl std::fmt::Display) -> ApiError {
+    ApiError::replay_invalid(format!(
+        "invalid replay record on line {}: {error}",
+        index + 1
+    ))
+}
+
+fn parse_records(text: &str) -> Result<Vec<ReplayRecord>, ApiError> {
+    let mut records = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let value: Value =
+            serde_json::from_str(line).map_err(|error| invalid_record(index, error))?;
+        if !matches!(
+            value.get("kind").and_then(Value::as_str),
+            Some("transition" | "game_end")
+        ) {
+            continue;
+        }
+        records.push(serde_json::from_value(value).map_err(|error| invalid_record(index, error))?);
+    }
+    Ok(records)
+}
+
+/// Public-field allowlist for replay candidates: never serialize a recorded
+/// `card_id` or hand/private fields into replay details.
+fn public_candidate(candidate: &CandidateRecord) -> Value {
+    let action = match &candidate.action {
+        GameAction::PlayToDutch {
+            source,
+            target_color,
+            ..
+        } => json!({"type": "play_to_dutch", "source": source, "target_color": target_color}),
+        GameAction::MoveToPost {
+            source,
+            target_post,
+            ..
+        } => json!({"type": "move_to_post", "source": source, "target_post": target_post}),
+        GameAction::DealWood => json!({"type": "deal_wood"}),
+        GameAction::RecycleHand => json!({"type": "recycle_hand"}),
+    };
+    json!({"label": candidate.label, "action": action})
+}
+
+/// Replay-local hardening for details produced by the live formatter, which
+/// can include a raw `card_id` when a recorded card is not publicly visible.
+fn strip_hidden_details(details: &mut Value) {
+    let Some(entries) = details.as_object_mut() else {
+        return;
+    };
+    for key in [
+        "card_id",
+        "hand",
+        "hand_cards",
+        "hidden",
+        "hidden_cards",
+        "private",
+    ] {
+        entries.remove(key);
+    }
+}
+
+fn frame_seq(frames: &[ReplayFrame]) -> u64 {
+    frames.len() as u64 + 1
+}
+
+/// JSON handler for `GET /v1/replays`.
+pub async fn list_replays(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<RunListing>>, ApiError> {
+    Ok(Json(catalog(&state).list_runs().await?))
+}
+
+/// JSON handler for `GET /v1/replays/{run}`.
+pub async fn list_games(
+    State(state): State<AppState>,
+    PathParam(run): PathParam<String>,
+) -> Result<Json<Vec<GameListing>>, ApiError> {
+    Ok(Json(catalog(&state).list_games(&run).await?))
+}
+
+fn catalog(state: &AppState) -> ReplayCatalog {
+    ReplayCatalog::new(state.config().replay_root())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    static NEXT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+    struct TempRoot {
+        path: PathBuf,
+    }
+
+    impl TempRoot {
+        fn new() -> Self {
+            let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("dbz-replay-test-{}-{id}", std::process::id()));
+            fs::create_dir_all(&path).expect("create temp replay root");
+            Self { path }
+        }
+
+        fn write(&self, relative: &str, contents: &str) {
+            let path = self.path.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("create parent directory");
+            }
+            fs::write(path, contents).expect("write test file");
+        }
+
+        fn catalog(&self) -> ReplayCatalog {
+            ReplayCatalog::new(&self.path)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn manifest(seed: u64, games: u32) -> String {
+        json!({"seed": seed, "games": games, "players": 2, "target_score": 75}).to_string()
+    }
+
+    fn status(error: ApiError) -> StatusCode {
+        error.into_response().status()
+    }
+
+    async fn error_message(error: ApiError) -> String {
+        let response = error.into_response();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("error body should be readable");
+        let body: Value = serde_json::from_slice(&bytes).expect("error body should be JSON");
+        body["error"]["message"]
+            .as_str()
+            .expect("error message should be a string")
+            .to_owned()
+    }
+
+    fn view(phase: &str, version: u64) -> Value {
+        json!({
+            "game_id": "replay-game",
+            "phase": phase,
+            "round": 1,
+            "target_score": 75,
+            "state_version": version,
+            "started_at": null,
+            "scores": [{"player_id": "p1", "name": "Alice", "score": 0, "round_score": 0}],
+            "dutch_piles": {"blue": [], "red": [], "yellow": [], "green": []},
+            "players": [],
+            "blitzer": null,
+            "winners": [],
+        })
+    }
+
+    #[test]
+    fn list_runs_includes_only_directories_with_readable_manifests() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(42, 2));
+        root.write("broken/manifest.json", "{not json");
+        fs::create_dir_all(root.path.join("empty")).expect("create empty run");
+        root.write("stray.json", "{}");
+
+        let runs = root.catalog().list_runs_sync().expect("runs should load");
+
+        assert_eq!(
+            runs,
+            vec![RunListing {
+                name: "demo".to_owned(),
+                seed: 42,
+                games: 2,
+            }]
+        );
+    }
+
+    #[test]
+    fn list_runs_is_empty_when_the_root_is_missing() {
+        let catalog = ReplayCatalog::new("definitely/not/a/replay/root");
+
+        let runs = catalog
+            .list_runs_sync()
+            .expect("a missing root should be empty");
+
+        assert!(runs.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_names_that_are_not_utf8_are_skipped() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let valid = std::ffi::OsStr::from_bytes(b"demo");
+        let invalid = std::ffi::OsStr::from_bytes(&[b'b', 0xff, b'd']);
+
+        assert_eq!(utf8_run_name(valid).as_deref(), Some("demo"));
+        assert_eq!(utf8_run_name(invalid), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_runs_skips_directories_that_are_not_utf8() {
+        use std::{ffi::OsString, os::unix::ffi::OsStrExt};
+
+        let root = TempRoot::new();
+        let invalid = std::ffi::OsStr::from_bytes(&[b'b', 0xff, b'd']);
+        let invalid_dir = root.path.join(invalid);
+        // Some Unix filesystems (notably APFS) reject invalid UTF-8 names.
+        // Where creation works, give the unnameable run a valid manifest so it
+        // would be listed if `list_runs` stopped filtering UTF-8 run names.
+        let created = fs::create_dir(&invalid_dir).is_ok();
+        if created {
+            fs::write(invalid_dir.join("manifest.json"), manifest(7, 1))
+                .expect("write non-UTF-8 run manifest");
+        }
+        root.write("good/manifest.json", &manifest(42, 1));
+        let expected = vec![RunListing {
+            name: "good".to_owned(),
+            seed: 42,
+            games: 1,
+        }];
+
+        let runs = root.catalog().list_runs().await.expect("runs should load");
+
+        assert_eq!(runs, expected);
+
+        if !created {
+            // Feed the same entry-processing path used by `list_runs` a
+            // synthetic unnameable entry pointing at a readable manifest.
+            let catalog = root.catalog();
+            let canonical_root = root.path.canonicalize().expect("canonical root");
+            let good = canonical_root.join("good");
+            let synthetic = catalog.list_runs_from_entries(
+                &canonical_root,
+                [
+                    (good.clone(), invalid.to_os_string()),
+                    (good, OsString::from("good")),
+                ],
+            );
+            assert_eq!(synthetic, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn list_runs_skips_manifests_over_the_game_or_byte_limit() {
+        let root = TempRoot::new();
+        root.write("valid/manifest.json", &manifest(42, 1));
+        root.write(
+            "too-many-games/manifest.json",
+            &manifest(7, MAX_GAMES_PER_RUN + 1),
+        );
+        let oversized = json!({
+            "seed": 9,
+            "games": 1,
+            "padding": "x".repeat(MAX_MANIFEST_BYTES as usize + 1),
+        })
+        .to_string();
+        root.write("too-large/manifest.json", &oversized);
+
+        let runs = root.catalog().list_runs().await.expect("runs should load");
+
+        assert_eq!(
+            runs,
+            vec![RunListing {
+                name: "valid".to_owned(),
+                seed: 42,
+                games: 1,
+            }]
+        );
+    }
+
+    #[test]
+    fn list_games_rejects_a_hostile_game_count() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(42, 10_001));
+
+        let error = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect_err("hostile manifest should fail");
+
+        assert_eq!(status(error), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn list_games_stops_tailing_after_the_byte_budget() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(7, 2));
+        let large = root.path.join("demo/7-0.jsonl");
+        fs::File::create(&large)
+            .expect("create large game file")
+            .set_len(65 * 1024 * 1024)
+            .expect("extend large game file");
+        let end = json!({
+            "kind": "game_end",
+            "game_id": "replay-game",
+            "winners": ["p1"],
+            "scores": [{"player_id": "p1", "name": "Alice", "score": 75, "round_score": 75}],
+        })
+        .to_string();
+        root.write("demo/7-1.jsonl", &format!("{end}\n"));
+
+        let games = root
+            .catalog()
+            .list_games_with_tail_budget("demo", TAIL_BYTES)
+            .expect("games should load");
+
+        assert_eq!(games[0].index, 0);
+        assert_eq!(games[1].index, 1);
+        assert_eq!(games[1].winner, None, "tail budget should be exhausted");
+    }
+
+    #[test]
+    fn list_games_reports_index_file_size_and_tail() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(7, 2));
+        let line = json!({
+            "kind": "transition",
+            "game_id": "replay-game",
+            "step": 4,
+            "observation_after": view("in_progress", 5),
+        })
+        .to_string();
+        let end = json!({
+            "kind": "game_end",
+            "game_id": "replay-game",
+            "winners": ["p1"],
+            "scores": [{"player_id": "p1", "name": "Alice", "score": 75, "round_score": 75}],
+        })
+        .to_string();
+        root.write("demo/7-0.jsonl", &format!("{line}\n{end}\n"));
+
+        let games = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect("games should load");
+        let size = fs::metadata(root.path.join("demo/7-0.jsonl"))
+            .expect("file metadata")
+            .len();
+
+        assert_eq!(games[0].index, 0);
+        assert_eq!(games[0].file, "7-0.jsonl");
+        assert_eq!(games[0].size, size);
+        assert_eq!(games[0].steps, Some(4));
+        assert_eq!(games[0].winner.as_deref(), Some("Alice"));
+        assert_eq!(games[1].index, 1);
+        assert_eq!(games[1].file, "7-1.jsonl");
+        assert_eq!(games[1].steps, None);
+        assert_eq!(games[1].winner, None);
+    }
+
+    #[test]
+    fn list_games_ignores_tail_data_outside_the_last_64_kib() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(7, 1));
+        let end = json!({"kind": "game_end", "winners": ["p1"], "scores": []}).to_string();
+        let padding = "x".repeat(70 * 1024);
+        let step = json!({"kind": "transition", "step": 9}).to_string();
+        root.write("demo/7-0.jsonl", &format!("{end}\n{padding}\n{step}\n"));
+
+        let games = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect("games should load");
+
+        assert_eq!(games[0].steps, Some(9));
+        assert_eq!(games[0].winner, None);
+    }
+
+    #[test]
+    fn resolve_game_accepts_a_valid_run_and_index() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(42, 1));
+        root.write("demo/42-0.jsonl", "{}\n");
+
+        let resolved = root
+            .catalog()
+            .resolve_game("demo", 0)
+            .expect("valid replay reference");
+
+        assert_eq!(
+            resolved,
+            root.path
+                .join("demo")
+                .join("42-0.jsonl")
+                .canonicalize()
+                .expect("canonical file")
+        );
+    }
+
+    #[test]
+    fn resolve_game_rejects_empty_dot_and_dot_dot() {
+        let root = TempRoot::new();
+        let catalog = root.catalog();
+
+        for run in ["", ".", ".."] {
+            assert_eq!(
+                status(catalog.resolve_game(run, 0).expect_err("invalid run")),
+                StatusCode::BAD_REQUEST,
+                "run {run:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_game_rejects_separators_and_absolute_paths() {
+        let root = TempRoot::new();
+        let catalog = root.catalog();
+
+        for run in [
+            "a/b",
+            "a\\b",
+            "/tmp",
+            "../demo",
+            "demo/../demo",
+            "demo/",
+            "demo//",
+            "demo/.",
+            "demo/./",
+        ] {
+            assert_eq!(
+                status(catalog.resolve_game(run, 0).expect_err("invalid run")),
+                StatusCode::BAD_REQUEST,
+                "run {run:?} should be rejected"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_game_rejects_a_symlink_outside_the_root() {
+        use std::os::unix::fs::symlink;
+
+        let root = TempRoot::new();
+        let outside = TempRoot::new();
+        outside.write("escape/manifest.json", &manifest(42, 1));
+        symlink(outside.path.join("escape"), root.path.join("linked")).expect("create symlink");
+
+        let error = root
+            .catalog()
+            .resolve_game("linked", 0)
+            .expect_err("symlink should escape the root");
+
+        assert_eq!(status(error), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn resolve_game_rejects_a_missing_run() {
+        let root = TempRoot::new();
+
+        let error = root
+            .catalog()
+            .resolve_game("missing", 0)
+            .expect_err("missing run should fail");
+
+        assert_eq!(status(error), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn resolve_game_rejects_a_run_without_a_manifest() {
+        let root = TempRoot::new();
+        fs::create_dir_all(root.path.join("demo")).expect("create run");
+
+        let error = root
+            .catalog()
+            .resolve_game("demo", 0)
+            .expect_err("missing manifest should fail");
+
+        assert_eq!(status(error), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn resolve_game_rejects_an_index_outside_the_manifest() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(42, 1));
+
+        let error = root
+            .catalog()
+            .resolve_game("demo", 1)
+            .expect_err("out-of-range index should fail");
+
+        assert_eq!(status(error), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn resolve_game_rejects_a_missing_game_file() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(42, 1));
+
+        let error = root
+            .catalog()
+            .resolve_game("demo", 0)
+            .expect_err("missing game file should fail");
+
+        assert_eq!(status(error), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn resolve_game_rejects_a_missing_replay_root() {
+        let catalog = ReplayCatalog::new("definitely/not/a/replay/root");
+
+        let error = catalog
+            .resolve_game("demo", 0)
+            .expect_err("missing root should fail");
+
+        assert_eq!(status(error), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn client_errors_do_not_contain_absolute_paths() {
+        let root = TempRoot::new();
+        let root_text = root.path.display().to_string();
+        let catalog = root.catalog();
+
+        let invalid =
+            error_message(catalog.resolve_game("../demo", 0).expect_err("invalid run")).await;
+        let missing =
+            error_message(catalog.resolve_game("missing", 0).expect_err("missing run")).await;
+        let manifestless = {
+            fs::create_dir_all(root.path.join("demo")).expect("create run");
+            error_message(
+                catalog
+                    .resolve_game("demo", 0)
+                    .expect_err("missing manifest"),
+            )
+            .await
+        };
+        root.write("demo/manifest.json", &manifest(42, 1));
+        root.write("demo/42-0.jsonl", "{not json\n");
+        let malformed = error_message(
+            parse_game_file(root.path.join("demo/42-0.jsonl"))
+                .expect_err("malformed JSONL should fail"),
+        )
+        .await;
+
+        for message in [invalid, missing, manifestless, malformed] {
+            assert!(
+                !message.contains(&root_text),
+                "client error leaked the replay root: {message}"
+            );
+            assert!(
+                !message.contains('/'),
+                "client error leaked a path: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_games_rejects_an_invalid_run_reference() {
+        let root = TempRoot::new();
+
+        let error = root
+            .catalog()
+            .list_games_sync("../demo")
+            .expect_err("traversal should fail");
+
+        assert_eq!(status(error), StatusCode::BAD_REQUEST);
+    }
+
+    fn card(id: &str) -> Value {
+        json!({"id": id, "owner": "p2", "color": "blue", "number": 5})
+    }
+
+    fn player(id: &str, seat: u8, hand_count: usize) -> Value {
+        json!({
+            "player_id": id,
+            "name": "Twin",
+            "seat": seat,
+            "deck_design": "pump",
+            "post_piles": [],
+            "blitz_count": 1,
+            "blitz_top": card(&format!("{id}:blue:5")),
+            "wood_count": 0,
+            "wood_top": null,
+            "hand_count": hand_count,
+        })
+    }
+
+    fn view_with_players(phase: &str, version: u64, players: Vec<Value>) -> Value {
+        let mut view = view(phase, version);
+        view["players"] = json!(players);
+        view
+    }
+
+    fn play_action() -> Value {
+        json!({
+            "type": "play_to_dutch",
+            "source": {"pile": "blitz"},
+            "card_id": "p2:blue:5",
+            "target_color": "blue",
+        })
+    }
+
+    fn transition(accepted: bool, after_phase: &str, step: u64, hand_count: usize) -> Value {
+        let before_players = vec![player("p1", 0, 5), player("p2", 1, hand_count)];
+        let before = view_with_players("in_progress", 7, before_players.clone());
+        let mut after = view_with_players(after_phase, 8, before_players);
+        if after_phase == "round_over" {
+            after["blitzer"] = json!("p2");
+        }
+        json!({
+            "kind": "transition",
+            "game_id": "replay-game",
+            "seed": 42,
+            "round": 3,
+            "step": step,
+            "player_id": "p2",
+            "seat": 1,
+            "policy": "simple",
+            "observation_before": before,
+            "candidates": [{"label": "play blue 5", "action": play_action()}],
+            "chosen": play_action(),
+            "accepted": accepted,
+            "observation_after": after,
+        })
+    }
+
+    fn game_end() -> Value {
+        json!({
+            "kind": "game_end",
+            "game_id": "replay-game",
+            "seed": 42,
+            "finished": true,
+            "scores": [{"player_id": "p2", "name": "Twin", "score": 75, "round_score": 25}],
+            "winners": ["p2"],
+            "blitzer": "p2",
+        })
+    }
+
+    fn write_game(root: &TempRoot, lines: &[Value]) -> PathBuf {
+        let contents = lines
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        root.write("demo/manifest.json", &manifest(42, 1));
+        root.write("demo/42-0.jsonl", &format!("{contents}\n"));
+        root.path.join("demo/42-0.jsonl")
+    }
+
+    #[test]
+    fn accepted_transition_becomes_an_action_frame() {
+        let root = TempRoot::new();
+        let path = write_game(&root, &[transition(true, "in_progress", 0, 4)]);
+
+        let data = parse_game_file(path).expect("replay should parse");
+
+        assert_eq!(data.frames.len(), 1);
+        let frame = &data.frames[0];
+        assert_eq!(frame.event.kind, "action");
+        assert_eq!(
+            frame.event.summary,
+            "Twin played Blue 5 to a Blue Dutch Pile"
+        );
+        assert_eq!(frame.state_version, 8);
+        assert_eq!(frame.event.state_version, 8);
+        assert_eq!(frame.view.state_version, 8);
+        assert_eq!(frame.event.player.as_ref().expect("player").id, "p2");
+        assert_eq!(data.snapshot.state_version, 7);
+    }
+
+    #[test]
+    fn emitted_event_does_not_reuse_the_stored_parse_timestamp() {
+        let root = TempRoot::new();
+        let path = write_game(&root, &[transition(true, "in_progress", 0, 4)]);
+        let mut data = parse_game_file(path).expect("replay should parse");
+        let frame = data.frames.first_mut().expect("frame");
+        frame.event.ts = "1999-01-01T00:00:00.000Z".to_owned();
+
+        let emitted = frame.emitted_event();
+
+        assert_ne!(emitted.ts, frame.event.ts);
+        assert!(!emitted.ts.is_empty());
+        assert_eq!(emitted.seq, frame.event.seq);
+        assert_eq!(emitted.summary, frame.event.summary);
+    }
+
+    #[test]
+    fn rejected_transition_uses_recorded_player_and_adds_candidates() {
+        let root = TempRoot::new();
+        let path = write_game(&root, &[transition(false, "in_progress", 0, 2)]);
+
+        let data = parse_game_file(path).expect("replay should parse");
+
+        let frame = &data.frames[0];
+        assert_eq!(frame.event.kind, "action_rejected");
+        assert_eq!(
+            frame.event.summary,
+            "Twin attempted to play Blue 5 to a Blue Dutch Pile (rejected)"
+        );
+        assert_eq!(
+            frame.event.details["card"],
+            json!({"id": "p2:blue:5", "owner": "p2", "color": "blue", "number": 5})
+        );
+        assert_eq!(frame.event.details["candidates"][0]["label"], "play blue 5");
+        assert_eq!(frame.state_version, 7);
+        assert_eq!(frame.event.state_version, 7);
+    }
+
+    #[test]
+    fn round_over_transition_also_emits_a_round_ended_frame() {
+        let root = TempRoot::new();
+        let path = write_game(&root, &[transition(true, "round_over", 2, 4)]);
+
+        let data = parse_game_file(path).expect("replay should parse");
+
+        assert_eq!(data.frames.len(), 2);
+        let round_end = &data.frames[1];
+        assert_eq!(round_end.event.kind, "round_ended");
+        assert_eq!(round_end.event.summary, "Round ended");
+        assert_eq!(round_end.event.details["blitzer"], "p2");
+        assert_eq!(round_end.state_version, 8);
+        assert_eq!(
+            round_end.view.phase,
+            dutch_blitz_protocol::GamePhase::RoundOver
+        );
+    }
+
+    #[test]
+    fn game_end_becomes_a_named_winner_frame() {
+        let root = TempRoot::new();
+        let path = write_game(&root, &[transition(true, "finished", 2, 4), game_end()]);
+
+        let data = parse_game_file(path).expect("replay should parse");
+
+        let game_end = data.game_end.expect("game end should be captured");
+        assert_eq!(game_end.kind, "game_ended");
+        assert_eq!(game_end.summary, "Game ended");
+        assert_eq!(game_end.details["winners"], json!(["Twin"]));
+        let last = data.frames.last().expect("final frame");
+        assert_eq!(last.event.kind, "game_ended");
+        assert_eq!(last.event.details["winners"], json!(["Twin"]));
+        assert_eq!(last.view.phase, dutch_blitz_protocol::GamePhase::Finished);
+    }
+
+    #[test]
+    fn unknown_record_kinds_are_skipped() {
+        let root = TempRoot::new();
+        let path = write_game(
+            &root,
+            &[
+                json!({"kind": "heartbeat", "at": "now"}),
+                transition(true, "in_progress", 0, 4),
+            ],
+        );
+
+        let data = parse_game_file(path).expect("unknown kinds should be skipped");
+
+        assert_eq!(data.frames.len(), 1);
+    }
+
+    #[test]
+    fn records_without_a_kind_are_skipped() {
+        let root = TempRoot::new();
+        let path = write_game(
+            &root,
+            &[
+                json!({"step": 99, "note": "no kind"}),
+                transition(true, "in_progress", 0, 4),
+            ],
+        );
+
+        let data = parse_game_file(path).expect("kind-less lines should be skipped");
+
+        assert_eq!(data.frames.len(), 1);
+        assert_eq!(data.frames[0].event.kind, "action");
+    }
+
+    #[test]
+    fn round_ended_prefers_the_terminal_blitzer() {
+        let root = TempRoot::new();
+        let mut round_over = transition(true, "round_over", 2, 4);
+        round_over["observation_after"]["blitzer"] = Value::Null;
+        let path = write_game(&root, &[round_over, game_end()]);
+
+        let data = parse_game_file(path).expect("replay should parse");
+
+        let round_end = data.frames[1].event.details["blitzer"]
+            .as_str()
+            .expect("terminal blitzer");
+        assert_eq!(round_end, "p2");
+        assert_eq!(
+            data.frames
+                .last()
+                .expect("final frame")
+                .view
+                .blitzer
+                .as_deref(),
+            Some("p2")
+        );
+    }
+
+    #[test]
+    fn round_ended_prefers_the_terminal_blitzer_when_values_conflict() {
+        let root = TempRoot::new();
+        let mut round_over = transition(true, "round_over", 2, 4);
+        round_over["observation_after"]["blitzer"] = json!("p1");
+        let path = write_game(&root, &[round_over, game_end()]);
+
+        let data = parse_game_file(path).expect("replay should parse");
+
+        assert_eq!(data.frames[1].event.details["blitzer"], "p2");
+    }
+
+    #[test]
+    fn round_ended_falls_back_to_the_actor_without_a_terminal_blitzer() {
+        let root = TempRoot::new();
+        let mut round_over = transition(true, "round_over", 2, 4);
+        round_over["observation_after"]["blitzer"] = Value::Null;
+        let mut end = game_end();
+        end["blitzer"] = Value::Null;
+        let path = write_game(&root, &[round_over, end]);
+
+        let data = parse_game_file(path).expect("replay should parse");
+
+        assert_eq!(data.frames[1].event.details["blitzer"], "p2");
+    }
+
+    #[test]
+    fn replay_candidates_drop_hidden_card_fields() {
+        let root = TempRoot::new();
+        let mut rejected = transition(false, "in_progress", 1, 2);
+        rejected["candidates"]
+            .as_array_mut()
+            .expect("candidates")
+            .push(json!({
+                "label": "unseen option",
+                "action": {
+                    "type": "play_to_dutch",
+                    "source": {"pile": "post", "index": 0},
+                    "card_id": "p1:hidden:777",
+                    "target_color": "blue",
+                    "hand": ["p1:hidden:777"],
+                },
+            }));
+        let path = write_game(&root, &[rejected]);
+
+        let data = parse_game_file(path).expect("replay should parse");
+        let candidates = data.frames[0].event.details["candidates"]
+            .as_array()
+            .expect("candidates should be an array");
+
+        assert_eq!(candidates.len(), 2);
+        let serialized = json!(candidates).to_string();
+        assert!(!serialized.contains("p1:hidden:777"));
+        assert!(!serialized.contains("card_id"));
+        assert!(!serialized.contains("hand"));
+        assert_eq!(candidates[0]["action"]["source"], json!({"pile": "blitz"}));
+    }
+
+    #[test]
+    fn malformed_jsonl_is_replay_invalid() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(42, 1));
+        root.write("demo/42-0.jsonl", "{not json\n");
+
+        let error = parse_game_file(root.path.join("demo/42-0.jsonl"))
+            .expect_err("malformed JSONL should fail");
+
+        assert_eq!(status(error), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn oversized_jsonl_is_replay_invalid() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &manifest(42, 1));
+        let path = root.path.join("demo/42-0.jsonl");
+        let file = fs::File::create(&path).expect("create oversized file");
+        file.set_len(MAX_REPLAY_BYTES + 1)
+            .expect("extend oversized file");
+
+        let error = parse_game_file(path).expect_err("oversized file should fail");
+
+        assert_eq!(status(error), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn load_game_parses_on_a_blocking_worker() {
+        let root = TempRoot::new();
+        write_game(&root, &[transition(true, "in_progress", 0, 4)]);
+
+        let data = root
+            .catalog()
+            .load_game("demo", 0)
+            .await
+            .expect("game should load");
+
+        assert_eq!(data.frames.len(), 1);
+        assert_eq!(data.frames[0].event.kind, "action");
+    }
+}

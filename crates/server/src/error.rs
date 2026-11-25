@@ -142,6 +142,33 @@ impl ApiError {
         }
     }
 
+    /// Returns a 400 error with the `invalid_replay_ref` code.
+    pub fn invalid_replay_ref(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_replay_ref",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 404 error with the `replay_not_found` code.
+    pub fn replay_not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "replay_not_found",
+            message: message.into(),
+        }
+    }
+
+    /// Returns a 422 error with the `replay_invalid` code.
+    pub fn replay_invalid(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "replay_invalid",
+            message: message.into(),
+        }
+    }
+
     /// Returns a 500 error with the `internal` code.
     pub fn internal(message: impl Into<String>) -> Self {
         Self {
@@ -162,5 +189,53 @@ impl IntoResponse for ApiError {
             },
         };
         (status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+
+    use super::*;
+
+    async fn error_body(error: ApiError) -> serde_json::Value {
+        let response = error.into_response();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("error body should be readable");
+        serde_json::from_slice(&bytes).expect("error body should be JSON")
+    }
+
+    #[tokio::test]
+    async fn invalid_replay_ref_is_a_400_envelope() {
+        let response = ApiError::invalid_replay_ref("bad run").into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = error_body(ApiError::invalid_replay_ref("bad run")).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"error": {"code": "invalid_replay_ref", "message": "bad run"}})
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_not_found_is_a_404_envelope() {
+        let response = ApiError::replay_not_found("missing run").into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = error_body(ApiError::replay_not_found("missing run")).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"error": {"code": "replay_not_found", "message": "missing run"}})
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_invalid_is_a_422_envelope() {
+        let response = ApiError::replay_invalid("bad JSONL").into_response();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = error_body(ApiError::replay_invalid("bad JSONL")).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"error": {"code": "replay_invalid", "message": "bad JSONL"}})
+        );
     }
 }

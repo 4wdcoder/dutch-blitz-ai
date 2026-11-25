@@ -1875,7 +1875,7 @@ fn dutch_pile_view(cards: &[dutch_blitz_core::Card]) -> dutch_blitz_protocol::Du
 }
 
 /// Formats the current wall-clock time as RFC 3339 UTC with millisecond precision.
-fn rfc3339_now() -> String {
+pub(crate) fn rfc3339_now() -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

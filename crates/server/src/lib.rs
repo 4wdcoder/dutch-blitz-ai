@@ -7,6 +7,7 @@ pub mod error;
 pub mod game;
 pub mod handlers;
 pub mod registry;
+pub mod replay;
 pub mod sse;
 
 use clap::Parser;
@@ -20,6 +21,7 @@ pub use crate::{
         StartOutcome,
     },
     registry::{GameRegistry, StoredGame},
+    replay::{GameListing, ReplayCatalog, ReplayData, ReplayFrame, RunListing},
 };
 
 /// Command-line interface for the server.
@@ -49,6 +51,10 @@ pub struct Cli {
     /// Number of players in the server-configured lobby.
     #[arg(long, env = "DBZ_PLAYERS", default_value_t = 4)]
     pub players: u8,
+
+    /// Root directory containing collector replay runs.
+    #[arg(long, env = "DBZ_REPLAY_ROOT", default_value = "data/raw")]
+    pub replay_root: std::path::PathBuf,
 }
 
 impl TryFrom<Cli> for ServerConfig {
@@ -63,6 +69,7 @@ impl TryFrom<Cli> for ServerConfig {
             cli.stall_grace_ms,
             cli.players,
         )
+        .map(|config| config.with_replay_root(cli.replay_root))
     }
 }
 

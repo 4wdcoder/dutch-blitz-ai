@@ -78,6 +78,24 @@ pub fn describe_rejected_action(
     )
 }
 
+/// Same as [`describe_rejected_action`], identifying the player by stable id.
+pub(crate) fn describe_rejected_action_by_player_id(
+    action: &GameAction,
+    before: &PublicGameView,
+    after: &PublicGameView,
+    player_id: &str,
+) -> (String, Value) {
+    let player_name = name_for_id(before, player_id);
+    describe(
+        action,
+        before,
+        after,
+        PlayerRef::Id(player_id),
+        player_name,
+        true,
+    )
+}
+
 fn describe(
     action: &GameAction,
     before: &PublicGameView,
@@ -399,6 +417,62 @@ mod tests {
         assert_eq!(
             details["card"],
             json!({"id": "second:blue:5", "owner": "p1", "color": "blue", "number": 5})
+        );
+    }
+
+    #[test]
+    fn rejected_id_entry_point_uses_the_acting_players_details_with_duplicate_names() {
+        let mut first = player("Twin");
+        first.player_id = "first".to_owned();
+        first.blitz_top = Some(card("first:red:4", CardColor::Red, 4));
+        first.hand_count = 5;
+        let mut second = player("Twin");
+        second.player_id = "second".to_owned();
+        second.blitz_top = Some(card("second:blue:5", CardColor::Blue, 5));
+        second.hand_count = 1;
+        let mut before = view(second);
+        before.players.insert(0, first);
+        let after = view(before.players[1].clone());
+        let action = GameAction::PlayToDutch {
+            source: ActionSource::Blitz,
+            card_id: "second:blue:5".to_owned(),
+            target_color: CardColor::Blue,
+        };
+
+        let (summary, details) =
+            describe_rejected_action_by_player_id(&action, &before, &after, "second");
+
+        assert_eq!(
+            summary,
+            "Twin attempted to play Blue 5 to a Blue Dutch Pile (rejected)"
+        );
+        assert_eq!(
+            details["card"],
+            json!({"id": "second:blue:5", "owner": "p1", "color": "blue", "number": 5})
+        );
+    }
+
+    #[test]
+    fn rejected_id_entry_point_uses_the_acting_players_count_with_duplicate_names() {
+        let mut first = player("Twin");
+        first.player_id = "first".to_owned();
+        first.hand_count = 5;
+        let mut second = player("Twin");
+        second.player_id = "second".to_owned();
+        second.hand_count = 1;
+        let mut before = view(second);
+        before.players.insert(0, first);
+
+        let (_, details) = describe_rejected_action_by_player_id(
+            &GameAction::DealWood,
+            &before,
+            &before,
+            "second",
+        );
+
+        assert_eq!(
+            details,
+            json!({"action": "deal_wood", "source": "hand", "count": 1})
         );
     }
 

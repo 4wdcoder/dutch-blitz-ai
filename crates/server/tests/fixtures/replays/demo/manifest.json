@@ -1,0 +1,8 @@
+{
+  "seed": 4242,
+  "policy_mix": "simple,mid,random",
+  "players": 2,
+  "target_score": 75,
+  "games": 1,
+  "records": 4
+}
