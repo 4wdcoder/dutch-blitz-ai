@@ -20,6 +20,7 @@ use crate::{
     config::ServerConfig,
     error::ApiError,
     game::{ActionError, ActivityEvent, JoinError, StartError},
+    registry::StoredGame,
 };
 
 /// Returns service liveness.
@@ -400,6 +401,49 @@ pub async fn route_not_found(method: Method, uri: Uri) -> ApiError {
     ApiError::route_not_found(format!("no route matches {method} {uri}"))
 }
 
+/// Summary of one active (non-finished) game for the monitor index.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct GameSummary {
+    pub game_id: String,
+    pub joined: usize,
+    pub required: usize,
+    pub status: String,
+}
+
+/// Pure mapping from a stored game to an active-game summary.
+///
+/// Returns `None` for finished games. Uses only public view data and performs
+/// no I/O.
+pub fn active_game_summary(stored: &StoredGame) -> Option<GameSummary> {
+    let view = stored.view();
+    let status = match view.phase {
+        GamePhase::Waiting | GamePhase::Ready => "waiting",
+        GamePhase::InProgress | GamePhase::RoundOver => "playing",
+        GamePhase::Finished => return None,
+    };
+    let joined = view.players.len();
+    let required = stored.config().player_count().get() as usize;
+    Some(GameSummary {
+        game_id: stored.game_id().to_string(),
+        joined,
+        required,
+        status: status.to_owned(),
+    })
+}
+
+/// HTTP handler for `GET /v1/games`.
+pub async fn list_active_games(
+    State(state): State<AppState>,
+) -> Result<axum::Json<Vec<GameSummary>>, ApiError> {
+    let summaries = state
+        .registry()
+        .list()
+        .into_iter()
+        .filter_map(|g| active_game_summary(&g))
+        .collect();
+    Ok(axum::Json(summaries))
+}
+
 pub(crate) fn parse_game_id(raw_game_id: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(raw_game_id).map_err(|_| ApiError::bad_request("game_id must be a UUID"))
 }
@@ -429,4 +473,57 @@ fn generated_seed() -> u64 {
     let mut bytes = [0_u8; 8];
     bytes.copy_from_slice(&id.as_bytes()[..8]);
     u64::from_le_bytes(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dutch_blitz_core::GameConfig;
+    use dutch_blitz_protocol::{GamePhase, PublicGameView};
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn stored_with_phase(phase: GamePhase, players: usize) -> StoredGame {
+        let config = GameConfig::new(4, 75, None).expect("config");
+        let mut view = PublicGameView::waiting("game", 75);
+        view.phase = phase;
+        view.players = (0..players)
+            .map(|i| dutch_blitz_protocol::PlayerView {
+                player_id: format!("p{i}"),
+                name: format!("P{i}"),
+                seat: i as u8,
+                deck_design: dutch_blitz_protocol::DeckDesign::Pump,
+                post_piles: Vec::new(),
+                blitz_count: 0,
+                blitz_top: None,
+                wood_count: 0,
+                wood_top: None,
+                hand_count: 0,
+            })
+            .collect();
+        StoredGame::new(Uuid::new_v4(), config, Arc::new(view))
+    }
+
+    #[test]
+    fn active_summary_phase_mapping() {
+        for (phase, expected) in [
+            (GamePhase::Waiting, Some("waiting")),
+            (GamePhase::Ready, Some("waiting")),
+            (GamePhase::InProgress, Some("playing")),
+            (GamePhase::RoundOver, Some("playing")),
+            (GamePhase::Finished, None),
+        ] {
+            let stored = stored_with_phase(phase, 2);
+            let summary = active_game_summary(&stored);
+            match expected {
+                Some(status) => {
+                    let s = summary.expect("summary");
+                    assert_eq!(s.status, status);
+                    assert_eq!(s.joined, 2);
+                    assert_eq!(s.required, 4);
+                }
+                None => assert!(summary.is_none()),
+            }
+        }
+    }
 }

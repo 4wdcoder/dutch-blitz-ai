@@ -279,7 +279,7 @@ async fn wrong_method_returns_error_envelope() {
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri("/v1/games")
+                .uri("/v1/join")
                 .body(Body::empty())
                 .expect("valid request"),
         )

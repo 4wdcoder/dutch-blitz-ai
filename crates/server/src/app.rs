@@ -59,6 +59,8 @@ impl AppState {
 /// Every response — routed or not — carries the stable error envelope.
 pub fn build_app(state: AppState) -> Router {
     Router::new()
+        .route("/monitor", get(web::monitor_index_page))
+        .route("/monitor/", get(web::monitor_index_page))
         .route("/monitor/{game_id}", get(web::monitor_page))
         .route("/replay", get(web::browse_index_page))
         .route("/replay/{run}", get(web::browse_games_page))
@@ -66,7 +68,10 @@ pub fn build_app(state: AppState) -> Router {
         .route("/static/{asset}", get(web::static_asset))
         .route("/healthz", get(handlers::health))
         .route("/v1/join", post(handlers::join_lobby))
-        .route("/v1/games", post(handlers::create_game))
+        .route(
+            "/v1/games",
+            post(handlers::create_game).get(handlers::list_active_games),
+        )
         .route("/v1/games/{game_id}", get(handlers::get_game))
         .route("/v1/games/{game_id}/me", get(handlers::get_me))
         .route("/v1/games/{game_id}/activity", get(handlers::get_activity))

@@ -64,6 +64,24 @@ impl GameRegistry {
             .get(&game_id)
             .cloned()
     }
+
+    /// Returns snapshots of every stored game.
+    ///
+    /// Slot handles are cloned under the read lock; snapshots are taken after
+    /// the lock is released so view cloning cannot stall other readers.
+    pub fn list(&self) -> Vec<StoredGame> {
+        let slots: Vec<Arc<GameSlot>> = self
+            .games
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        let mut snapshots: Vec<StoredGame> =
+            slots.into_iter().map(|slot| slot.snapshot()).collect();
+        snapshots.sort_by_key(|stored| stored.game_id());
+        snapshots
+    }
 }
 
 impl Default for GameRegistry {
@@ -102,5 +120,27 @@ impl StoredGame {
     /// Returns the latest public view.
     pub fn view(&self) -> Arc<PublicGameView> {
         Arc::clone(&self.view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dutch_blitz_core::GameConfig;
+
+    #[test]
+    fn list_returns_created_games() {
+        let registry = GameRegistry::new();
+        let config = GameConfig::new(2, 75, None).expect("valid config");
+        let stored = registry.create(config, None);
+        let listed = registry.list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].game_id(), stored.game_id());
+    }
+
+    #[test]
+    fn list_empty_initially() {
+        let registry = GameRegistry::new();
+        assert!(registry.list().is_empty());
     }
 }

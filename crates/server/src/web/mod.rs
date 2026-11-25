@@ -14,9 +14,11 @@ pub const CSP: &str =
 
 pub const VIEWER_HTML: &str = include_str!("viewer.html");
 pub const BROWSE_HTML: &str = include_str!("browse.html");
+pub const MONITOR_INDEX_HTML: &str = include_str!("monitor_index.html");
 pub const APP_CSS: &str = include_str!("app.css");
 pub const VIEWER_JS: &str = include_str!("viewer.js");
 pub const BROWSE_JS: &str = include_str!("browse.js");
+pub const MONITOR_INDEX_JS: &str = include_str!("monitor_index.js");
 
 const HTML_CONTENT_TYPE: HeaderValue = HeaderValue::from_static("text/html; charset=utf-8");
 const CSS_CONTENT_TYPE: HeaderValue = HeaderValue::from_static("text/css; charset=utf-8");
@@ -52,12 +54,18 @@ pub async fn browse_games_page(Path(run): Path<String>) -> Result<Response, ApiE
     Ok(response(BROWSE_HTML, HTML_CONTENT_TYPE))
 }
 
+/// Serves the monitor index page.
+pub async fn monitor_index_page() -> Result<Response, ApiError> {
+    Ok(response(MONITOR_INDEX_HTML, HTML_CONTENT_TYPE))
+}
+
 /// Serves one embedded static asset by allowlisted name.
 pub async fn static_asset(Path(asset): Path<String>) -> Result<Response, ApiError> {
     match asset.as_str() {
         "style.css" => Ok(response(APP_CSS, CSS_CONTENT_TYPE)),
         "viewer.js" => Ok(response(VIEWER_JS, JS_CONTENT_TYPE)),
         "browse.js" => Ok(response(BROWSE_JS, JS_CONTENT_TYPE)),
+        "monitor_index.js" => Ok(response(MONITOR_INDEX_JS, JS_CONTENT_TYPE)),
         _ => Err(ApiError::route_not_found(format!(
             "unknown static asset: {asset}"
         ))),
