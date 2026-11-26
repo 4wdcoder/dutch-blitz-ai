@@ -39,3 +39,8 @@ Aggregated from parallel reviews (Rusty code quality + spec, codebase-design arc
 - All three verification reviews report no blocking gap; Rusty's spec section explicitly states all 9 criteria are met, architecture found no new findings, and requirement fitness confirms 8 by inspection with the gate run pending. R8 was resolved in the final fix round; no further round is available or needed.
 - **Gates:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and plain `cargo test` all pass — 405 passed, 0 failed, 5 intentional ignores; `tests/monitor_index.rs` 8 tests.
 
+## Delivery
+
+- Commit: `e8ca8a2fc1fa0fd4afbd26a0c3e1816db398bbc5` — `Implement ticket 07: monitor index of active games`. The commit body carries the accepted demo text (goal, work done, review dispositions, manual test steps). Exactly 9 ticket-07 files were staged; the post-commit Delivery edits to tickets 01–05, ticket 06, and `docs/agents/triage-labels.md` remain uncommitted.
+- Demo summary (accepted): `/monitor` and `/monitor/` serve an embedded index page that fetches `GET /v1/games` on load and every 15 seconds, listing non-finished games with id links to `/monitor/{game_id}`, joined/required counts and waiting/playing status, and an empty state. The endpoint emits exactly four public fields, coexists with POST, and excludes finished games. All 9 criteria met; gates green (405 passed, 0 failed, 5 intentional ignores; 8 monitor-index tests). Review dispositions: R1–R5 fixed in round 1, R8 fixed in round 2; R6/R9 deferred as non-blocking; no blocking gaps.
+

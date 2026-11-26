@@ -50,3 +50,8 @@ Aggregated from parallel reviews (Rusty code quality + spec conformance, codebas
 
 Final fix round 2 was written by the implementation agent before its provider errored; a Rusty verification agent confirmed G1–G3 and the partial G4 state. `cargo clippy --workspace --all-targets -- -D warnings` passed cleanly; `cargo fmt --check` and `cargo test` passed at workspace root (the narrower `--all`/`--workspace` spellings were intermittently denied by shell permissions); server lib 97 tests and `live_sse` 9 tests passed. No `graphify-out/` directory exists in this checkout, so no graph rebuild was possible. All ten acceptance criteria remain met; G4 and H1 are non-blocking and carried into the demo.
 
+## Delivery
+
+- Commit: `250ac5c9e0e3047be486eda453ed5ba5093a25e1` — `Implement ticket 03: stream live game activity over SSE`.
+- Demo summary (accepted): public read-only live SSE route delivered with subscribe-before-read ordering, idless snapshot, ring resume via `Last-Event-ID`/`after`, seq dedupe, lag recovery, latest public view per activity, 15-second keep-alive, and JSON error envelopes. Shared SSE framing moved to `sse.rs` for ticket 04 reuse; leak, read-only, precedence, malformed-cursor, and latest-view regressions pass. Review findings C1/C2/C4/D1/D2/F1–F4 and G1–G3 were resolved; G4 (docs) and H1 (duplicate `after`) are non-blocking carried notes. Manual check: run the server, open the events route for a live game, submit an action, and verify snapshot-first activity plus reconnect and 405 behavior. All gates pass; graph rebuild not applicable in this checkout.
+

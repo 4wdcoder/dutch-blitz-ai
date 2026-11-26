@@ -71,3 +71,8 @@ Aggregated from parallel reviews (Rusty code quality/spec, codebase-design archi
 - **Gates on the stabilized tree:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and plain `cargo test` all pass — 406 passed, 0 failed, 5 intentional ignores; `tests/web_pages.rs` 13 tests. `live_sse` 9, `replay_sse` 10, `monitor_index` 8 unchanged.
 - Carried into the demo as non-blocking notes: H4 duplicated card markup, H5 partial per-round history for mid-game opens, and P5's negative-assertion hardening.
 
+## Delivery
+
+- Commit: `896be890f79649cd238d32532123041cd752b400` — `Implement ticket 08: graphical game viewer with post-demo refinements`. The commit body carries the accepted demo text (goal, work done, review dispositions, manual test steps). Exactly 5 ticket-08 files were staged; post-commit edits to tickets 01-07, ticket 06, and `docs/agents/triage-labels.md` remain uncommitted.
+- Demo summary (accepted): the graphical viewer now has a narrow rotated scorecard (round rows, vertical player names, final authoritative `Total` row) and a wider board with shared piles, horizontal player panels, and the activity list. Player panels combine `Wood + Hand` as `wood of (wood+hand)` followed by the Wood top card; counts have a single small extra margin; panel containers are light grey with a slight shadow. SSE behavior, glyphs, `textContent`-only rendering, hidden live-mode replay controls, CSP/nosniff, and static asset bodies are preserved. All 9 original criteria plus the four post-demo refinements are met; gates green (406 passed, 0 failed, 5 intentional ignores; 13 `web_pages` tests). Post-demo findings P1/P2/P3/P6/P7 fixed in one round; P4 was lead-owned wording; H4/H5/P5 carried forward as non-blocking notes.
+

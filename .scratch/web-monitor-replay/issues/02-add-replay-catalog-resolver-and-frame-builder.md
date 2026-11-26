@@ -58,3 +58,8 @@ V1–V5 were implemented and verified by the implementation agent. Final reviews
 - **W3 — Low, carried into demo.** The non-UTF-8 test's APFS fallback calls `list_runs_from_entries` directly (`replay.rs:878`, `:911`), so it does not fully prove the call site in `list_runs` on this filesystem. Disposition: accept for ticket 02; the production call through `utf8_run_name` was verified by review, and the fallback still exercises the real entry-processing path. A future `list_runs_with_entries` seam can make the test exact.
 
 Final review outcome: spec conformance clean, requirement fitness reports no acceptance gaps, all gates pass, and the remaining findings W1–W3 are low hardening items carried into the demo. Deferred findings A1/A4/A5/A6/F5/F7 and ticket 01 R2/F1 dispositions remain unchanged.
+
+## Delivery
+
+- Commit: `f222711bd6486dc212982fc2cbf6b3b1ad48469e` — `Implement ticket 02: add replay catalog, resolver, and frame builder`.
+- Demo summary (accepted): read-only replay catalog, resolver, parser, and frame builder delivered with `data/raw` default root, safe path confinement, bounded JSONL parsing, terminal-frame correctness, id-based descriptions, replay-only sanitized candidates, and JSON listing endpoints. Two fix rounds resolved all open review findings; three low hardening items were carried into the accepted demo. Manual check: run the server against `crates/server/tests/fixtures/replays`, call both listing routes, and confirm traversal is rejected. All fmt, clippy, workspace tests, and graph rebuild pass.

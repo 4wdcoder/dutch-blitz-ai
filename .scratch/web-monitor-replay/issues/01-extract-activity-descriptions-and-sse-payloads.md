@@ -7,13 +7,13 @@
 **Status:** ready-for-demo
 
 - [x] A new `crates/server/src/activity.rs` exposes `describe_action(action, before, after, player_name) -> (String, serde_json::Value)`.
-- [ ] It covers all four action variants: `play_to_dutch`, `move_to_post`, `deal_wood`, and `recycle_hand`.
-- [ ] The played card is derived from `before` by looking up `card_id` in the action's source (`blitz_top`, the indexed post pile top, or `wood_top`), with a clear fallback when it is absent.
-- [ ] `deal_wood` derives its count from the hand or wood delta; `recycle_hand` derives its count from `before.wood_count`.
-- [ ] Existing live summaries and details keep their current wording and fields; `game.rs` calls the shared formatter instead of duplicating it.
-- [ ] A new `crates/server/src/sse.rs` defines `SnapshotPayload { view }`, `ActivityPayload { event, view }`, `EndPayload { steps }`, and `ErrorPayload { code, message }`, all `Serialize`.
-- [ ] Unit tests cover each action variant, card lookup from blitz/post/wood, the missing-card fallback, and rejected-summary wording.
-- [ ] Formatting, lint, and workspace tests pass.
+- [x] It covers all four action variants: `play_to_dutch`, `move_to_post`, `deal_wood`, and `recycle_hand`.
+- [x] The played card is derived from `before` by looking up `card_id` in the action's source (`blitz_top`, the indexed post pile top, or `wood_top`), with a clear fallback when it is absent.
+- [x] `deal_wood` derives its count from the hand or wood delta; `recycle_hand` derives its count from `before.wood_count`.
+- [x] Existing live summaries and details keep their current wording and fields; `game.rs` calls the shared formatter instead of duplicating it.
+- [x] A new `crates/server/src/sse.rs` defines `SnapshotPayload { view }`, `ActivityPayload { event, view }`, `EndPayload { steps }`, and `ErrorPayload { code, message }`, all `Serialize`.
+- [x] Unit tests cover each action variant, card lookup from blitz/post/wood, the missing-card fallback, and rejected-summary wording.
+- [x] Formatting, lint, and workspace tests pass.
 
 ## Review findings
 
@@ -34,3 +34,8 @@ Aggregated from three parallel reviews (Rusty code quality + spec conformance, c
 - **R13 — Non-blocking, resolved by spec edit.** Requirement-fitness review repeated the `view` conflict. Disposition: already resolved by the `spec.md` amendment recorded in R5; no payload change.
 - **F1 — Low, carried into ticket 02.** The id-based entry point covers accepted actions only; `describe_rejected_action` is name-based, while collector records carry `player_id`. Disposition: add a crate-visible id-based rejected wrapper in ticket 02's frame builder work and include a duplicate-name fixture case; no second fix round for ticket 01.
 - **F2 — Info, deferred.** The two crate-visible entry points take the same `&str` shape and differ only in name-vs-id semantics. Disposition: future typed-identifier refinement; not required now.
+
+## Delivery
+
+- Commit: `48b683466beb4f1bcc86b9b577625fec8cb5649e` — `Implement ticket 01: extract activity descriptions and SSE payloads`.
+- Demo summary (accepted): shared action formatter and SSE payload contract delivered; live wording and fields preserved, including Post-source refill and duplicate display names; rejected replay summaries fixed for unchanged views; `refilled` derived from public views; all formatter, payload, and live-path regression tests plus fmt/clippy/workspace tests passing. Three review passes completed with no remaining blocking findings. Manual demo not applicable (internal refactor).

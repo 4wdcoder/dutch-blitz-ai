@@ -48,3 +48,8 @@ Aggregated from parallel reviews (Rusty code quality/spec, codebase-design archi
 - Carried into the demo as non-blocking notes: DESIGN.md:25 "AI player agent" wording, DESIGN.md:1228 present-tense JSONL line, and A3's helper duplication/dead-code allows.
 - **Gates on the stabilized tree:** `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and plain `cargo test` all pass — 407 passed, 0 failed, 5 intentional ignores; `no_hidden_leaks` 1 test.
 
+## Delivery
+
+- Commit: `ac9756819ff87b162dc11b3557e8ffcfb508c3f9` — `Implement ticket 06: document and harden monitor and replay`. The commit body carries the accepted demo text (goal, work done, review dispositions, manual test steps). Exactly 5 ticket-06 files were staged; post-commit Delivery edits to tickets 01-05, 07, 08 and `docs/agents/triage-labels.md` remain uncommitted.
+- Demo summary (accepted): README and DESIGN now describe the implemented live/replay SSE contract, monitor index, graphical viewer, replay source, pacing/resume, error codes, and deferred work; a cross-surface leak test covers replay catalog JSON, replay SSE, live SSE, and viewer HTML with real hidden ids. Manual acceptance passed: `smoke-001` listed and paced at ~303 ms, resume after forced disconnect at the next frame, `after=99999` returned 204, traversal returned 400, and live actions appeared immediately. All 8 criteria met; gates green (407 passed, 0 failed, 5 intentional ignores; `no_hidden_leaks` 1 test). One fix round resolved R1-R6 and A1-A2; two minor DESIGN wording nits and test-helper duplication carried forward as non-blocking notes.
+
