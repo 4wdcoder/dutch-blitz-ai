@@ -39,20 +39,15 @@ impl Pacer {
         let jitter = i64::from(self.jitter_pct);
         let delta = self.rng.gen_range(-jitter..=jitter);
         let numerator = base as i64 * (100 + delta);
-        let gap = numerator / 100;
-        if gap < 0 {
-            0
-        } else {
-            u64::try_from(gap).unwrap_or(0)
-        }
+        // Floor of zero to avoid negative sleep durations.
+        let gap = i64::max(numerator / 100,0);
+
+        u64::try_from(gap).unwrap_or(0)
     }
 
     /// Sleeps for the computed gap.
     pub fn pace(&mut self) {
-        let gap = self.gap_ms();
-        if gap > 0 {
-            thread::sleep(Duration::from_millis(gap));
-        }
+        thread::sleep(Duration::from_millis(self.gap_ms()));
     }
 }
 
