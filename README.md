@@ -1,4 +1,25 @@
-# Dutch Blitz Server
+# Dutch Blitz AI
+
+My wife brought home a new card game to play with the family durring the holidays. It was fun enough, but the developer in me said, "You could build an AI model to play this." The evil developer in me also added, "You should code it in something you've never used before, something difficult, like Rust!"  I love a good challenge, as well as learning a new language so here we are.
+
+Yes, this game engine was built in Rust using Opencode and various AI models. The underlying concept, layout, and design is mine, but I am still pouring through the code by hand to understand what these agents did and why. It's a journey.
+
+The 10,000 foot overview, is that I created a server that could host a game and manage the state, and then some bot players which could then connect in and play each other. I added in some monitoring so I could follow the gameplay, and then built a training model to learn how to play. Pretty simple...
+
+The basics are all there, and there's still work to do.
+
+**TO DO:**
+- Sorry about the garbage below in the README. I'll clean out the AI slop for a proper and clean readme.
+- Do some optimization of the JSON game state. It feels heavy, and the game logs are big.
+- Review all this new Rust code for more optimizations.
+- I don't like the testing around the fixed random number seeds. It works, but I can do much better.
+- Finish training the model. I got it up and running, and life entered back into my equation.
+- Add a human client to allow me to play against these bots.
+
+And also, it's a fun game, I suggest you play it to understand the dynamics before watching this thunderdome-style.
+[Show some love and buy the game HERE!](https://dutchblitz.com)
+
+## The Server
 
 Server-authoritative REST API for Dutch Blitz (2–4 players).
 
