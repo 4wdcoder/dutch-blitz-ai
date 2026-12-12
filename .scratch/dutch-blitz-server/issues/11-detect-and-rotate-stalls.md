@@ -12,3 +12,16 @@
 - [ ] Repeated stalls rotate again, and a full rotation cycle with no play ends the round as a stall with no blitzer.
 - [ ] No hidden card data is exposed by stall detection or rotation events.
 - [ ] Formatting, lint, and workspace tests pass.
+
+## Comments
+
+- 2026-12-10 (from ticket 38's measurements): concrete repro of the stall this ticket must fix —
+  seed 94 with `--policy-mix simple`, and seed 1071 in the `mid vs 3×simple` bench series, both hit
+  the 100k step cap in a pure `deal_wood`/`recycle_hand` loop with zero Post moves. Root cause
+  confirmed on the untouched baseline: every accepted action bumps `stall_epoch`
+  (`crates/server/src/game.rs:1125`), `try_rotate(epoch)` returns immediately on epoch mismatch
+  (`:340-345`), and `maybe_schedule_stall` only schedules when `has_legal_play` is false
+  (`:319-336`) — but `has_legal_play` deliberately excludes deal/recycle (`:1949-2026`). A bot that
+  always has `DealWood`/`RecycleHand` invalidates every scheduled rotation before its grace period
+  elapses, so the round never rotates. This is AC 4 ("Repeated stalls rotate again") on this ticket.
+  Reproduced identical on baseline and on the ticket-38 fixed code — neither introduced nor fixed it.

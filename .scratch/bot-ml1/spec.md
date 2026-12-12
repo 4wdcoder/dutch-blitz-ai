@@ -121,6 +121,12 @@ fail with a clear error.
 
 ## Win gates
 
+> **Stale baseline (2026-12-10):** these gates were measured against the pre-38 `simple`/`mid`
+> bots, which illegally read buried Post Pile cards (oracle removed in dutch-blitz-server ticket 38).
+> Measured strength change of the fix was within noise at n=300/70, but the gates carry no pinned
+> commit or seeds and must be re-run against the fixed bots before their numbers are trusted.
+> Re-baseline tracked in `.scratch/bot-ml1/issues/20-re-baseline-win-gates-against-fixed-bots.md`.
+
 - **Gate 1:** `bot-ml1` wins at least 50% of 100 seeded games against three `bot-simple`
   opponents and has a higher average score than the simple average.
 - **Gate 2:** `bot-ml1` wins more than 25% of 200 seeded games against three `bot-mid`

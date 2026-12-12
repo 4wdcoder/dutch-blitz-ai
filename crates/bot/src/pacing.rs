@@ -40,7 +40,7 @@ impl Pacer {
         let delta = self.rng.gen_range(-jitter..=jitter);
         let numerator = base as i64 * (100 + delta);
         // Floor of zero to avoid negative sleep durations.
-        let gap = i64::max(numerator / 100,0);
+        let gap = i64::max(numerator / 100, 0);
 
         u64::try_from(gap).unwrap_or(0)
     }

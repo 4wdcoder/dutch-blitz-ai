@@ -2,6 +2,8 @@
 
 use dutch_blitz_protocol::{ActionSource, GameAction, GamePhase, PublicCard, PublicGameView};
 
+// #region Shared - observation, candidates, and helpers shared by simple and mid.
+
 /// A client-computed observation passed to a policy.
 #[derive(Debug, Clone)]
 pub struct Observation {
@@ -14,7 +16,10 @@ pub struct Observation {
 }
 
 /// A single candidate action with a human-readable label.
-#[derive(Debug, Clone)]
+///
+/// `PartialEq` lets tests assert that the candidate list itself is invariant
+/// to information a legal player cannot see.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     /// The action to submit.
     pub action: GameAction,
@@ -107,9 +112,7 @@ pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
                 Some(t) => t,
                 None => continue,
             };
-            let one_lower = card.number + 1 == target_top.number;
-            let gender_diff = card.color.gender() != target_top.color.gender();
-            if one_lower && gender_diff {
+            if post_pair_legal(card, target_top) {
                 out.push(Candidate {
                     action: GameAction::MoveToPost {
                         source: source.clone(),
@@ -146,6 +149,100 @@ pub trait Policy {
     fn choose(&mut self, obs: &Observation) -> Option<GameAction>;
 }
 
+/// Is `card` legally movable from a Post source onto `target_top`?
+///
+/// The single Post-pair rule the whole file shares: exactly one lower — via
+/// `checked_add`, which never underflows the way `card.number -
+/// target_top.number` did — and alternating gender (`RULES.MD` "Post Piles").
+fn post_pair_legal(card: &PublicCard, target_top: &PublicCard) -> bool {
+    card.number.checked_add(1) == Some(target_top.number)
+        && card.color.gender() != target_top.color.gender()
+}
+
+/// Last-resort `move_to_post` decided from visible information only.
+///
+/// Sources are tried in Blitz -> Posts -> Wood order, consulting only public
+/// card tops, Post pile lengths, and the visible Blitz top:
+///
+/// - `Blitz -> Post` and `Wood -> Post` keep their existing checks (one lower
+///   and alternating gender). The `Wood` arm is shadowed in practice: both
+///   callers return `RecycleHand` whenever `wood_count > 0`, so this helper is
+///   only reached with an empty Wood pile and therefore no `wood_top`.
+/// - A `Post -> Post` source additionally obeys the Post rule: a single-card
+///   source only moves when the visible Blitz top can refill the emptied pile,
+///   and a longer source is never split onto a shorter target. Taking a Post
+///   top onto a target at least as long as the source strictly increases
+///   `Σ len²`, so Post tops can never cycle forever. That matters because any
+///   legal Post move suppresses the server's stall rotation, and a ping-pong
+///   loop would hang the round instead of letting `try_rotate` end it.
+///
+/// No card hidden under a Post top is ever read: a buried card is face down
+/// for every player (`RULES.MD` "Replacing Empty Post Piles").
+fn last_resort_move(me: &dutch_blitz_protocol::PlayerView) -> Option<GameAction> {
+    // Accessible cards in Blitz -> Posts -> Wood order.
+    let mut sources: Vec<(ActionSource, &PublicCard)> = Vec::new();
+    if let Some(card) = &me.blitz_top {
+        sources.push((ActionSource::Blitz, card));
+    }
+    for (i, pile) in me.post_piles.iter().enumerate() {
+        if let Some(card) = pile.last() {
+            sources.push((ActionSource::Post { index: i as u8 }, card));
+        }
+    }
+    if let Some(card) = &me.wood_top {
+        sources.push((ActionSource::Wood, card));
+    }
+
+    for (source, card) in &sources {
+        // Source-level Post rule, decided once per source: emptying a
+        // single-card Post refills it from the visible Blitz top; with an
+        // empty Blitz the pile would only lose a playable slot, so refuse.
+        let post_source = match source {
+            ActionSource::Post { index } => {
+                // ISSUE-39 DEPENDENCY: this depth only means something while
+                // the view keeps the acting player's own Post piles at full
+                // length. If issue 39 truncates them to `[top]`, every pile
+                // reads as 1 here and the length rule below silently
+                // degenerates — with no compile error.
+                let source_len = me.post_piles[*index as usize].len();
+                if source_len == 1 && me.blitz_top.is_none() {
+                    continue;
+                }
+                Some((*index as usize, source_len))
+            }
+            ActionSource::Blitz | ActionSource::Wood => None,
+        };
+
+        for (target_post, target_pile) in me.post_piles.iter().enumerate() {
+            // Target-level Post rules: never move onto the source pile, and
+            // never split a longer source onto a shorter target — only moves
+            // that raise `Σ len²` are allowed, which rules out a cycle.
+            if let Some((source_index, source_len)) = post_source {
+                if source_index == target_post || target_pile.len() < source_len {
+                    continue;
+                }
+            }
+            if target_pile.is_empty() {
+                continue;
+            }
+            let target_top = match target_pile.last() {
+                Some(t) => t,
+                None => continue,
+            };
+            if !post_pair_legal(card, target_top) {
+                continue;
+            }
+            return Some(GameAction::MoveToPost {
+                source: source.clone(),
+                card_id: card.id.clone(),
+                target_post: target_post as u8,
+            });
+        }
+    }
+    None
+}
+// #endregion
+
 // #region SimplePolicy - The simple policy is a baseline bot that plays the first legal Dutch play, then deals/recycles, then moves to post.
 
 /// A policy that delegates to the simple sequential policy.
@@ -157,8 +254,6 @@ impl Policy for SimplePolicy {
         simple::choose(obs)
     }
 }
-
-
 
 /// Simple policy module.
 pub mod simple {
@@ -204,7 +299,7 @@ pub mod simple {
         }
 
         // 4. Last resort: move_to_post when the deal/recycle cycle is exhausted.
-        last_resort_move(me, dutch)
+        last_resort_move(me)
     }
 
     /// Returns a Dutch play for `card` if `dutch` accepts it.
@@ -222,74 +317,6 @@ pub mod simple {
             target_color: card.color,
         })
     }
-
-    fn last_resort_move(
-        me: &dutch_blitz_protocol::PlayerView,
-        dutch: &dutch_blitz_protocol::DutchPilesView,
-    ) -> Option<GameAction> {
-        // Accessible cards in Blitz -> Posts -> Wood order, with the card beneath for posts.
-        let mut sources: Vec<(ActionSource, &PublicCard, Option<&PublicCard>)> = Vec::new();
-        if let Some(card) = &me.blitz_top {
-            sources.push((ActionSource::Blitz, card, None));
-        }
-        for (i, pile) in me.post_piles.iter().enumerate() {
-            if let Some(card) = pile.last() {
-                let beneath = if pile.len() >= 2 {
-                    Some(&pile[pile.len() - 2])
-                } else {
-                    None
-                };
-                sources.push((ActionSource::Post { index: i as u8 }, card, beneath));
-            }
-        }
-        if let Some(card) = &me.wood_top {
-            sources.push((ActionSource::Wood, card, None));
-        }
-
-        for (source, card, beneath) in &sources {
-            for (target_post, target_pile) in me.post_piles.iter().enumerate() {
-                if let ActionSource::Post { index } = source {
-                    if *index as usize == target_post {
-                        continue;
-                    }
-                }
-                if target_pile.is_empty() {
-                    continue;
-                }
-                let target_top = match target_pile.last() {
-                    Some(t) => t,
-                    None => continue,
-                };
-                // Ignore if cards are the same gender.
-                if card.color.gender() == target_top.color.gender() {
-                    continue;
-                }
-                // Ignore card if not one digit lower.
-                if card.number - target_top.number != 1{
-                    continue;
-                }
-                // For a multi-card post pile that is the card beneath; for a
-                // single-card post (refilled from the Blitz pile) exposure is
-                // unverifiable, so the move is not considered useful.
-                if !(beneath
-                        .map(|c| is_dutch_playable(c, dutch))
-                        .unwrap_or(false)) {
-                    continue;
-                }
-
-                return Some(GameAction::MoveToPost {
-                    source: source.clone(),
-                    card_id: card.id.clone(),
-                    target_post: target_post as u8,
-                });
-            }
-        }
-        None
-    }
-
-    fn is_dutch_playable(card: &PublicCard, dutch: &dutch_blitz_protocol::DutchPilesView) -> bool {
-        dutch.accepts(card.color, card.number)
-    }
 }
 
 // #endregion
@@ -306,7 +333,6 @@ impl Policy for MidPolicy {
     }
 }
 
-
 /// Mid policy module: a slightly more effective variant of `simple`.
 pub mod mid {
     use super::*;
@@ -320,7 +346,7 @@ pub mod mid {
         let me = view.players.iter().find(|p| p.player_id == obs.you)?;
         let dutch = &view.dutch_piles;
 
-        // 1. Dutch plays: blitz first, then posts (empty-pile, chaining, then index), then wood.
+        // 1. Dutch plays: blitz first, then posts (empty-pile, then index), then wood.
         if let Some(card) = &me.blitz_top {
             if let Some(action) = dutch_play(card, &ActionSource::Blitz, dutch) {
                 return Some(action);
@@ -336,17 +362,11 @@ pub mod mid {
                 }
             }
         }
-        // Sort: empty pile first, then chaining (beneath playable), then index.
+        // Sort: empty pile first (emptying a Post sheds a visible Blitz card),
+        // then index. The buried cards under the tops are never consulted.
         post_plays.sort_by_key(|(i, _)| {
-            let pile = &me.post_piles[*i];
-            let empty = if pile.len() == 1 { 0 } else { 1 };
-            let beneath_playable = if pile.len() >= 2 {
-                is_dutch_playable(&pile[pile.len() - 2], dutch)
-            } else {
-                false
-            };
-            let chain = if beneath_playable { 0 } else { 1 };
-            (empty, chain, *i)
+            let empty = if me.post_piles[*i].len() == 1 { 0 } else { 1 };
+            (empty, *i)
         });
         if let Some((_, action)) = post_plays.into_iter().next() {
             return Some(action);
@@ -368,10 +388,7 @@ pub mod mid {
                     Some(t) => t,
                     None => continue,
                 };
-                if card.number.checked_add(1) != Some(target_top.number) {
-                    continue;
-                }
-                if card.color.gender() == target_top.color.gender() {
+                if !post_pair_legal(card, target_top) {
                     continue;
                 }
                 return Some(GameAction::MoveToPost {
@@ -403,10 +420,7 @@ pub mod mid {
                         Some(t) => t,
                         None => continue,
                     };
-                    if card.number.checked_add(1) != Some(target_top.number) {
-                        continue;
-                    }
-                    if card.color.gender() == target_top.color.gender() {
+                    if !post_pair_legal(card, target_top) {
                         continue;
                     }
                     return Some(GameAction::MoveToPost {
@@ -425,8 +439,8 @@ pub mod mid {
         if me.wood_count > 0 {
             return Some(GameAction::RecycleHand);
         }
-        // 5. simple's last-resort move (exposed card must be Dutch-playable).
-        if let Some(action) = last_resort_move(me, dutch) {
+        // 5. Last-resort move, decided from visible information only.
+        if let Some(action) = last_resort_move(me) {
             return Some(action);
         }
         None
@@ -446,67 +460,6 @@ pub mod mid {
             card_id: card.id.clone(),
             target_color: card.color,
         })
-    }
-
-    fn last_resort_move(
-        me: &dutch_blitz_protocol::PlayerView,
-        dutch: &dutch_blitz_protocol::DutchPilesView,
-    ) -> Option<GameAction> {
-        let mut sources: Vec<(ActionSource, &PublicCard, Option<&PublicCard>)> = Vec::new();
-        if let Some(card) = &me.blitz_top {
-            sources.push((ActionSource::Blitz, card, None));
-        }
-        for (i, pile) in me.post_piles.iter().enumerate() {
-            if let Some(card) = pile.last() {
-                let beneath = if pile.len() >= 2 {
-                    Some(&pile[pile.len() - 2])
-                } else {
-                    None
-                };
-                sources.push((ActionSource::Post { index: i as u8 }, card, beneath));
-            }
-        }
-        if let Some(card) = &me.wood_top {
-            sources.push((ActionSource::Wood, card, None));
-        }
-
-        for (source, card, beneath) in &sources {
-            for (target_post, target_pile) in me.post_piles.iter().enumerate() {
-                if let ActionSource::Post { index } = source {
-                    if *index as usize == target_post {
-                        continue;
-                    }
-                }
-                if target_pile.is_empty() {
-                    continue;
-                }
-                let target_top = match target_pile.last() {
-                    Some(t) => t,
-                    None => continue,
-                };
-                let one_lower = card.number.checked_add(1) == Some(target_top.number);
-                let gender_diff = card.color.gender() != target_top.color.gender();
-                if !(one_lower && gender_diff) {
-                    continue;
-                }
-                let exposed_playable = beneath
-                    .map(|c| is_dutch_playable(c, dutch))
-                    .unwrap_or(false);
-                if !exposed_playable {
-                    continue;
-                }
-                return Some(GameAction::MoveToPost {
-                    source: source.clone(),
-                    card_id: card.id.clone(),
-                    target_post: target_post as u8,
-                });
-            }
-        }
-        None
-    }
-
-    fn is_dutch_playable(card: &PublicCard, dutch: &dutch_blitz_protocol::DutchPilesView) -> bool {
-        dutch.accepts(card.color, card.number)
     }
 }
 
@@ -607,6 +560,268 @@ mod tests {
         }
     }
 
+    fn obs_for(view: PublicGameView) -> Observation {
+        let candidates = candidates("p1", &view);
+        Observation {
+            you: "p1".to_string(),
+            view,
+            candidates,
+        }
+    }
+
+    fn dutch_pile(top: Option<u8>) -> dutch_blitz_protocol::DutchPileView {
+        dutch_blitz_protocol::DutchPileView {
+            cards: vec![],
+            top,
+            complete: false,
+        }
+    }
+
+    /// The card physically buried under `top`: per `RULES.MD` "Post Piles" a
+    /// Post descends by one and alternates gender, so the card under `top` is
+    /// always `top + 1` in the opposite gender. Only the color — and therefore
+    /// its Dutch-playability — may vary between two otherwise identical views.
+    fn buried_for(top: &PublicCard, color: CardColor) -> PublicCard {
+        let number = top.number + 1;
+        let name = match color {
+            CardColor::Blue => "blue",
+            CardColor::Red => "red",
+            CardColor::Yellow => "yellow",
+            CardColor::Green => "green",
+        };
+        card(&format!("p1:{name}:{number}"), color, number)
+    }
+
+    /// Two views that differ only in the identity of the face-down cards under
+    /// Post tops must produce the same candidates and the same action: a legal
+    /// player never sees them. Every buried slot is varied in turn.
+    #[test]
+    fn buried_post_cards_do_not_change_the_action() {
+        let target_top = card("p1:blue:3", CardColor::Blue, 3);
+        let source_top = card("p1:green:2", CardColor::Green, 2);
+        let filler_top = card("p1:yellow:7", CardColor::Yellow, 7);
+        // Legal piles, bottom -> top: [top + 1, opposite gender, top].
+        let base_buried = [
+            buried_for(&target_top, CardColor::Yellow),
+            // Dutch-playable to the red pile (top 2) in the base view only.
+            buried_for(&source_top, CardColor::Red),
+            buried_for(&filler_top, CardColor::Blue),
+        ];
+        let alt_buried = [
+            buried_for(&target_top, CardColor::Green),
+            buried_for(&source_top, CardColor::Blue),
+            buried_for(&filler_top, CardColor::Red),
+        ];
+
+        let view_with = |buried: &[PublicCard; 3]| {
+            let mut view = base_view();
+            view.dutch_piles.red = vec![dutch_pile(Some(2))];
+            view.players = vec![player_with(
+                None,
+                0,
+                None,
+                0,
+                0,
+                vec![
+                    vec![buried[0].clone(), target_top.clone()],
+                    vec![buried[1].clone(), source_top.clone()],
+                    vec![buried[2].clone(), filler_top.clone()],
+                ],
+            )];
+            view
+        };
+
+        let expected = GameAction::MoveToPost {
+            source: ActionSource::Post { index: 1 },
+            card_id: source_top.id.clone(),
+            target_post: 0,
+        };
+        let view_a = view_with(&base_buried);
+
+        for slot in 0..base_buried.len() {
+            let mut flipped = base_buried.clone();
+            flipped[slot] = alt_buried[slot].clone();
+            let view_b = view_with(&flipped);
+            assert_eq!(
+                candidates("p1", &view_a),
+                candidates("p1", &view_b),
+                "candidates must not read the buried Post card (slot {slot})"
+            );
+        }
+
+        // `mid` is checked before `simple`: on the pre-fix code
+        // `simple::last_resort_move` underflows on any legal pair, so running
+        // it first would crash before the oracle check gets to fail.
+        for choose in [
+            mid::choose as fn(&Observation) -> Option<GameAction>,
+            simple::choose,
+        ] {
+            for slot in 0..base_buried.len() {
+                let mut flipped = base_buried.clone();
+                flipped[slot] = alt_buried[slot].clone();
+                let view_b = view_with(&flipped);
+                let a = choose(&obs_for(view_a.clone()));
+                let b = choose(&obs_for(view_b));
+                assert_eq!(
+                    a, b,
+                    "the action must not depend on the buried Post card (slot {slot})"
+                );
+                assert_eq!(
+                    a,
+                    Some(expected.clone()),
+                    "the same legal move must be chosen in both views (slot {slot})"
+                );
+            }
+        }
+    }
+
+    /// Both Post tops are Dutch-playable and both piles are the same length,
+    /// so `mid`'s Post-play sort falls back to the index — never to the
+    /// Dutch-playability of a buried card. The two views flip which buried
+    /// card is Dutch-playable, which is the only thing the old `chain` key
+    /// could see.
+    #[test]
+    fn mid_post_play_sort_is_invariant_to_buried_cards() {
+        let p0_top = card("p1:blue:2", CardColor::Blue, 2);
+        let p1_top = card("p1:blue:4", CardColor::Blue, 4);
+        let view_with = |p0_buried: PublicCard, p1_buried: PublicCard| {
+            let mut view = base_view();
+            view.dutch_piles.blue = vec![dutch_pile(Some(1)), dutch_pile(Some(3))];
+            // Accepts yellow 3 and yellow 5, so exactly one of the two legal
+            // identities of each buried card is Dutch-playable.
+            view.dutch_piles.yellow = vec![dutch_pile(Some(2)), dutch_pile(Some(4))];
+            view.players = vec![player_with(
+                None,
+                0,
+                None,
+                0,
+                0,
+                vec![
+                    vec![p0_buried, p0_top.clone()],
+                    vec![p1_buried, p1_top.clone()],
+                ],
+            )];
+            view
+        };
+        let view_a = view_with(
+            buried_for(&p0_top, CardColor::Green),  // not Dutch-playable
+            buried_for(&p1_top, CardColor::Yellow), // Dutch-playable (yellow top 4)
+        );
+        let view_b = view_with(
+            buried_for(&p0_top, CardColor::Yellow), // Dutch-playable (yellow top 2)
+            buried_for(&p1_top, CardColor::Green),  // not Dutch-playable
+        );
+
+        assert_eq!(
+            candidates("p1", &view_a),
+            candidates("p1", &view_b),
+            "candidates must not read the buried Post cards"
+        );
+
+        let expected = GameAction::PlayToDutch {
+            source: ActionSource::Post { index: 0 },
+            card_id: p0_top.id.clone(),
+            target_color: CardColor::Blue,
+        };
+        for choose in [
+            mid::choose as fn(&Observation) -> Option<GameAction>,
+            simple::choose,
+        ] {
+            let a = choose(&obs_for(view_a.clone()));
+            let b = choose(&obs_for(view_b.clone()));
+            assert_eq!(a, b, "the sort must not depend on the buried Post cards");
+            assert_eq!(a, Some(expected.clone()), "index 0 must win in both views");
+        }
+    }
+
+    /// Splitting a longer Post onto a shorter one is rejected: it would let
+    /// Post tops cycle forever and hang the round's stall rotation.
+    #[test]
+    fn longer_pile_is_not_split_onto_a_shorter_one() {
+        let mut view = base_view();
+        // The yellow Dutch pile (top 4) makes the source's buried card
+        // Dutch-playable — exactly what the pre-fix oracle required — so this
+        // test fails on the old code instead of passing vacuously.
+        view.dutch_piles.yellow = vec![dutch_pile(Some(4))];
+        let target_top = card("p1:green:5", CardColor::Green, 5);
+        let source_under = card("p1:yellow:5", CardColor::Yellow, 5);
+        let source_top = card("p1:blue:4", CardColor::Blue, 4);
+        view.players = vec![player_with(
+            None,
+            0,
+            None,
+            0,
+            0,
+            vec![vec![target_top], vec![source_under, source_top]],
+        )];
+        let obs = obs_for(view);
+        assert!(
+            simple::choose(&obs).is_none(),
+            "simple must not split a 2-card Post onto a 1-card Post"
+        );
+        assert!(
+            mid::choose(&obs).is_none(),
+            "mid must not split a 2-card Post onto a 1-card Post"
+        );
+    }
+
+    /// Emptying a single-card Post refills it from the Blitz top; with an
+    /// empty Blitz it would only remove a playable slot, so the move is
+    /// rejected.
+    #[test]
+    fn single_card_source_is_rejected_when_blitz_is_empty() {
+        let mut view = base_view();
+        let target_under = card("p1:blue:6", CardColor::Blue, 6);
+        let target_top = card("p1:yellow:5", CardColor::Yellow, 5);
+        let source_top = card("p1:blue:4", CardColor::Blue, 4);
+        view.players = vec![player_with(
+            None,
+            0,
+            None,
+            0,
+            0,
+            vec![vec![target_under, target_top], vec![source_top]],
+        )];
+        let obs = obs_for(view);
+        assert!(
+            simple::choose(&obs).is_none(),
+            "simple must not empty a Post when the Blitz top cannot refill it"
+        );
+        assert!(
+            mid::choose(&obs).is_none(),
+            "mid must not empty a Post when the Blitz top cannot refill it"
+        );
+    }
+
+    /// The old `card.number - target_top.number` check underflowed `u8` when
+    /// the source card was lower than the target top (blue 2 vs yellow 5).
+    #[test]
+    fn simple_does_not_panic_when_source_number_is_below_target_top() {
+        let mut view = base_view();
+        view.dutch_piles.red = vec![dutch_pile(Some(2))];
+        let target_under = card("p1:blue:6", CardColor::Blue, 6);
+        let target_top = card("p1:yellow:5", CardColor::Yellow, 5);
+        let source_under = card("p1:yellow:3", CardColor::Yellow, 3);
+        let source_top = card("p1:blue:2", CardColor::Blue, 2);
+        view.players = vec![player_with(
+            None,
+            0,
+            None,
+            0,
+            0,
+            vec![
+                vec![target_under, target_top],
+                vec![source_under, source_top],
+            ],
+        )];
+        let obs = obs_for(view);
+        assert!(
+            simple::choose(&obs).is_none(),
+            "blue 2 is not one below yellow 5, so no move is legal"
+        );
+        assert!(mid::choose(&obs).is_none());
+    }
+
     #[test]
     fn plays_first_legal_dutch_from_blitz() {
         let mut view = base_view();
@@ -669,30 +884,75 @@ mod tests {
     #[test]
     fn last_resort_move_to_post() {
         let mut view = base_view();
-        view.dutch_piles.red = vec![dutch_blitz_protocol::DutchPileView {
-            cards: vec![],
-            top: Some(2),
-            complete: false,
-        }];
+        view.dutch_piles.red = vec![dutch_pile(Some(2))];
         let source_top = card("p1:blue:4", CardColor::Blue, 4);
-        let beneath = card("p1:red:3", CardColor::Red, 3);
         let target_top = card("p1:yellow:5", CardColor::Yellow, 5);
+        // The source Post holds a single card, so emptying it refills from the
+        // visible Blitz top: a legal move with known consequences.
         view.players = vec![player_with(
+            Some(card("p1:blue:9", CardColor::Blue, 9)),
+            3,
             None,
             0,
-            None,
             0,
-            0,
-            vec![vec![target_top], vec![beneath, source_top]],
+            vec![vec![target_top], vec![source_top]],
         )];
-        let cands = candidates("p1", &view);
-        let obs = Observation {
-            you: "p1".to_string(),
-            view,
-            candidates: cands,
-        };
-        let action = simple::choose(&obs).unwrap();
-        assert!(matches!(action, GameAction::MoveToPost { .. }));
+        let obs = obs_for(view);
+        let action = simple::choose(&obs).expect("simple should move the single-card Post top");
+        assert!(
+            matches!(
+                action,
+                GameAction::MoveToPost {
+                    source: ActionSource::Post { index: 1 },
+                    target_post: 0,
+                    ..
+                }
+            ),
+            "expected post 1 -> post 0, got {action:?}"
+        );
+        let mid_action = mid::choose(&obs).expect("mid should move the single-card Post top");
+        assert!(
+            matches!(
+                mid_action,
+                GameAction::MoveToPost {
+                    source: ActionSource::Post { index: 1 },
+                    target_post: 0,
+                    ..
+                }
+            ),
+            "expected post 1 -> post 0, got {mid_action:?}"
+        );
+    }
+
+    /// The re-enabled `Blitz -> Post` last resort: hand and wood are empty, no
+    /// Dutch play exists, and the visible Blitz top fits a Post top. The old
+    /// `beneath` gate could never accept a Blitz source (`beneath` is `None`
+    /// for a non-Post pile), so this move was unreachable before ticket 38.
+    #[test]
+    fn simple_moves_blitz_to_post_as_a_last_resort() {
+        let mut view = base_view();
+        // Post-playable (yellow 6 is one higher and the other gender) but not
+        // Dutch-playable: `base_view` has no Dutch piles at all.
+        let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
+        let target_top = card("p1:yellow:6", CardColor::Yellow, 6);
+        view.players = vec![player_with(
+            blitz_top,
+            3,
+            None,
+            0,
+            0,
+            vec![vec![target_top]],
+        )];
+        let obs = obs_for(view);
+        assert_eq!(
+            simple::choose(&obs),
+            Some(GameAction::MoveToPost {
+                source: ActionSource::Blitz,
+                card_id: "p1:blue:5".to_string(),
+                target_post: 0,
+            }),
+            "simple should shed the visible Blitz top onto a Post"
+        );
     }
 
     struct CannedPolicy(GameAction);
@@ -824,7 +1084,8 @@ mod tests {
         ];
         let c0 = card("p1:blue:2", CardColor::Blue, 2);
         let c1a = card("p1:blue:4", CardColor::Blue, 4);
-        let c1b = card("p1:blue:3", CardColor::Blue, 3);
+        // Legally buried under blue:4 (one higher, opposite gender).
+        let c1b = card("p1:green:5", CardColor::Green, 5);
         view.players = vec![player_with(
             None,
             0,
@@ -893,51 +1154,39 @@ mod tests {
         assert!(matches!(mid::choose(&obs), Some(GameAction::DealWood)));
     }
 
+    /// Post plays are ordered by (empty pile first, index). The old sort key
+    /// preferred the Post whose *buried* card was Dutch-playable, which reads
+    /// hidden information; both piles here are non-empty and equal length, so
+    /// only the index decides. The yellow Dutch piles make the buried card
+    /// under post 1 Dutch-playable and the one under post 0 not, so the old
+    /// key would have ordered the plays the other way round.
     #[test]
-    fn mid_prefers_chaining_post() {
-        // Two posts, both playable to Dutch (blue 2, blue 4 with dutch top 1 and 3).
-        // post0's beneath (blue 1) is NOT playable (1 already top? actually 1 playable as start).
-        // Make post1 chain: top blue 4, beneath blue 3, and dutch has top 3 so blue 4 playable,
-        // and beneath blue 3 is playable (top 2? no). Simpler: ensure post0 beneath is playable.
+    fn mid_orders_post_plays_by_index_not_by_buried_cards() {
         let mut view = base_view();
-        view.dutch_piles.blue = vec![dutch_blitz_protocol::DutchPileView {
-            cards: vec![],
-            top: Some(1),
-            complete: false,
-        }];
-        // also a pile accepting blue 4 (top 3)
-        view.dutch_piles
-            .blue
-            .push(dutch_blitz_protocol::DutchPileView {
-                cards: vec![],
-                top: Some(3),
-                complete: false,
-            });
-        let p0_top = card("p1:blue:2", CardColor::Blue, 2); // playable (top 1)
-        let p0_beneath = card("p1:blue:5", CardColor::Blue, 5); // not playable
-        let p1_top = card("p1:blue:4", CardColor::Blue, 4); // playable (top 3)
-        let p1_beneath = card("p1:blue:2", CardColor::Blue, 2); // playable (top 1) -> chain
+        view.dutch_piles.blue = vec![dutch_pile(Some(1)), dutch_pile(Some(3))];
+        view.dutch_piles.yellow = vec![dutch_pile(Some(4))];
+        let p0_buried = card("p1:green:3", CardColor::Green, 3); // not Dutch-playable
+        let p0_top = card("p1:blue:2", CardColor::Blue, 2); // playable to top 1
+        let p1_buried = card("p1:yellow:5", CardColor::Yellow, 5); // Dutch-playable to yellow top 4
+        let p1_top = card("p1:blue:4", CardColor::Blue, 4); // playable to top 3
         view.players = vec![player_with(
             None,
             0,
             None,
             0,
             0,
-            vec![vec![p0_beneath, p0_top], vec![p1_beneath, p1_top]],
+            vec![vec![p0_buried, p0_top], vec![p1_buried, p1_top]],
         )];
-        let cands = candidates("p1", &view);
-        let obs = Observation {
-            you: "p1".to_string(),
-            view,
-            candidates: cands,
-        };
-        let action = mid::choose(&obs).unwrap();
+        let obs = obs_for(view);
+        let action = mid::choose(&obs).expect("mid has two legal Post plays");
         match action {
             GameAction::PlayToDutch { source, .. } => match source {
-                ActionSource::Post { index } => assert_eq!(index, 1),
+                ActionSource::Post { index } => {
+                    assert_eq!(index, 0, "index decides, not the buried card")
+                }
                 _ => panic!("expected post source"),
             },
-            _ => panic!("expected play_to_dutch"),
+            other => panic!("expected play_to_dutch, got {other:?}"),
         }
     }
 

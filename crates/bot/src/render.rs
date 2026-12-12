@@ -17,13 +17,19 @@ pub fn board_string(view: &PublicGameView, you: &str) -> String {
 
     let _ = writeln!(out, "PLAYERS:");
     for player in &view.players {
+        let you_marker = if player.player_id == you {
+            " (you)"
+        } else {
+            ""
+        };
         let score_entry = view.scores.iter().find(|s| s.player_id == player.player_id);
         let overall = score_entry.map(|s| s.score).unwrap_or(0);
         let round_score = score_entry.map(|s| s.round_score).unwrap_or(0);
         let _ = writeln!(
             out,
-            "  {}: round {}, score {} (+{}) | blitz {} ({}) wood {} ({}) hand {} posts [{}]",
+            "  {}{}: round {}, score {} (+{}) | blitz {} ({}) wood {} ({}) hand {} posts [{}]",
             player.name,
+            you_marker,
             view.round,
             overall,
             round_score,
