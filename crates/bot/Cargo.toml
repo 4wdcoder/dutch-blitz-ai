@@ -19,6 +19,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 ureq = { version = "2.12" }
 uuid = { workspace = true }
+zstd = { workspace = true }
 
 [[bin]]
 name = "bot-ml1"
@@ -38,6 +39,7 @@ path = "src/bin/bench-compare.rs"
 
 [dev-dependencies]
 axum = { workspace = true }
+zstd = { workspace = true }
 dutch-blitz-server = { path = "../server" }
 tempfile = "3"
 tokio = { workspace = true, features = ["full"] }

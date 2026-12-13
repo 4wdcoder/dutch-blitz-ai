@@ -3,7 +3,7 @@
 //! checksums.
 //!
 //! This is the full-corpus guardrail that makes tickets 18/19 safe:
-//! `data/raw/<run>/*.jsonl` is the lossless archival layer (full
+//! `data/raw/<run>/*.jsonl` / `*.jsonl.zst` is the lossless archival layer (full
 //! `PublicGameView` records plus the chosen action), `data/dataset/<id>/*.jsonl`
 //! is derived from it through the production `build_dataset` path, and nothing
 //! may change the encoder or the compact record format without regenerating the
@@ -19,7 +19,7 @@
 //!   notice only appears with `cargo test ... -- --nocapture` (documented in
 //!   `docs/ml.md` §4.2).
 //! - The rebuild uses the documented `-i <dir>` form (see `docs/ml.md` §4.2);
-//!   the builder reads only `*.jsonl` from a directory, so `.DS_Store`,
+//!   the builder reads only `*.jsonl`/`*.jsonl.zst` from a directory, so `.DS_Store`,
 //!   stray notes such as `<seed>-sample.json`, and the tracked
 //!   `SHA256SUMS` pin are ignored.
 //! - "Reference dataset" means the dataset on disk at
@@ -70,14 +70,19 @@ fn corpus_required(ci: Option<OsString>, require_data: Option<OsString>) -> bool
         .any(|value| !value.is_empty())
 }
 
-/// Whether the full corpus is on disk: at least one raw `*.jsonl` plus the
-/// reference dataset manifest.
+/// Whether the full corpus is on disk: at least one raw `*.jsonl` or
+/// `*.jsonl.zst` (ticket 18) plus the reference dataset manifest.
 fn corpus_present(root: &Path) -> bool {
     let raw = root.join("data/raw/smoke-001");
     let has_raw = fs::read_dir(&raw).is_ok_and(|entries| {
-        entries
-            .filter_map(Result::ok)
-            .any(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        entries.filter_map(Result::ok).any(|entry| {
+            let path = entry.path();
+            path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+                || path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.ends_with(".jsonl.zst"))
+        })
     });
     has_raw && root.join("data/dataset/smoke-001/manifest.json").is_file()
 }
@@ -298,6 +303,28 @@ fn raw_corpus_matches_tracked_sha256sums() {
         "corpus files on disk and {} disagree — a file was added, removed, or renamed \
          without updating the pin",
         pin_path.display()
+    );
+}
+
+/// Round-1 (ticket 18) item 7a: an all-`.zst` corpus is still corpus-present.
+#[test]
+fn corpus_present_recognizes_zstd_only_corpus() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let raw = tmp.path().join("data/raw/smoke-001");
+    let dataset = tmp.path().join("data/dataset/smoke-001");
+    std::fs::create_dir_all(&raw).expect("create raw dir");
+    std::fs::create_dir_all(&dataset).expect("create dataset dir");
+    std::fs::write(dataset.join("manifest.json"), "{}").expect("dataset manifest");
+
+    assert!(
+        !corpus_present(tmp.path()),
+        "no raw files yet: corpus must look absent"
+    );
+    std::fs::write(raw.join("428-0.jsonl.zst"), b"not-read-by-this-predicate")
+        .expect("write zstd placeholder");
+    assert!(
+        corpus_present(tmp.path()),
+        "a .jsonl.zst-only corpus must count as present"
     );
 }
 

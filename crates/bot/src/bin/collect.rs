@@ -9,7 +9,7 @@ use std::time::Duration;
 use clap::Parser;
 use dutch_blitz_bot::policy::{self, Observation, Policy, RandomPolicy};
 use dutch_blitz_core::GameConfig;
-use dutch_blitz_protocol::{GameAction, GamePhase, PublicGameView};
+use dutch_blitz_protocol::{GameAction, GamePhase, PlayerScoreView, PublicGameView};
 use dutch_blitz_server::GameSlot;
 use serde::Serialize;
 use uuid::Uuid;
@@ -204,6 +204,121 @@ struct GameEndRecord {
     blitzer: Option<String>,
 }
 
+/// Ticket 18: game files are zstd-compressed at write time. The level is a
+/// deliberate balance recorded in the run manifest: on the seed-428 smoke
+/// corpus level 10 measured ~262x (387 MB → ~1.5 MB) while level 19 was only
+/// ~12% smaller for ~30x the encode time, and level 3 was ~135x.
+///
+/// Keep in sync (round-1 item 13f): these spellings must match the readers in
+/// `crates/ml/src/dataset/raw_io.rs`, `crates/server/src/replay.rs`, and
+/// `tools/audit_dataset.py`; the writer→reader contract is pinned by
+/// `crates/bot/tests/collect_compression.rs`.
+const COMPRESSION_FORMAT: &str = "zstd";
+const COMPRESSION_EXTENSION: &str = ".jsonl.zst";
+const COMPRESSION_LEVEL: i32 = 10;
+
+#[derive(Serialize)]
+struct ManifestCompression {
+    format: &'static str,
+    extension: &'static str,
+    level: i32,
+}
+
+/// Per-game end summary written into the collector `manifest.json` so replay
+/// listing never has to open (let alone tail-seek) a compressed game file.
+/// Fields mirror the terminal `game_end` record plus counts derived from
+/// the records already collected.
+#[derive(Serialize)]
+struct GameSummary {
+    index: u32,
+    file: String,
+    records: usize,
+    steps: Option<u64>,
+    scores: Vec<PlayerScoreView>,
+    winners: Vec<String>,
+    blitzer: Option<String>,
+}
+
+fn game_file_name(seed: u64, index: u32) -> String {
+    format!("{seed}-{index}{COMPRESSION_EXTENSION}")
+}
+
+fn game_summary(index: u32, file: &str, records: &[Record]) -> GameSummary {
+    let mut steps: Option<u64> = None;
+    let mut scores = Vec::new();
+    let mut winners = Vec::new();
+    let mut blitzer = None;
+    for record in records {
+        match record {
+            Record::Transition(transition) => {
+                steps = Some(steps.map_or(transition.step, |max| max.max(transition.step)));
+            }
+            Record::GameEnd(end) => {
+                scores = end.scores.clone();
+                winners = end.winners.clone();
+                blitzer = end.blitzer.clone();
+            }
+        }
+    }
+    GameSummary {
+        index,
+        file: file.to_owned(),
+        records: records.len(),
+        steps,
+        scores,
+        winners,
+        blitzer,
+    }
+}
+
+/// Build the run `manifest.json` value (ticket 18). Written compactly (see
+/// `main`): pretty-printing summaries would blow replay's manifest cap at
+/// ~1–2k games (round-1 item 5).
+#[allow(clippy::too_many_arguments)]
+fn collector_manifest(
+    seed: u64,
+    policy_mix: &str,
+    players: u8,
+    target_score: u32,
+    games: u32,
+    records: usize,
+    summaries: Vec<GameSummary>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "seed": seed,
+        "policy_mix": policy_mix,
+        "players": players,
+        "target_score": target_score,
+        "games": games,
+        "records": records,
+        "compression": ManifestCompression {
+            format: COMPRESSION_FORMAT,
+            extension: COMPRESSION_EXTENSION,
+            level: COMPRESSION_LEVEL,
+        },
+        "game_summaries": summaries,
+    })
+}
+
+/// Write one game's records as zstd-compressed JSONL. The decoded bytes are
+/// exactly the plain collector's lines; compression changes no record field.
+fn write_game_file(path: &std::path::Path, records: &[Record]) -> std::io::Result<()> {
+    let file = File::create(path)?;
+    let encoder = zstd::stream::write::Encoder::new(file, COMPRESSION_LEVEL)?;
+    let mut writer = BufWriter::new(encoder);
+    for record in records {
+        writeln!(
+            writer,
+            "{}",
+            serde_json::to_string(record).expect("serialize record")
+        )?;
+    }
+    writer.flush()?;
+    let encoder = writer.into_inner().map_err(|error| error.into_error())?;
+    encoder.finish()?;
+    Ok(())
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind")]
 enum Record {
@@ -273,6 +388,7 @@ async fn main() {
     }
 
     let mut total_records = 0usize;
+    let mut summaries = Vec::new();
     for game_index in 0..cli.games {
         let game_seed = cli.seed.wrapping_add(u64::from(game_index));
         let (records, _) = match run_game(
@@ -291,18 +407,10 @@ async fn main() {
                 std::process::exit(1);
             }
         };
-        let path = cli.out.join(format!("{}-{}.jsonl", cli.seed, game_index));
-        let file = File::create(&path).expect("create game file");
-        let mut writer = BufWriter::new(file);
-        for record in &records {
-            writeln!(
-                writer,
-                "{}",
-                serde_json::to_string(record).expect("serialize record")
-            )
-            .expect("write record");
-        }
-        writer.flush().expect("flush records");
+        let file_name = game_file_name(cli.seed, game_index);
+        let path = cli.out.join(&file_name);
+        write_game_file(&path, &records).expect("write game file");
+        summaries.push(game_summary(game_index, &file_name, &records));
         total_records += records.len();
         eprintln!(
             "game {} (seed {}): {} records -> {}",
@@ -313,17 +421,20 @@ async fn main() {
         );
     }
 
-    let manifest = serde_json::json!({
-        "seed": cli.seed,
-        "policy_mix": cli.policy_mix,
-        "players": cli.players,
-        "target_score": cli.target_score,
-        "games": cli.games,
-        "records": total_records,
-    });
+    let manifest = collector_manifest(
+        cli.seed,
+        &cli.policy_mix,
+        cli.players,
+        cli.target_score,
+        cli.games,
+        total_records,
+        summaries,
+    );
+    // Compact JSON, not pretty: summaries for up to replay's
+    // MAX_GAMES_PER_RUN must fit its derived manifest cap (round-1 item 5).
     fs::write(
         cli.out.join("manifest.json"),
-        serde_json::to_string_pretty(&manifest).expect("serialize manifest"),
+        serde_json::to_string(&manifest).expect("serialize manifest"),
     )
     .expect("write manifest");
     eprintln!("wrote {} records across {} games", total_records, cli.games);
@@ -575,13 +686,83 @@ mod tests {
         .expect("game should complete within the step budget");
         let serialized = serde_json::to_string(&records).expect("serialize");
         assert!(serialized.contains("\"kind\":\"transition\""));
+        // Round-1 item 13c: the ticket-18 manifest summaries must not leak
+        // hidden ids either.
+        let summary = game_summary(0, &game_file_name(7, 0), &records);
+        let manifest = collector_manifest(7, "simple,mid", 2, 75, 1, records.len(), vec![summary]);
+        let manifest_text = serde_json::to_string(&manifest).expect("serialize manifest");
         for id in &hidden {
             let quoted = format!("\"{id}\"");
             assert!(
                 !serialized.contains(&quoted),
                 "hidden Blitz card id leaked into records: {id}"
             );
+            assert!(
+                !manifest_text.contains(&quoted),
+                "hidden Blitz card id leaked into manifest: {id}"
+            );
         }
+    }
+
+    /// Ticket 18: `write_game_file` emits a real zstd stream whose decoded
+    /// lines are exactly the plain JSONL lines, and `game_summary` captures
+    /// the terminal record's scores/winners/blitzer plus counts.
+    #[test]
+    fn write_game_file_round_trips_through_zstd() {
+        use std::io::{BufRead as _, BufReader};
+
+        let scores = vec![
+            PlayerScoreView {
+                player_id: "p1".to_owned(),
+                name: "Alice".to_owned(),
+                score: 75,
+                round_score: 75,
+            },
+            PlayerScoreView {
+                player_id: "p2".to_owned(),
+                name: "Twin".to_owned(),
+                score: 20,
+                round_score: 20,
+            },
+        ];
+        let records = vec![Record::GameEnd(GameEndRecord {
+            game_id: "game-1".to_owned(),
+            seed: 9,
+            finished: true,
+            scores: scores.clone(),
+            winners: vec!["p1".to_owned()],
+            blitzer: Some("p1".to_owned()),
+        })];
+        let expected: Vec<String> = records
+            .iter()
+            .map(|record| serde_json::to_string(record).unwrap())
+            .collect();
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join(game_file_name(9, 0));
+        assert!(path.to_string_lossy().ends_with(".jsonl.zst"));
+        write_game_file(&path, &records).expect("write compressed game");
+
+        let on_disk = fs::read(&path).expect("read compressed game");
+        assert_ne!(
+            on_disk,
+            expected.join("\n").as_bytes(),
+            "file is compressed"
+        );
+        let decoder =
+            zstd::stream::read::Decoder::new(std::io::Cursor::new(on_disk)).expect("decoder");
+        let lines: Vec<String> = BufReader::new(decoder)
+            .lines()
+            .map(|line| line.expect("decompressed line"))
+            .collect();
+        assert_eq!(lines, expected, "decoded lines are the plain JSONL lines");
+
+        let summary = game_summary(0, "9-0.jsonl.zst", &records);
+        assert_eq!(summary.records, 1);
+        assert_eq!(summary.steps, None, "no transitions in this fixture");
+        assert_eq!(summary.scores, scores);
+        assert_eq!(summary.winners, vec!["p1".to_owned()]);
+        assert_eq!(summary.blitzer.as_deref(), Some("p1"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

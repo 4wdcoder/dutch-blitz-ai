@@ -4,6 +4,7 @@ pub mod builder;
 pub mod integrity;
 pub mod loader;
 pub mod policy;
+pub(crate) mod raw_io;
 pub mod split;
 pub mod store;
 

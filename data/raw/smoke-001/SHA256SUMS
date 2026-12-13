@@ -6,8 +6,9 @@
 # accepted demo by explicit user decision; that historical incident, documented
 # in ticket 17 / docs/ml.md §4.2, does not describe the files pinned below.
 # Verify with: shasum -a 256 -c SHA256SUMS
-# Regenerate after an intentional corpus change, preserving this header:
-#   shasum -a 256 *.jsonl manifest.json >> SHA256SUMS
+# Regenerate after an intentional corpus change, preserving this header
+# (the *.jsonl* glob covers plain .jsonl and .jsonl.zst files):
+#   shasum -a 256 *.jsonl* manifest.json >> SHA256SUMS
 44117c062b517cbb4d9752a1ed34d6e4e252ab39a866c164b9e91c2a3028d9de  428-0.jsonl
 26ecbd7c96f57c1768c4104a9df874e7c0e2a5bd8a28791395414bf184b13214  428-1.jsonl
 c9f514108ab4d66fdd9a044c968f35dfa1cfecdfdcd942d56b56701d7a5e3edb  428-10.jsonl

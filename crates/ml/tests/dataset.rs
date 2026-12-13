@@ -362,3 +362,174 @@ fn directory_input_reads_only_jsonl_and_skips_junk() {
         "an explicitly passed non-JSONL file must not be ingested, got: {err:?}"
     );
 }
+
+fn write_zstd_jsonl(path: &Path, lines: &[String]) {
+    use std::io::Write as _;
+    let file = fs::File::create(path).unwrap();
+    let mut encoder = zstd::stream::write::Encoder::new(file, 3).unwrap();
+    for line in lines {
+        writeln!(encoder, "{line}").unwrap();
+    }
+    encoder.finish().unwrap();
+}
+
+fn build_dir(input_dir: &Path, out_dir: &Path) -> dutch_blitz_ml::dataset::BuildDatasetReport {
+    build_dataset(BuildDatasetConfig {
+        inputs: vec![input_dir.to_path_buf()],
+        output: out_dir.to_path_buf(),
+        seed: 7,
+        dataset_id: Some("dir1".to_owned()),
+    })
+    .expect("build from raw directory")
+}
+
+fn normalized_manifest(path: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(path).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // Provenance legitimately differs: the input directory and the `.zst`
+    // extension. Normalize only that, then the manifests must be identical.
+    let sources = value["source_files"]
+        .as_array()
+        .expect("source_files array")
+        .iter()
+        .map(|source| {
+            let name = Path::new(source.as_str().expect("source path string"))
+                .file_name()
+                .expect("source file name")
+                .to_string_lossy()
+                .into_owned();
+            name.strip_suffix(".zst").unwrap_or(&name).to_owned()
+        })
+        .collect::<Vec<_>>();
+    value["source_files"] = serde_json::json!(sources);
+    value
+}
+
+/// Ticket 18 round trip: a zstd-compressed run (and a mixed plain+zstd run)
+/// builds byte-identical shards to the plain run of the same records, with
+/// manifests equal once `source_files` provenance (directory + extension) is
+/// normalized.
+#[test]
+fn compressed_and_mixed_raw_inputs_build_identical_shards() {
+    let tmp = TempDir::new().unwrap();
+    let games: [(&str, Vec<String>); 3] = [
+        (
+            "a",
+            vec![transition_line("game-a", 1), transition_line("game-a", 2)],
+        ),
+        ("b", vec![transition_line("game-b", 1)]),
+        ("c", vec![transition_line("game-c", 1)]),
+    ];
+
+    let plain_dir = tmp.path().join("raw-plain");
+    let zstd_dir = tmp.path().join("raw-zstd");
+    let mixed_dir = tmp.path().join("raw-mixed");
+    for dir in [&plain_dir, &zstd_dir, &mixed_dir] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("manifest.json"), "{}").unwrap();
+        fs::write(dir.join("SHA256SUMS"), "deadbeef  a.jsonl\n").unwrap();
+    }
+    for (name, lines) in &games {
+        write_jsonl(&plain_dir.join(format!("{name}.jsonl")), lines);
+        write_zstd_jsonl(&zstd_dir.join(format!("{name}.jsonl.zst")), lines);
+    }
+    write_jsonl(&mixed_dir.join("a.jsonl"), &games[0].1);
+    write_zstd_jsonl(&mixed_dir.join("b.jsonl.zst"), &games[1].1);
+    write_jsonl(&mixed_dir.join("c.jsonl"), &games[2].1);
+
+    let plain_out = tmp.path().join("out-plain");
+    let plain_report = build_dir(&plain_dir, &plain_out);
+    assert_eq!(plain_report.game_count, 3);
+    assert_eq!(plain_report.excluded_records, 0);
+
+    for (label, dir) in [("zstd", &zstd_dir), ("mixed", &mixed_dir)] {
+        let out = tmp.path().join(format!("out-{label}"));
+        let report = build_dir(dir, &out);
+        assert_eq!(report.game_count, 3, "{label}: all games ingested");
+        assert_eq!(report.excluded_records, 0, "{label}: nothing excluded");
+        assert_eq!(
+            report.total_samples, plain_report.total_samples,
+            "{label}: same samples as plain"
+        );
+        for shard in ["train.jsonl", "val.jsonl", "test.jsonl"] {
+            assert_eq!(
+                fs::read(out.join(shard)).unwrap(),
+                fs::read(plain_out.join(shard)).unwrap(),
+                "{label}: {shard} must be byte-identical to the plain build"
+            );
+        }
+        assert_eq!(
+            normalized_manifest(&out.join("manifest.json")),
+            normalized_manifest(&plain_out.join("manifest.json")),
+            "{label}: manifest must match plain once source_files provenance \
+             (directory + .zst extension) is normalized"
+        );
+    }
+}
+
+/// Round-1 item 9: the same game present as both `N.jsonl` and `N.jsonl.zst`
+/// is ingested once (plain first, deterministically), without inflating
+/// `duplicate_records` or `source_files`.
+#[test]
+fn same_game_plain_and_zstd_twins_ingest_once() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("raw-twins");
+    fs::create_dir_all(&dir).unwrap();
+
+    let a_lines = vec![transition_line("game-a", 1), transition_line("game-a", 2)];
+    write_jsonl(&dir.join("a.jsonl"), &a_lines);
+    write_zstd_jsonl(&dir.join("a.jsonl.zst"), &a_lines);
+    write_jsonl(&dir.join("b.jsonl"), &[transition_line("game-b", 1)]);
+    write_zstd_jsonl(&dir.join("c.jsonl.zst"), &[transition_line("game-c", 1)]);
+
+    let out = tmp.path().join("out-twins");
+    let report = build_dir(&dir, &out);
+    assert_eq!(report.game_count, 3);
+    assert_eq!(
+        report.duplicate_records, 0,
+        "the plain+zstd twin of game-a must be ingested once, not deduped by record"
+    );
+    assert_eq!(
+        report.source_files,
+        vec![
+            dir.join("a.jsonl").display().to_string(),
+            dir.join("b.jsonl").display().to_string(),
+            dir.join("c.jsonl.zst").display().to_string(),
+        ],
+        "one deterministic file per logical game (plain first)"
+    );
+}
+
+/// Round-1 item 10: a corrupt/truncated `.zst` aborts the build with an
+/// error that names the offending file.
+#[test]
+fn corrupt_zstd_build_error_names_the_file() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("raw-corrupt");
+    fs::create_dir_all(&dir).unwrap();
+    write_jsonl(&dir.join("a.jsonl"), &[transition_line("game-a", 1)]);
+    // Truncated zstd frame: a valid prefix cut before the frame trailer.
+    let mut good = Vec::new();
+    {
+        use std::io::Write as _;
+        let mut encoder =
+            zstd::stream::write::Encoder::new(std::io::Cursor::new(&mut good), 3).unwrap();
+        writeln!(encoder, "{}", transition_line("game-b", 1)).unwrap();
+        encoder.finish().unwrap();
+    }
+    good.truncate(good.len() / 2);
+    fs::write(dir.join("bad.jsonl.zst"), &good).unwrap();
+
+    let err = build_dataset(BuildDatasetConfig {
+        inputs: vec![dir.clone()],
+        output: tmp.path().join("out-corrupt"),
+        seed: 7,
+        dataset_id: Some("corrupt".to_owned()),
+    });
+    let message = err.expect_err("corrupt zstd must abort the build");
+    let text = message.to_string();
+    assert!(
+        text.contains("bad.jsonl.zst"),
+        "builder error must name the corrupt file, got: {text}"
+    );
+}

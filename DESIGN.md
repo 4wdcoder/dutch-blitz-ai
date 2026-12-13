@@ -77,7 +77,7 @@ These decisions resolve conflicts or ambiguities in `RULES.MD`. They are binding
 - Concurrent actions with linearizable ordering.
 - Blocking start barrier before every round.
 - Public monitor activity API, SSE stream, and HTML page.
-- Replay support for the collector source (`data/raw/<run>/<seed>-<index>.jsonl`); server-side JSONL training logs are future work (see §8).
+- Replay support for the collector source (`data/raw/<run>/<seed>-<index>.jsonl[.zst]`); server-side JSONL training logs are future work (see §8).
 - Print-only test client.
 
 ### Out of scope for the initial build
@@ -955,10 +955,10 @@ surface (replay JSON, replay SSE, live SSE, or viewer HTML). Replay candidates d
 
 **Status: NOT implemented.** The server emits structured `tracing` JSON to stdout only. `DBZ_LOG_DIR`
 is created on startup but no JSONL files are written yet, and self-play `trajectories.jsonl`
-playback is not implemented. The collector format under `data/raw/<run>/<seed>-<index>.jsonl`
+playback is not implemented. The collector format under `data/raw/<run>/<seed>-<index>.jsonl[.zst]`
 (see §7.3) is implemented and is the only replay source today.
 
-**Two-layer data flow (ticket 17, implemented):** `data/raw/<run>/*.jsonl` is the archival,
+**Two-layer data flow (ticket 17, implemented):** `data/raw/<run>/*.jsonl` / `*.jsonl.zst` (ticket 18) is the archival,
 lossless layer and `data/dataset/<id>/*.jsonl` is derived from it through `build-dataset`;
 the contract, retention rationale, non-goal, and regeneration workflow are canonical in
 `docs/ml.md` §4.2. The always-running fixture guard (`crates/ml/tests/rebuild_fixture.rs`)
@@ -1030,7 +1030,7 @@ Silently ignored rule-invalid actions are not logged. The training log therefore
 
 The replay tool described here (round-start snapshot plus action log) is future work that depends on
 the unimplemented server-side `logs/{game_id}/` JSONL logging. The implemented replay source is the
-collector format in §7.3 (`data/raw/<run>/<seed>-<index>.jsonl`). Self-play `trajectories.jsonl`
+collector format in §7.3 (`data/raw/<run>/<seed>-<index>.jsonl[.zst]`). Self-play `trajectories.jsonl`
 playback is not implemented.
 
 A replay tool/test can:

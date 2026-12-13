@@ -13,8 +13,10 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
+
+use crate::dataset::raw_io::{dedupe_raw_files, is_raw_jsonl, open_raw_jsonl};
 
 use dutch_blitz_protocol::{GameAction, PublicGameView};
 use serde::{Deserialize, Serialize};
@@ -265,24 +267,26 @@ fn split_game_ids(
     Ok((train, val))
 }
 
-/// Collect the sorted list of `*.jsonl` files in `raw_dir`.
+/// Collect the sorted list of raw JSONL files in `raw_dir`: non-dotfile
+/// `*.jsonl` and `*.jsonl.zst` (ticket 18), so a mixed run loads whole and
+/// corpus junk (`manifest.json`, `SHA256SUMS`, dotfiles) is ignored.
 fn raw_files(raw_dir: &Path) -> Result<Vec<std::path::PathBuf>, PolicyDataError> {
     let entries = fs::read_dir(raw_dir).map_err(|err| PolicyDataError::io(raw_dir, err))?;
     let mut files = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|err| PolicyDataError::io(raw_dir, err))?;
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
+        if path.is_file() && is_raw_jsonl(&path) {
             files.push(path);
         }
     }
-    files.sort();
-    Ok(files)
+    // Sort + logical plain/zstd-twin dedupe (ticket 18 round-1 item 9).
+    Ok(dedupe_raw_files(files))
 }
 
 /// Build policy train/validation samples from raw collector JSONL.
 ///
-/// `raw_dir` holds the collector's per-game `*.jsonl` files; `dataset_dir`
+/// `raw_dir` holds the collector's per-game `*.jsonl`/`*.jsonl.zst` files; `dataset_dir`
 /// holds the autoencoder `manifest.json` whose train/val game ids define the
 /// split. Files and lines are processed in sorted order, so repeated calls
 /// produce identical datasets.
@@ -302,12 +306,14 @@ pub fn load_policy_dataset(
 
     let mut dataset = PolicyDataset::default();
     for path in raw_files(raw_dir)? {
-        let text = fs::read_to_string(&path).map_err(|err| PolicyDataError::io(&path, err))?;
-        for (line_number, line) in text.lines().enumerate() {
+        let reader =
+            BufReader::new(open_raw_jsonl(&path).map_err(|err| PolicyDataError::io(&path, err))?);
+        for (line_number, line) in reader.lines().enumerate() {
+            let line = line.map_err(|err| PolicyDataError::io(&path, err))?;
             if line.trim().is_empty() {
                 continue;
             }
-            let parsed: RawLine = serde_json::from_str(line)
+            let parsed: RawLine = serde_json::from_str(&line)
                 .map_err(|err| PolicyDataError::json(&path, err))
                 .map_err(|err| {
                     // Include the line number without losing the serde context.
@@ -448,7 +454,7 @@ mod tests {
         }
     }
 
-    fn write_setup(raw: &Path, dataset: &Path) {
+    fn write_setup(raw: &Path, dataset: &Path, compressed: bool) {
         fs::create_dir_all(raw).unwrap();
         fs::create_dir_all(dataset).unwrap();
         let lines: Vec<String> = [
@@ -462,13 +468,32 @@ mod tests {
         .iter()
         .map(|record| serde_json::to_string(record).unwrap())
         .collect();
-        fs::write(raw.join("00.jsonl"), format!("{}\n", lines.join("\n"))).unwrap();
+        let write_raw = |path: &Path, text: &str| {
+            if compressed {
+                use std::io::Write as _;
+                let file = fs::File::create(path).unwrap();
+                let mut encoder = zstd::stream::write::Encoder::new(file, 3).unwrap();
+                encoder.write_all(text.as_bytes()).unwrap();
+                encoder.finish().unwrap();
+            } else {
+                fs::write(path, text).unwrap();
+            }
+        };
+        let suffix = if compressed { ".jsonl.zst" } else { ".jsonl" };
+        let transitions_text = format!("{}\n", lines.join("\n"));
+        let game_end_text = "{\"kind\":\"game_end\",\"game_id\":\"g\"}\n";
+        write_raw(&raw.join(format!("00{suffix}")), &transitions_text);
         // A game_end line must be ignored without failing the parse.
-        fs::write(
-            raw.join("01.jsonl"),
-            "{\"kind\":\"game_end\",\"game_id\":\"g\"}\n",
-        )
-        .unwrap();
+        write_raw(&raw.join(format!("01{suffix}")), game_end_text);
+        if compressed {
+            // Round-1 item 9: plain twins of the same logical games coexist;
+            // ingestion must still count each game once.
+            fs::write(raw.join("00.jsonl"), &transitions_text).unwrap();
+            fs::write(raw.join("01.jsonl"), game_end_text).unwrap();
+        }
+        // Corpus-directory junk is ignored either way.
+        fs::write(raw.join("manifest.json"), "{}").unwrap();
+        fs::write(raw.join("SHA256SUMS"), "deadbeef  00.jsonl\n").unwrap();
 
         let split = GameSplit {
             train: vec!["train-1".to_owned()],
@@ -503,7 +528,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let raw = tmp.path().join("raw");
         let dataset = tmp.path().join("dataset");
-        write_setup(&raw, &dataset);
+        write_setup(&raw, &dataset, false);
 
         let loaded = load_policy_dataset(&raw, &dataset).unwrap();
         assert_eq!(loaded.train.len(), 1);
@@ -528,5 +553,22 @@ mod tests {
         assert_eq!(loaded.train[0].state.card_classes.len(), CARD_COUNT);
         assert_eq!(loaded.train[0].state.numeric.len(), numeric_target_len());
         assert_eq!(loaded.train[0].state.binary.len(), binary_target_len());
+    }
+
+    /// Ticket 18: the policy loader reads `.jsonl.zst` raw files (chosen by
+    /// extension) exactly like plain `.jsonl`.
+    #[test]
+    fn compressed_raw_files_load_like_plain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tmp.path().join("raw");
+        let dataset = tmp.path().join("dataset");
+        write_setup(&raw, &dataset, true);
+
+        let loaded = load_policy_dataset(&raw, &dataset).unwrap();
+        assert_eq!(loaded.train.len(), 1);
+        assert_eq!(loaded.val.len(), 1);
+        assert_eq!(loaded.train[0].game_id, "train-1");
+        assert_eq!(loaded.counts.raw_transitions, 6);
+        assert_eq!(loaded.counts.skipped_unknown_game, 1);
     }
 }

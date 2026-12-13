@@ -25,7 +25,12 @@ data on disk. Run the Rust checks separately:
 
 ## Prerequisites
 
-- Python 3 (standard library only; no pip install).
+- Python 3 (standard library only; no pip install). **Accepted risk
+  (ticket 18 round 1):** auditing `.jsonl.zst` raw runs requires CPython
+  3.14+ *and* the optional stdlib `compression.zstd` module (some builds omit
+  it). If `.zst` files are present but the module is unavailable, the audit
+  preflights and exits 2 with one clear message instead of cascading per-file
+  failures. Plain `.jsonl` runs audit on any Python 3.
 - A raw collector directory and a dataset directory produced from it.
 
 For reference, a smoke dataset can be produced with:

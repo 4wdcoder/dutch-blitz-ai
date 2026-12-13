@@ -192,11 +192,14 @@ full hidden state appears only at round boundaries.
 
 ## Replay
 
-Replay mode plays back a collector JSONL game from `data/raw/<run>/<seed>-<index>.jsonl`, where the
+Replay mode plays back a collector JSONL game from `data/raw/<run>/<seed>-<index>.jsonl[.zst]`, where the
 seed comes from the run's `manifest.json`. It uses the same SSE envelope as live mode.
 
 - `GET /v1/replays` lists runs (from `manifest.json`); `GET /v1/replays/{run}` lists games with
-  index, file size, and best-effort final step count and winner.
+  index, file size, and best-effort final step count and winner. Listing steps/winner come
+  from the manifest `game_summaries` when present (ticket 18; legacy plain runs fall back to
+  a bounded file-tail read), and replay size limits (`MAX_REPLAY_BYTES`) apply to
+  decompressed bytes.
 - `GET /v1/replays/{run}/{index}/events` streams paced activity: `snapshot` for the first recorded
   view (or frame `N` when resuming with `?after=N`), then one `activity` per frame at 300 ms by
   default, then `end` (`{"steps": N}`) and close. Accepted speeds: `?speed=0.5`, `?speed=1`,

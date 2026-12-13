@@ -33,7 +33,8 @@ deterministic, pass a second dataset directory:
 
 See ``tools/README.md`` for the full procedure, pass criteria, and notes on
 expected non-failures (for example, duplicate records). No third-party Python
-packages are required; standard library only.
+packages are required; standard library only (zstd-compressed raw runs,
+ticket 18, use the stdlib ``compression.zstd`` module, Python 3.14+).
 
 Exit status
 -----------
@@ -144,9 +145,43 @@ def clamp_unit(value: float) -> float:
 
 
 def read_jsonl(path: str) -> List[Dict[str, Any]]:
-    """Read a JSONL file, ignoring blank lines."""
+    """Read a plain JSONL file, ignoring blank lines."""
     with open(path, encoding="utf-8") as handle:
         return [json.loads(line) for line in handle if line.strip()]
+
+
+def zstd_available() -> bool:
+    """Whether stdlib ``compression.zstd`` can be imported on this Python."""
+    try:
+        import compression.zstd  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def read_raw_jsonl(path: str) -> List[Dict[str, Any]]:
+    """Read a raw collector file: plain ``.jsonl`` or zstd ``.jsonl.zst``.
+
+    Ticket 18 made the collector write ``.jsonl.zst``; this audit is a
+    production reader of the raw corpus, so it decompresses by extension
+    (stdlib ``compression.zstd`` only, no third-party packages).
+    Keep in sync with the collector writer constants in
+    ``crates/bot/src/bin/collect.rs`` (``COMPRESSION_EXTENSION``) and the
+    Rust readers in ``crates/ml/src/dataset/raw_io.rs`` /
+    ``crates/server/src/replay.rs`` (ticket 18 round-1 item 13f).
+    """
+    if path.endswith(".zst"):
+        try:
+            from compression.zstd import open as zstd_open
+        except ImportError as exc:
+            raise RuntimeError(
+                "reading .jsonl.zst raw files requires Python 3.14+ "
+                "(stdlib compression.zstd); use a newer Python or audit a "
+                "decompressed copy"
+            ) from exc
+        with zstd_open(path, "rt", encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+    return read_jsonl(path)
 
 
 # ---------------------------------------------------------------------------
@@ -160,8 +195,19 @@ def audit_raw(raw_dir: str, audit: Audit) -> Tuple[Dict[Tuple[str, int], Dict[st
     Returns a map from ``(game_id, state_version)`` to the encoded
     ``observation_before`` view, plus the set of game IDs seen.
     """
-    files = sorted(glob.glob(os.path.join(raw_dir, "*.jsonl")))
-    audit.check(bool(files), f"no raw *.jsonl files under {raw_dir}")
+    files = sorted(
+        glob.glob(os.path.join(raw_dir, "*.jsonl"))
+        + glob.glob(os.path.join(raw_dir, "*.jsonl.zst"))
+    )
+    # One file per logical game (ticket 18 round-1 item 9, mirrored here so
+    # a plain+zstd twin does not inflate the manifest game count): strip a
+    # trailing .zst for grouping, plain sorts first and wins.
+    logical: Dict[str, str] = {}
+    for path in files:
+        key = path[: -len(".zst")] if path.endswith(".zst") else path
+        logical.setdefault(key, path)
+    files = sorted(logical.values())
+    audit.check(bool(files), f"no raw *.jsonl[.zst] files under {raw_dir}")
 
     raw_manifest: Dict[str, Any] = {}
     manifest_path = os.path.join(raw_dir, "manifest.json")
@@ -171,6 +217,25 @@ def audit_raw(raw_dir: str, audit: Audit) -> Tuple[Dict[Tuple[str, int], Dict[st
     else:
         audit.note(f"no {manifest_path}; skipping raw manifest checks")
 
+    # Ticket 18 game_summaries cross-check (round-1 item 13e): when the
+    # collector manifest carries them, each summary must match the terminal
+    # record recomputed from the raw file below. Absent on legacy manifests.
+    summaries_by_index: Dict[int, Dict[str, Any]] = {}
+    raw_summaries = raw_manifest.get("game_summaries")
+    if isinstance(raw_summaries, list) and raw_summaries:
+        manifest_games = raw_manifest.get("games")
+        if isinstance(manifest_games, int):
+            audit.check(
+                len(raw_summaries) <= manifest_games,
+                f"manifest game_summaries={len(raw_summaries)} exceeds "
+                f"manifest games={manifest_games}",
+            )
+        for summary in raw_summaries:
+            if isinstance(summary, dict) and isinstance(summary.get("index"), int):
+                summaries_by_index.setdefault(summary["index"], summary)
+            else:
+                audit.check(False, "manifest game_summaries: entry without integer index")
+
     states: Dict[Tuple[str, int], Dict[str, Any]] = {}
     game_ids: Set[str] = set()
     transitions = 0
@@ -179,7 +244,11 @@ def audit_raw(raw_dir: str, audit: Audit) -> Tuple[Dict[Tuple[str, int], Dict[st
     game_end_count = 0
 
     for path in files:
-        records = read_jsonl(path)
+        try:
+            records = read_raw_jsonl(path)
+        except Exception as exc:  # decode/parse failure is an audit failure
+            audit.check(False, f"{path}: cannot read raw file: {exc}")
+            continue
         audit.check(bool(records), f"{path}: empty file")
         transition_records = [r for r in records if r.get("kind") == "transition"]
         end_records = [r for r in records if r.get("kind") == "game_end"]
@@ -203,6 +272,44 @@ def audit_raw(raw_dir: str, audit: Audit) -> Tuple[Dict[Tuple[str, int], Dict[st
             if target is not None:
                 audit.check(bool(scores) and max(scores.values()) >= target,
                             f"{path}: no score reached target_score {target}")
+
+        if summaries_by_index and len(end_records) == 1:
+            stem = os.path.basename(path)
+            for suffix in (".jsonl.zst", ".jsonl"):
+                if stem.endswith(suffix):
+                    stem = stem[: -len(suffix)]
+                    break
+            try:
+                summary_index = int(stem.rsplit("-", 1)[-1])
+            except ValueError:
+                summary_index = None
+            if summary_index is not None:
+                summary = summaries_by_index.get(summary_index)
+                audit.check(
+                    summary is not None,
+                    f"{path}: manifest game_summaries has no entry for index {summary_index}",
+                )
+                if summary is not None:
+                    end = end_records[0]
+                    expected_steps = max(
+                        (r["step"] for r in transition_records if isinstance(r.get("step"), int)),
+                        default=None,
+                    )
+                    audit.check(summary.get("file") == os.path.basename(path),
+                                f"{path}: game_summary file {summary.get('file')!r} "
+                                f"!= {os.path.basename(path)!r}")
+                    audit.check(summary.get("records") == len(records),
+                                f"{path}: game_summary records {summary.get('records')} "
+                                f"!= {len(records)}")
+                    audit.check(summary.get("steps") == expected_steps,
+                                f"{path}: game_summary steps {summary.get('steps')} "
+                                f"!= {expected_steps}")
+                    audit.check(summary.get("scores") == end.get("scores"),
+                                f"{path}: game_summary scores differ from game_end scores")
+                    audit.check(summary.get("winners") == end.get("winners"),
+                                f"{path}: game_summary winners differ from game_end winners")
+                    audit.check(summary.get("blitzer") == end.get("blitzer"),
+                                f"{path}: game_summary blitzer differs from game_end blitzer")
 
         record_ids = {r.get("game_id") for r in records}
         audit.check(len(record_ids) == 1, f"{path}: records do not share one game_id")
@@ -584,6 +691,20 @@ def main(argv: Optional[List[str]] = None) -> int:
              "silently disable the audit.",
     )
     args = parser.parse_args(argv)
+
+    # Preflight (ticket 18 round-1 item 6): if the raw run contains .zst
+    # files but this Python lacks stdlib compression.zstd, fail ONCE with a
+    # clear message (exit 2) instead of a per-file cascade.
+    if glob.glob(os.path.join(args.raw, "*.jsonl.zst")) and not zstd_available():
+        print(
+            "error: raw run contains .jsonl.zst files but stdlib "
+            "compression.zstd is unavailable on this Python; auditing "
+            "compressed runs requires CPython 3.14+ with the optional "
+            "compression.zstd module (plain .jsonl runs audit on any "
+            "Python 3). Use a newer Python or audit a decompressed copy.",
+            file=sys.stderr,
+        )
+        return 2
 
     audit = Audit(known_damage=set(args.known_damage))
     try:

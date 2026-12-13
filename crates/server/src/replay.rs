@@ -23,12 +23,27 @@ use crate::{
     game::{rfc3339_now, ActivityEvent, ActivityPlayer},
 };
 
+/// Ceiling on a replay game's *decompressed* size (ticket 18): for plain
+/// `.jsonl` that equals the on-disk size (checked from metadata); for
+/// `.jsonl.zst` the decoded stream is capped while reading, so a small
+/// compressed file cannot expand without bound.
 const MAX_REPLAY_BYTES: u64 = 128 * 1024 * 1024;
-/// Conservative ceiling for manifest reads, independent of the game count cap.
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const TAIL_BYTES: u64 = 64 * 1024;
 /// Conservative ceiling for a manifest-controlled game count.
 const MAX_GAMES_PER_RUN: u32 = 10_000;
+/// Per-game manifest budget for the derived manifest cap below. A compact
+/// ticket-18 game summary (file name, four scores, winners, counts) is well
+/// under 1 KiB; 2 KiB/game is generous headroom over the collector's compact
+/// (non-pretty) manifest writing.
+const MAX_MANIFEST_BYTES_PER_GAME: u64 = 2_048;
+/// Fixed manifest overhead (seed/games/compression/settings) in the cap.
+const MAX_MANIFEST_BASE_BYTES: u64 = 64 * 1024;
+/// Manifest-read ceiling derived from the game cap (ticket 18 round-1
+/// item 5): a summaries-bearing manifest for `MAX_GAMES_PER_RUN` games must
+/// fit, while the bound stays hostile-manifest-safe (~20 MiB at the cap).
+/// The read itself is bounded by this value (see `read_manifest`).
+const MAX_MANIFEST_BYTES: u64 =
+    MAX_MANIFEST_BASE_BYTES + MAX_GAMES_PER_RUN as u64 * MAX_MANIFEST_BYTES_PER_GAME;
 /// Total tail bytes one game listing may read across all games.
 const MAX_LISTING_TAIL_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -36,6 +51,45 @@ const MAX_LISTING_TAIL_BYTES: u64 = 64 * 1024 * 1024;
 struct Manifest {
     seed: u64,
     games: u32,
+    /// Compression recorded by ticket-18 collectors; absent on legacy runs.
+    #[serde(default)]
+    compression: Option<ManifestCompression>,
+    /// Per-game end summaries recorded by ticket-18 collectors, so listing
+    /// never has to open (let alone tail-seek) a compressed game file.
+    /// Absent/empty on legacy runs, which keep the tail-read fallback.
+    #[serde(default)]
+    game_summaries: Vec<GameSummary>,
+}
+
+/// Ticket-18 collector compression provenance (`manifest.json` field).
+/// Informational except `extension`, which orders file-format candidates.
+#[derive(Debug, Deserialize)]
+struct ManifestCompression {
+    #[allow(dead_code)]
+    format: String,
+    extension: String,
+    #[allow(dead_code)]
+    level: Option<i32>,
+}
+
+/// One per-game end summary in a ticket-18 collector manifest. Mirrors the
+/// collector's `game_end` record fields plus the record/step counts.
+#[derive(Debug, Clone, Deserialize)]
+struct GameSummary {
+    index: u32,
+    file: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    records: Option<u64>,
+    #[serde(default)]
+    steps: Option<u64>,
+    #[serde(default)]
+    scores: Vec<PlayerScoreView>,
+    #[serde(default)]
+    winners: Vec<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    blitzer: Option<String>,
 }
 
 /// Distinguishes a missing/unreadable manifest from a manifest whose declared
@@ -119,14 +173,15 @@ pub struct RunListing {
 pub struct GameListing {
     /// Zero-based collector game index.
     pub index: u32,
-    /// JSONL file name inside the run directory.
+    /// Game file name inside the run directory (`.jsonl` or `.jsonl.zst`).
     pub file: String,
-    /// Size of the JSONL file in bytes.
+    /// On-disk size of the game file in bytes (compressed size for `.zst`).
     pub size: u64,
-    /// Highest transition step found in the file's 64 KiB tail, when present.
+    /// Highest transition step: from the manifest summary (ticket 18) when
+    /// present, else the file's 64 KiB tail for legacy plain runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u64>,
-    /// Winner names found in the file's 64 KiB tail, when present.
+    /// Winner names from the manifest summary or the file's 64 KiB tail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub winner: Option<String>,
 }
@@ -171,6 +226,83 @@ pub struct ReplayData {
     /// should be streamed; emitting this field as well would duplicate the end
     /// event.
     pub game_end: Option<ActivityEvent>,
+}
+
+/// Whether `path` is a zstd-compressed collector game file (`.jsonl.zst`).
+/// Keep in sync with collect.rs `COMPRESSION_EXTENSION`, ml `raw_io.rs`,
+/// and `tools/audit_dataset.py` (ticket 18 round-1 item 13f).
+fn is_zstd_game_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".jsonl.zst"))
+}
+
+/// Whether `name` is a plain file name (single normal component, no
+/// separators/absolute/dot segments), mirroring `validate_run_name`'s rule.
+/// Manifest-supplied summary file names must pass this before being joined
+/// onto a run directory or echoed as a listing file (round-1 item 12a).
+fn is_plain_file_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+/// Candidate file names for game `index` in preference order: the manifest
+/// summary's recorded name first (only when it is a plain file name), then
+/// the extension the manifest declares (ticket-18 collectors declare
+/// `.jsonl.zst` — keep this spelling in sync with collect.rs/raw_io.rs),
+/// then the other form. Legacy manifests declare neither, so plain `.jsonl`
+/// stays first and a stray `.jsonl.zst` still resolves as a fallback.
+fn game_file_candidates(
+    manifest: &Manifest,
+    index: u32,
+    summary: Option<&GameSummary>,
+) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push = |name: String| {
+        if !candidates.contains(&name) {
+            candidates.push(name);
+        }
+    };
+    if let Some(summary) = summary {
+        if is_plain_file_name(&summary.file) {
+            push(summary.file.clone());
+        }
+    }
+    let declared_zstd = manifest
+        .compression
+        .as_ref()
+        .is_some_and(|compression| compression.extension == ".jsonl.zst");
+    let (first, second) = if declared_zstd {
+        (".jsonl.zst", ".jsonl")
+    } else {
+        (".jsonl", ".jsonl.zst")
+    };
+    push(format!("{}-{index}{first}", manifest.seed));
+    push(format!("{}-{index}{second}", manifest.seed));
+    candidates
+}
+
+/// Display winner for a manifest summary, mirroring the tail reader's
+/// game-end mapping (winner player ids → score names, joined with `, `).
+fn summary_winner(summary: &GameSummary) -> Option<String> {
+    if summary.winners.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = summary
+        .winners
+        .iter()
+        .map(|id| {
+            summary
+                .scores
+                .iter()
+                .find(|score| score.player_id == *id)
+                .map_or_else(|| id.clone(), |score| score.name.clone())
+        })
+        .collect();
+    Some(names.join(", "))
 }
 
 /// Discovers and resolves collector runs beneath a configured root.
@@ -265,22 +397,54 @@ impl ReplayCatalog {
         mut tail_budget: u64,
     ) -> Result<Vec<GameListing>, ApiError> {
         let (run_dir, manifest) = self.read_run(run)?;
+        // Build the summary lookup once per run (round-1 item 13a); on
+        // duplicate indices the first summary wins, matching the old `find`.
+        let mut summary_by_index: std::collections::HashMap<u32, &GameSummary> =
+            std::collections::HashMap::new();
+        for summary in &manifest.game_summaries {
+            summary_by_index.entry(summary.index).or_insert(summary);
+        }
         let mut games = Vec::new();
         for index in 0..manifest.games {
-            let file = format!("{}-{index}.jsonl", manifest.seed);
-            let path = run_dir.join(&file);
-            let confined = self.confine(&path);
-            let size = confined
-                .as_ref()
-                .ok()
-                .and_then(|path| fs::metadata(path).ok())
-                .map_or(0, |metadata| metadata.len());
-            // The 0..manifest.games contract still holds after the budget is
-            // spent; those entries simply omit best-effort tail fields.
-            let tail = if tail_budget > 0 {
-                let tail = confined
+            let summary = summary_by_index.get(&index).copied();
+            let candidates = game_file_candidates(&manifest, index, summary);
+            // First candidate that exists under the root wins; listing only
+            // stats it (never opens a compressed game file, ticket 18). When
+            // none exists the preferred candidate name is reported with
+            // size 0, preserving the legacy missing-file listing shape.
+            let mut file = candidates[0].clone();
+            let mut size = 0u64;
+            let mut resolved: Option<PathBuf> = None;
+            for candidate in &candidates {
+                if let Ok(path) = self.confine(&run_dir.join(candidate)) {
+                    if let Ok(metadata) = fs::metadata(&path) {
+                        if metadata.is_file() {
+                            file = candidate.clone();
+                            size = metadata.len();
+                            resolved = Some(path);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Summary first: steps/winner come from the manifest and consume
+            // no tail budget. Legacy plain files fall back to the bounded
+            // tail read below; compressed files without a summary cannot be
+            // tail-sought, so they simply omit the best-effort fields (the
+            // 0..manifest.games contract still holds, as when the budget is
+            // spent).
+            let tail = if let Some(summary) = summary {
+                TailInfo {
+                    steps: summary.steps,
+                    winner: summary_winner(summary),
+                }
+            } else if tail_budget > 0
+                && resolved
                     .as_ref()
-                    .ok()
+                    .is_some_and(|path| !is_zstd_game_path(path))
+            {
+                let tail = resolved
+                    .as_ref()
                     .and_then(|path| read_tail(path).ok())
                     .unwrap_or_default();
                 tail_budget = tail_budget.saturating_sub(size.min(TAIL_BYTES));
@@ -307,14 +471,26 @@ impl ReplayCatalog {
                 "replay game {index} is not in run {run:?}"
             )));
         }
-        let path = run_dir.join(format!("{}-{index}.jsonl", manifest.seed));
-        let path = self.confine(&path)?;
-        if !path.is_file() {
-            return Err(ApiError::replay_not_found(format!(
-                "replay game {index} is missing from run {run:?}"
-            )));
+        // Try candidates in preference order (summary name, declared
+        // extension, other extension). A candidate that exists but cannot
+        // be confined keeps its error (e.g. a symlink escaping the root);
+        // a simply-absent candidate falls through to the next form.
+        let summary = manifest
+            .game_summaries
+            .iter()
+            .find(|summary| summary.index == index);
+        for candidate in game_file_candidates(&manifest, index, summary) {
+            let path = run_dir.join(&candidate);
+            match self.confine(&path) {
+                Ok(confined) if confined.is_file() => return Ok(confined),
+                Ok(_) => {}
+                Err(error) if path.symlink_metadata().is_ok() => return Err(error),
+                Err(_) => {}
+            }
         }
-        Ok(path)
+        Err(ApiError::replay_not_found(format!(
+            "replay game {index} is missing from run {run:?}"
+        )))
     }
 
     /// Parses a resolved game on a blocking worker thread.
@@ -380,6 +556,16 @@ fn validate_manifest(manifest: &Manifest) -> Result<(), ApiError> {
             "run manifest declares more than {MAX_GAMES_PER_RUN} games"
         )));
     }
+    if manifest.game_summaries.len() > manifest.games as usize {
+        tracing::warn!(
+            games = manifest.games,
+            summaries = manifest.game_summaries.len(),
+            "replay manifest declares more game summaries than games"
+        );
+        return Err(ApiError::replay_invalid(
+            "run manifest declares more game summaries than games",
+        ));
+    }
     Ok(())
 }
 
@@ -410,7 +596,13 @@ fn join_error(context: &str, error: JoinError) -> ApiError {
 }
 
 fn read_manifest(run_dir: &Path) -> Result<Manifest, ManifestError> {
-    let bytes = fs::read(run_dir.join("manifest.json")).map_err(|_| ManifestError::Unavailable)?;
+    // Bounded read: never pull more than the (derived) cap + 1 into memory,
+    // even for a hostile oversized manifest file.
+    let file = File::open(run_dir.join("manifest.json")).map_err(|_| ManifestError::Unavailable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ManifestError::Unavailable)?;
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         tracing::warn!(
             bytes = bytes.len(),
@@ -473,24 +665,68 @@ fn read_tail(path: &Path) -> Result<TailInfo, std::io::Error> {
 }
 
 fn parse_game_file(path: PathBuf) -> Result<ReplayData, ApiError> {
+    parse_game_file_with_limit(path, MAX_REPLAY_BYTES)
+}
+
+fn parse_game_file_with_limit(
+    path: PathBuf,
+    max_decompressed_bytes: u64,
+) -> Result<ReplayData, ApiError> {
     let metadata = fs::metadata(&path).map_err(|error| {
         tracing::warn!(path = %path.display(), %error, "replay file is unavailable");
         ApiError::replay_not_found("replay file is unavailable")
     })?;
-    if metadata.len() > MAX_REPLAY_BYTES {
+    let compressed = is_zstd_game_path(&path);
+    // Plain files: decompressed size == on-disk size, so the metadata check
+    // rejects oversized files without reading them. Compressed files: the
+    // on-disk size says nothing about the expansion, so the cap is enforced
+    // on the decoded stream below instead.
+    if !compressed && metadata.len() > max_decompressed_bytes {
         return Err(ApiError::replay_invalid(format!(
             "replay file exceeds the {} byte limit",
-            MAX_REPLAY_BYTES
+            max_decompressed_bytes
         )));
     }
-    let bytes = fs::read(&path).map_err(|error| {
+    // Stage the open separately from decoder construction (round-1 item
+    // 12b): OS-level open failures are not-found for both forms; only
+    // decoder-stage failures earn the zstd-format message.
+    let file = File::open(&path).map_err(|error| {
         tracing::warn!(path = %path.display(), %error, "replay file could not be read");
         ApiError::replay_not_found("replay file could not be read")
     })?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|error| ApiError::replay_invalid(format!("replay file is not UTF-8: {error}")))?;
+    let reader: Box<dyn Read + Send> = if compressed {
+        Box::new(zstd::stream::read::Decoder::new(file).map_err(|error| {
+            tracing::warn!(path = %path.display(), %error, "replay file could not be read");
+            ApiError::replay_invalid(format!("replay file is not a valid zstd stream: {error}"))
+        })?)
+    } else {
+        Box::new(file)
+    };
+    let mut bytes = Vec::new();
+    reader
+        .take(max_decompressed_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            tracing::warn!(path = %path.display(), %error, "replay file could not be read");
+            if compressed {
+                ApiError::replay_invalid(format!(
+                    "replay file could not be decompressed as zstd: {error}"
+                ))
+            } else {
+                ApiError::replay_not_found("replay file could not be read")
+            }
+        })?;
+    if bytes.len() as u64 > max_decompressed_bytes {
+        return Err(ApiError::replay_invalid(format!(
+            "replay file exceeds the {} byte limit",
+            max_decompressed_bytes
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|error| {
+        ApiError::replay_invalid(format!("replay file is not UTF-8: {}", error.utf8_error()))
+    })?;
 
-    let records = parse_records(text)?;
+    let records = parse_records(&text)?;
     let terminal_blitzer = records.iter().rev().find_map(|record| match record {
         ReplayRecord::GameEnd(end) => end.blitzer.clone(),
         _ => None,
@@ -777,6 +1013,20 @@ mod tests {
                 fs::create_dir_all(parent).expect("create parent directory");
             }
             fs::write(path, contents).expect("write test file");
+        }
+
+        fn write_zst(&self, relative: &str, contents: &str) {
+            use std::io::Write as _;
+            let path = self.path.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("create parent directory");
+            }
+            let file = fs::File::create(&path).expect("create zst test file");
+            let mut encoder = zstd::stream::write::Encoder::new(file, 3).expect("zst encoder");
+            encoder
+                .write_all(contents.as_bytes())
+                .expect("write zst fixture");
+            encoder.finish().expect("finish zst fixture");
         }
 
         fn catalog(&self) -> ReplayCatalog {
@@ -1559,5 +1809,345 @@ mod tests {
 
         assert_eq!(data.frames.len(), 1);
         assert_eq!(data.frames[0].event.kind, "action");
+    }
+
+    fn compressed_manifest(seed: u64, games: u32, summaries: Option<Value>) -> String {
+        let mut value = json!({
+            "seed": seed,
+            "games": games,
+            "players": 2,
+            "target_score": 75,
+            "compression": {"format": "zstd", "extension": ".jsonl.zst", "level": 10},
+        });
+        if let Some(summaries) = summaries {
+            value["game_summaries"] = summaries;
+        }
+        value.to_string()
+    }
+
+    fn frame_key(data: &ReplayData) -> Vec<(u64, String, String, u64)> {
+        data.frames
+            .iter()
+            .map(|frame| {
+                (
+                    frame.seq,
+                    frame.event.kind.clone(),
+                    frame.event.summary.clone(),
+                    frame.state_version,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn parse_compressed_game_file_matches_plain() {
+        let root = TempRoot::new();
+        let plain = write_game(
+            &root,
+            &[
+                transition(true, "in_progress", 0, 4),
+                transition(true, "in_progress", 5, 4),
+            ],
+        );
+        let contents = fs::read_to_string(&plain).expect("read plain fixture");
+        root.write_zst("demo/42-0.jsonl.zst", &contents);
+
+        let plain_data = parse_game_file(plain).expect("plain replay should parse");
+        let zst_data = parse_game_file(root.path.join("demo/42-0.jsonl.zst"))
+            .expect("compressed replay should parse");
+
+        assert_eq!(*zst_data.snapshot, *plain_data.snapshot);
+        assert_eq!(frame_key(&zst_data), frame_key(&plain_data));
+        assert_eq!(
+            zst_data.game_end.as_ref().map(|event| event.kind.as_str()),
+            plain_data
+                .game_end
+                .as_ref()
+                .map(|event| event.kind.as_str())
+        );
+    }
+
+    #[test]
+    fn list_games_uses_manifest_summaries_for_compressed_run() {
+        let root = TempRoot::new();
+        let summaries = json!([
+            {
+                "index": 0,
+                "file": "7-0.jsonl.zst",
+                "records": 6,
+                "steps": 4,
+                "scores": [{"player_id": "p1", "name": "Alice", "score": 75, "round_score": 75}],
+                "winners": ["p1"],
+                "blitzer": "p1",
+            },
+            {
+                "index": 1,
+                "file": "7-1.jsonl.zst",
+                "records": 11,
+                "steps": 9,
+                "scores": [{"player_id": "p2", "name": "Twin", "score": 80, "round_score": 80}],
+                "winners": ["p2"],
+                "blitzer": null,
+            },
+        ]);
+        root.write(
+            "demo/manifest.json",
+            &compressed_manifest(7, 2, Some(summaries)),
+        );
+        // Garbage bytes prove listing never opens/decodes the game file.
+        root.write("demo/7-0.jsonl.zst", "not a zstd stream");
+        // 7-1.zst is absent entirely; its summary still lists.
+
+        let games = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect("games should load");
+
+        assert_eq!(games[0].file, "7-0.jsonl.zst");
+        assert_eq!(games[0].size, "not a zstd stream".len() as u64);
+        assert_eq!(games[0].steps, Some(4));
+        assert_eq!(games[0].winner.as_deref(), Some("Alice"));
+        assert_eq!(games[1].file, "7-1.jsonl.zst");
+        assert_eq!(games[1].size, 0);
+        assert_eq!(games[1].steps, Some(9));
+        assert_eq!(games[1].winner.as_deref(), Some("Twin"));
+    }
+
+    #[test]
+    fn compressed_listing_without_summaries_omits_tail_fields() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &compressed_manifest(7, 1, None));
+        let step = json!({"kind": "transition", "step": 4}).to_string();
+        let end = json!({
+            "kind": "game_end",
+            "winners": ["p1"],
+            "scores": [{"player_id": "p1", "name": "Alice", "score": 75, "round_score": 75}],
+        })
+        .to_string();
+        let contents = format!("{step}\n{end}\n");
+        root.write_zst("demo/7-0.jsonl.zst", &contents);
+        let size = fs::metadata(root.path.join("demo/7-0.jsonl.zst"))
+            .expect("zst metadata")
+            .len();
+
+        let games = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect("games should load");
+
+        assert_eq!(games[0].file, "7-0.jsonl.zst");
+        assert_eq!(games[0].size, size);
+        assert_eq!(
+            games[0].steps, None,
+            "compressed files cannot be tail-sought"
+        );
+        assert_eq!(games[0].winner, None);
+    }
+
+    #[test]
+    fn resolve_game_prefers_declared_extension_and_falls_back() {
+        let root = TempRoot::new();
+        root.write("demo/manifest.json", &compressed_manifest(42, 1, None));
+        root.write("demo/42-0.jsonl", "{}\n");
+        root.write_zst("demo/42-0.jsonl.zst", "{}\n");
+
+        let resolved = root
+            .catalog()
+            .resolve_game("demo", 0)
+            .expect("declared zstd game should resolve");
+        assert_eq!(
+            resolved,
+            root.path
+                .join("demo")
+                .join("42-0.jsonl.zst")
+                .canonicalize()
+                .expect("canonical file")
+        );
+
+        // Legacy manifest (no compression field) with only a .zst file on disk.
+        let legacy = TempRoot::new();
+        legacy.write("demo/manifest.json", &manifest(42, 1));
+        legacy.write_zst("demo/42-0.jsonl.zst", "{}\n");
+        let resolved = legacy
+            .catalog()
+            .resolve_game("demo", 0)
+            .expect("legacy manifest should fall back to the .zst file");
+        assert_eq!(
+            resolved,
+            legacy
+                .path
+                .join("demo")
+                .join("42-0.jsonl.zst")
+                .canonicalize()
+                .expect("canonical file")
+        );
+    }
+
+    #[tokio::test]
+    async fn corrupt_compressed_game_file_is_replay_invalid() {
+        let root = TempRoot::new();
+        root.write("demo/42-0.jsonl.zst", "not a zstd stream\n");
+
+        let status_code = status(
+            parse_game_file(root.path.join("demo/42-0.jsonl.zst"))
+                .expect_err("corrupt zstd should fail"),
+        );
+        let message = error_message(
+            parse_game_file(root.path.join("demo/42-0.jsonl.zst"))
+                .expect_err("corrupt zstd should fail"),
+        )
+        .await;
+
+        assert_eq!(status_code, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            message.contains("zstd"),
+            "corrupt-zstd error must name the format, got: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn decompressed_size_guard_rejects_oversized_zstd() {
+        let root = TempRoot::new();
+        // Tiny on disk, far over a small decompressed limit once decoded.
+        root.write_zst("demo/42-0.jsonl.zst", &"x".repeat(4096));
+
+        let status_code = status(
+            parse_game_file_with_limit(root.path.join("demo/42-0.jsonl.zst"), 16)
+                .expect_err("oversized decompressed stream should fail"),
+        );
+        let message = error_message(
+            parse_game_file_with_limit(root.path.join("demo/42-0.jsonl.zst"), 16)
+                .expect_err("oversized decompressed stream should fail"),
+        )
+        .await;
+
+        assert_eq!(status_code, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            message.contains("byte limit"),
+            "oversized error must name the byte limit, got: {message}"
+        );
+        assert!(
+            message.contains("decompressed") || message.contains("exceeds"),
+            "oversized error must describe the decompressed cap, got: {message}"
+        );
+    }
+
+    /// Round-1 item 5 boundary: a summaries-bearing manifest larger than the
+    /// old fixed 1 MiB cap must still list (game cap is the coherent bound).
+    #[test]
+    fn summaries_manifest_over_old_cap_still_lists() {
+        let root = TempRoot::new();
+        let games = 4_000u32;
+        let score = |id: &str, name: &str| json!({"player_id": id, "name": name, "score": 75, "round_score": 75});
+        let summaries: Vec<Value> = (0..games)
+            .map(|index| {
+                json!({
+                    "index": index,
+                    "file": format!("7-{index}.jsonl.zst"),
+                    "records": 12,
+                    "steps": 10,
+                    "scores": [
+                        score("p1", "Alice"),
+                        score("p2", "Twin"),
+                        score("p3", "Carol"),
+                        score("p4", "Dave"),
+                    ],
+                    "winners": ["p1"],
+                    "blitzer": "p1",
+                })
+            })
+            .collect();
+        let text = compressed_manifest(7, games, Some(Value::Array(summaries)));
+        assert!(
+            text.len() as u64 > 1024 * 1024,
+            "fixture manifest must exceed the old 1 MiB cap, got {} bytes",
+            text.len()
+        );
+        root.write("demo/manifest.json", &text);
+
+        let games_listed = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect("summaries manifest over the old cap should list");
+        assert_eq!(games_listed.len(), games as usize);
+        assert_eq!(games_listed[0].winner.as_deref(), Some("Alice"));
+        assert_eq!(games_listed[0].steps, Some(10));
+        assert_eq!(
+            games_listed[games as usize - 1].file,
+            format!("7-{}.jsonl.zst", games - 1)
+        );
+    }
+
+    /// Round-1 item 5: more summaries than declared games is invalid.
+    #[test]
+    fn summaries_longer_than_games_is_rejected() {
+        let root = TempRoot::new();
+        let summaries = json!([
+            {"index": 0, "file": "7-0.jsonl.zst", "steps": 1, "scores": [], "winners": []},
+            {"index": 1, "file": "7-1.jsonl.zst", "steps": 2, "scores": [], "winners": []},
+        ]);
+        root.write(
+            "demo/manifest.json",
+            &compressed_manifest(7, 1, Some(summaries)),
+        );
+
+        let error = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect_err("summaries longer than games should fail");
+        assert_eq!(status(error), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    /// Round-1 item 12a: a summary `file` with separators/dot segments must
+    /// never resolve (or be echoed as) a path outside the run.
+    #[test]
+    fn traversal_summary_file_does_not_resolve_cross_run() {
+        let root = TempRoot::new();
+        let summaries = json!([
+            {
+                "index": 0,
+                "file": "../other/42-0.jsonl.zst",
+                "records": 2,
+                "steps": 4,
+                "scores": [{"player_id": "p1", "name": "Alice", "score": 75, "round_score": 75}],
+                "winners": ["p1"],
+                "blitzer": "p1",
+            },
+        ]);
+        root.write(
+            "demo/manifest.json",
+            &compressed_manifest(42, 1, Some(summaries)),
+        );
+        root.write_zst("other/42-0.jsonl.zst", "{}\n");
+
+        let error = root
+            .catalog()
+            .resolve_game("demo", 0)
+            .expect_err("traversal summary file must not resolve cross-run");
+        assert_eq!(status(error), StatusCode::NOT_FOUND);
+
+        let games = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect("listing should fall back to canonical names");
+        assert_eq!(games[0].file, "42-0.jsonl.zst");
+        assert_eq!(games[0].size, 0, "the other run's file must not be statted");
+    }
+
+    /// Round-1 item 12b: an OS-level open failure on a `.zst` file is
+    /// not-found, not a zstd-format error.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_zstd_file_is_not_found_not_invalid() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = TempRoot::new();
+        root.write_zst("demo/42-0.jsonl.zst", "{}\n");
+        let path = root.path.join("demo/42-0.jsonl.zst");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))
+            .expect("make game file unreadable");
+
+        let error =
+            parse_game_file(path).expect_err("unreadable zstd file should fail as not-found");
+        assert_eq!(status(error), StatusCode::NOT_FOUND);
     }
 }

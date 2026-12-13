@@ -371,9 +371,12 @@ recorded, accepted or rejected, and rounds restart automatically until a player 
 target score. Only public views and the candidate list are written; hidden cards are never
 serialized.
 
-**Produces:** one `<out>/<seed>-<game_index>.jsonl` per game (for example
-`data/raw/smoke-001/428-0.jsonl`) plus `<out>/manifest.json` holding the collection settings and
-total record count. Each line is a `kind: "transition"` record (game id, seed, round, step,
+**Produces:** one `<out>/<seed>-<game_index>.jsonl.zst` per game since ticket 18
+(zstd-compressed at write time; legacy collections such as the current seed-428
+`smoke-001` corpus are plain `.jsonl`) plus `<out>/manifest.json` holding the collection
+settings, total record count, `compression` (`format`/`extension`/`level`), and per-game
+end summaries (scores/winners/blitzer/record count, used by replay listing). Each decoded
+line is a `kind: "transition"` record (game id, seed, round, step,
 acting player/seat/policy, `observation_before`, labeled `candidates`, `chosen`, `accepted`,
 `observation_after`) or a final `kind: "game_end"` record (finished flag, scores, winners,
 blitzer). Per-game and total counts go to stderr.
@@ -398,7 +401,7 @@ only the decision record and a one-line pointer here.
 
 | Layer | Path | Role | Rules |
 |---|---|---|---|
-| **Archival (ground truth)** | `data/raw/<run>/*.jsonl` | Full `PublicGameView` records + chosen action | Never edited, never re-encoded in place, never replaced by feature vectors. Retained for replay, for policy re-encoding after an encoder change, and for future `feature_schema_version`s. Pinned by the tracked `data/raw/<run>/SHA256SUMS`. |
+| **Archival (ground truth)** | `data/raw/<run>/*.jsonl` / `*.jsonl.zst` | Full `PublicGameView` records + chosen action (zstd bytes since ticket 18; decoded records identical) | Never edited, never re-encoded in place, never replaced by feature vectors. Retained for replay, for policy re-encoding after an encoder change, and for future `feature_schema_version`s. Pinned by the tracked `data/raw/<run>/SHA256SUMS`. |
 | **Derived (training input)** | `data/dataset/<id>/*.jsonl` | Compact schema-v1 records | Rebuildable from raw through `build-dataset` at any time; versioned by `feature_schema_version`; `manifest.json`'s `source_files` records exactly which raw files it came from. Never edited by hand. |
 
 Non-goal: the collector must never emit only encoded feature vectors — a compact record must
@@ -414,9 +417,10 @@ cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
 **Regeneration workflow (canonical form):** the command above is the *only* documented way
 to (re)build `smoke-001` — one repeatable `-i <dir>` per raw corpus, one `-o`, fixed
 `--seed 428` and `--dataset-id`. Re-run it whenever the encoder, compact record format, or
-split RNG changes, then verify with §4.3. Directories are filtered to `*.jsonl` (dotfiles
-such as `.DS_Store`, the collector `manifest.json`, the `SHA256SUMS` pin, and stray notes
-like `<seed>-sample.json` are ignored), so the `-i DIR` form is safe on a real corpus directory.
+split RNG changes, then verify with §4.3. Directories are filtered to `*.jsonl` and
+`*.jsonl.zst` (mixed plain/zstd runs read transparently; dotfiles such as `.DS_Store`, the
+collector `manifest.json`, the `SHA256SUMS` pin, and stray notes like `<seed>-sample.json`
+are ignored), so the `-i DIR` form is safe on a real corpus directory.
 
 Flags: positional `[INPUT]...` **or** repeatable `-i/--input`, required `-o/--out`, `--seed`
 (default 42; the smoke-001 regeneration passes 428 explicitly), `--dataset-id` (optional; pass
@@ -424,9 +428,9 @@ one to avoid `dataset-<seed>` collisions). Output:
 `train.jsonl`, `val.jsonl`, `test.jsonl`, `manifest.json`, split 70/15/15 by whole game.
 
 **Reads:** collector JSONL under each input. Directories are scanned recursively and only
-`*.jsonl` files that are not dotfiles are read as JSONL; individual files may also be passed
-(they go through the same filter). This is the only
-source of samples; no game is replayed or regenerated.
+`*.jsonl` / `*.jsonl.zst` files that are not dotfiles are read (zstd decompressed
+transparently by extension); individual files may also be passed (they go through the same
+filter). This is the only source of samples; no game is replayed or regenerated.
 
 **Does:** validates every transition, re-encodes `observation_before` into the 3745-float
 schema-v1 layout, and writes one compact record per distinct `(game_id, state_version)`.
@@ -508,8 +512,9 @@ a real regression. The current seed-428 smoke-001 corpus needs no such declarati
 audit above should `PASS`. (The superseded seed-42 corpus was the historical case that needed
 `--known-damage raw.manifest.records`.) See `tools/README.md`.
 
-**Reads:** the raw collector directory, the built dataset, and — only with `--rerun` — a second
-dataset built from the same raw input with the same flags and seed.
+**Reads:** the raw collector directory (plain `.jsonl` and `.jsonl.zst` raw files; `.zst`
+needs Python 3.14+ stdlib `compression.zstd`), the built dataset, and — only with `--rerun` —
+a second dataset built from the same raw input with the same flags and seed.
 
 **Does:** recomputes every feature in Python from the raw public views instead of trusting the
 Rust encoders, then compares the result with each stored compact record. It also checks
@@ -1219,7 +1224,8 @@ and recording every public observation, candidate list, action attempt, and fina
 
 **Reads:** nothing. Games are created directly from `GameConfig`; no server or network is used.
 
-**Writes:** `<out>/<seed>-<game_index>.jsonl` per game and `<out>/manifest.json`.
+**Writes:** `<out>/<seed>-<game_index>.jsonl.zst` per game (zstd, ticket 18) and
+`<out>/manifest.json` (settings, record total, `compression`, per-game summaries).
 
 | Option | Value | Default | Meaning |
 |---|---|---|---|
@@ -1250,9 +1256,9 @@ cargo run --release -p dutch-blitz-ml --bin build-dataset -- -i DIR [-i DIR]... 
 **Purpose:** convert collector JSONL into compact, deduplicated, whole-game-split training,
 validation, and test shards.
 
-**Reads:** collector JSONL files. Directories are scanned recursively; only `*.jsonl` files
-that are not dotfiles are read (`.DS_Store`, `manifest.json`, `SHA256SUMS`, and other stray
-files in a corpus directory are ignored).
+**Reads:** collector JSONL files. Directories are scanned recursively; only `*.jsonl` and
+`*.jsonl.zst` files that are not dotfiles are read, decompressed by extension (`.DS_Store`,
+`manifest.json`, `SHA256SUMS`, and other stray files in a corpus directory are ignored).
 
 **Writes:** `train.jsonl`, `val.jsonl`, `test.jsonl`, `manifest.json` under `--out`.
 
@@ -1269,8 +1275,8 @@ files in a corpus directory are ignored).
 **Notes:** duplicate `(game_id, state_version)` records collapse into one sample; unencodable
 records are dropped and counted as `excluded`. Splits are by whole game, never by state.
 The documented regeneration workflow (§4.2) always uses the `-i DIR` form; it is the
-canonical one — a directory input now reads only `*.jsonl`, so corpus-directory junk
-(`.DS_Store`, `SHA256SUMS`, stray notes) cannot abort or pollute a rebuild.
+canonical one — a directory input reads only `*.jsonl`/`*.jsonl.zst`, so corpus-directory
+junk (`.DS_Store`, `SHA256SUMS`, stray notes) cannot abort or pollute a rebuild.
 
 ### 9.3 `train-autoencoder` — representation pretraining
 

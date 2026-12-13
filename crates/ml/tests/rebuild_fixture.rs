@@ -115,3 +115,84 @@ fn fixture_rebuild_matches_expected_bytes() {
         "fixture rebuild skipped games; the committed fixture expects none"
     );
 }
+
+/// Ticket 18 round-1 item 7c: the always-running guard also traverses the
+/// zstd branch. The committed fixture games are compressed in-test into
+/// `.jsonl.zst` twins in a temp dir; the build through the production path
+/// must byte-match the same committed `expected/` shards, with the manifest
+/// equal once `source_files` provenance (temp dir + `.zst` extension) is
+/// normalized to logical basenames.
+#[test]
+fn fixture_rebuild_from_zstd_twins_matches_expected_bytes() {
+    use std::io::Write as _;
+
+    let raw = Path::new(RAW_DIR);
+    let zraw_dir = TempDir::new().expect("temp zstd raw dir");
+    let zraw = zraw_dir.path().join("raw-zstd");
+    fs::create_dir_all(&zraw).expect("create zstd raw dir");
+    let mut entries: Vec<PathBuf> = fs::read_dir(raw)
+        .expect("read fixture raw dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty(), "fixture raw dir must contain games");
+    for entry in &entries {
+        let bytes = fs::read(entry).expect("read fixture game");
+        let name = entry
+            .file_name()
+            .expect("fixture file name")
+            .to_string_lossy();
+        let file = fs::File::create(zraw.join(format!("{name}.zst"))).expect("create twin");
+        let mut encoder = zstd::stream::write::Encoder::new(file, 3).expect("zstd encoder");
+        encoder.write_all(&bytes).expect("compress fixture game");
+        encoder.finish().expect("finish zstd twin");
+    }
+
+    let out = TempDir::new().expect("temp output dir");
+    let report = build_dataset(BuildDatasetConfig {
+        inputs: vec![zraw],
+        output: out.path().to_path_buf(),
+        seed: 42,
+        dataset_id: Some("fixture-001".into()),
+    })
+    .unwrap_or_else(|e| panic!("zstd fixture rebuild through the production path failed: {e}"));
+
+    let expected = expected_dir();
+    for shard in ["train.jsonl", "val.jsonl", "test.jsonl"] {
+        let rebuilt = fs::read(out.path().join(shard))
+            .unwrap_or_else(|e| panic!("read rebuilt {shard}: {e}"));
+        let expected_bytes =
+            fs::read(expected.join(shard)).unwrap_or_else(|e| panic!("read expected {shard}: {e}"));
+        assert_same_bytes(shard, &rebuilt, &expected_bytes);
+    }
+
+    let normalize = |path: &Path| -> serde_json::Value {
+        let text = fs::read_to_string(path).expect("read manifest");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("parse manifest");
+        let sources = value["source_files"]
+            .as_array()
+            .expect("source_files array")
+            .iter()
+            .map(|source| {
+                let name = Path::new(source.as_str().expect("source string"))
+                    .file_name()
+                    .expect("source basename")
+                    .to_string_lossy()
+                    .into_owned();
+                name.strip_suffix(".zst").unwrap_or(&name).to_owned()
+            })
+            .collect::<Vec<_>>();
+        value["source_files"] = serde_json::json!(sources);
+        value
+    };
+    assert_eq!(
+        normalize(&out.path().join("manifest.json")),
+        normalize(&expected.join("manifest.json")),
+        "zstd-twin manifest must match expected once source_files provenance \
+         (temp dir + .zst extension) is normalized"
+    );
+    assert_eq!(report.excluded_records, 0);
+    assert_eq!(report.skipped_games, 0);
+}

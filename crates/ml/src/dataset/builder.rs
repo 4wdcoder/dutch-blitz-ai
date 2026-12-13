@@ -1,6 +1,8 @@
-//! Build a compact dataset from collector JSONL (ticket 06).
+//! Build a compact dataset from collector JSONL (ticket 06; plain
+//! `.jsonl` and zstd `.jsonl.zst` since ticket 18).
 
 use crate::dataset::integrity::{self, IntegrityError};
+use crate::dataset::raw_io::{dedupe_raw_files, is_raw_jsonl, open_raw_jsonl};
 use crate::dataset::split;
 use crate::dataset::store::{write_jsonl, CompactRecord, DatasetManifest};
 use crate::features::snapshot::RawRecord;
@@ -8,6 +10,7 @@ use crate::features::state_encoder::StateEncoder;
 use crate::features::validation;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -40,6 +43,14 @@ pub struct BuildDatasetReport {
 pub enum BuildDatasetError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// A raw input file could not be opened/read/decoded (ticket 18 round-1
+    /// item 10); `path` names the offending file, mirroring `policy.rs`.
+    #[error("io error at {path}: {source}")]
+    IoAt {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("integrity error: {0}")]
@@ -71,8 +82,17 @@ pub fn build_dataset(config: BuildDatasetConfig) -> Result<BuildDatasetReport, B
     let mut dedup: HashSet<(String, u64)> = HashSet::new();
 
     for file in &files {
-        let content = fs::read_to_string(file)?;
-        for line in content.lines() {
+        // Stream decoded lines (plain or zstd by extension). A decompression
+        // or UTF-8 failure aborts the build rather than silently dropping
+        // the tail of a game file; invalid JSON *lines* are still counted
+        // as excluded below.
+        let io_at = |source: std::io::Error| BuildDatasetError::IoAt {
+            path: file.display().to_string(),
+            source,
+        };
+        let reader = BufReader::new(open_raw_jsonl(file).map_err(io_at)?);
+        for line in reader.lines() {
+            let line = line.map_err(io_at)?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -231,25 +251,8 @@ fn collect_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, std::io::Error> {
             files.push(input.clone());
         }
     }
-    files.sort();
-    files.dedup();
-    Ok(files)
-}
-
-/// Whether the builder ingests `path` as collector output: a `*.jsonl` file
-/// that is not a dotfile.
-///
-/// Directory walks use this to skip `.DS_Store`, the tracked `SHA256SUMS` pin,
-/// stray notes such as `<seed>-sample.json`, and any future non-JSONL file in a
-/// corpus directory; explicit file arguments go through the same filter so a
-/// documented `build-dataset -i DIR` invocation cannot ingest something else
-/// (and so a binary file aborts with "no input files" instead of "stream did
-/// not contain valid UTF-8"). See ticket 17, review finding 5.
-fn is_raw_jsonl(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    !name.starts_with('.') && name.ends_with(".jsonl")
+    // Sort + exact dedupe + logical (plain/zstd twin) dedupe, ticket 18 round-1 item 9.
+    Ok(dedupe_raw_files(files))
 }
 
 fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), std::io::Error> {

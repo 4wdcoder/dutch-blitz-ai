@@ -141,10 +141,13 @@ async fn run_listing_skips_manifests_outside_the_limits() {
         "too-many-games/manifest.json",
         r#"{"seed": 8, "games": 10001}"#,
     );
+    // Padding beyond replay's derived manifest cap (64 KiB base + 10,000
+    // games × 2,048 bytes = 20,545,536 bytes; see replay.rs constants).
+    // Keep in sync if that derivation changes.
     let oversized = json!({
         "seed": 9,
         "games": 1,
-        "padding": "x".repeat(1024 * 1024 + 1),
+        "padding": "x".repeat(21 * 1024 * 1024),
     })
     .to_string();
     root.write("too-large/manifest.json", &oversized);
