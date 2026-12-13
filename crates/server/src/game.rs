@@ -222,7 +222,17 @@ struct GameState {
     replaying: bool,
     cumulative_scores: Vec<i32>,
     round_scores: Vec<i32>,
-    stall_epoch: u64,
+    /// Progress epoch: bumped only by accepted round-advancing actions
+    /// (`GameAction::is_round_advancing`: Dutch plays and Post moves) and by
+    /// round starts. Scoring alone — a blitz or stall round end — does not
+    /// bump it; the next round start does. Deal/Recycle churn and rotation
+    /// itself never move it, so they cannot invalidate a scheduled rotation.
+    /// Reset to zero only when a replay snapshot is loaded.
+    progress_epoch: u64,
+    /// The scheduled stall-rotation check, if any: the epoch it was scheduled
+    /// for plus its task. At most one check is pending per slot, so churn
+    /// neither stacks timers nor leaves stale tasks behind.
+    stall_task: Option<(u64, tokio::task::JoinHandle<()>)>,
     stall_rotation_count: u32,
     stall_cycle_length: u32,
     activity_seq: u64,
@@ -231,12 +241,31 @@ struct GameState {
     action_cache: HashMap<Uuid, VecDeque<(String, CachedAction)>>,
 }
 
+/// Default grace period before a stall rotation fires.
+///
+/// Thirty seconds is human-safe: it exceeds paced-bot move intervals
+/// (~2s at 30 APM) and ordinary human deliberation, so rotation does not
+/// fire between intentional moves. Headless collectors opt into shorter
+/// explicit graces via [`GameSlot::new_with_stall_grace`].
+pub const DEFAULT_STALL_GRACE: Duration = Duration::from_secs(30);
+
+/// Why a round ended, for the shared finish-or-round-over handling.
+#[derive(Debug, Clone, Copy)]
+enum RoundEndCause {
+    /// A player emptied their Blitz Pile.
+    Blitz(Uuid),
+    /// The stall cycle completed (or no rotatable Wood can ever recur).
+    Stall,
+}
+
 /// Shared handle to one game's state and start barrier.
 pub struct GameSlot {
     game_id: Uuid,
     config: GameConfig,
     stall_grace: Duration,
     self_ref: std::sync::Mutex<Option<Arc<Self>>>,
+    /// Ensures the missing-self-reference warning fires once per slot.
+    missing_self_ref_warned: std::sync::Once,
     state: RwLock<GameState>,
     start_tx: watch::Sender<StartSignal>,
     activity_tx: broadcast::Sender<ActivityEvent>,
@@ -244,9 +273,10 @@ pub struct GameSlot {
 }
 
 impl GameSlot {
-    /// Creates an empty waiting game with no players.
+    /// Creates an empty waiting game with no players, using the human-safe
+    /// [`DEFAULT_STALL_GRACE`] before stall rotations.
     pub fn new(config: GameConfig) -> Self {
-        Self::new_with_stall_grace(config, Duration::from_millis(1000))
+        Self::new_with_stall_grace(config, DEFAULT_STALL_GRACE)
     }
 
     /// Creates a game slot with an explicit stall grace period.
@@ -267,6 +297,7 @@ impl GameSlot {
             config,
             stall_grace,
             self_ref: std::sync::Mutex::new(None),
+            missing_self_ref_warned: std::sync::Once::new(),
             join_id_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             state: RwLock::new(GameState {
                 phase: GamePhase::Waiting,
@@ -282,7 +313,8 @@ impl GameSlot {
                 replaying: false,
                 cumulative_scores: Vec::new(),
                 round_scores: Vec::new(),
-                stall_epoch: 0,
+                progress_epoch: 0,
+                stall_task: None,
                 stall_rotation_count: 0,
                 stall_cycle_length: 1,
                 activity_seq: 0,
@@ -316,8 +348,18 @@ impl GameSlot {
         self.stall_grace
     }
 
-    fn maybe_schedule_stall(&self, epoch: u64, has_legal: bool) {
-        if has_legal {
+    /// Schedules a stall-rotation check for the current progress epoch.
+    ///
+    /// At most one check is pending: actions that are not round-advancing
+    /// (Deal/Recycle) reuse the pending check instead of invalidating it, and
+    /// a progress event replaces it with a check for the new epoch. No-op
+    /// while replaying or when the slot has no self reference.
+    fn maybe_schedule_stall(&self, state: &mut GameState) {
+        if state.replaying {
+            return;
+        }
+        let epoch = state.progress_epoch;
+        if matches!(state.stall_task, Some((scheduled, _)) if scheduled == epoch) {
             return;
         }
         let Some(slot) = self
@@ -326,192 +368,289 @@ impl GameSlot {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
         else {
+            // Scheduling without a self reference silently disables stall
+            // rotation for this slot. Warn once per slot (not a
+            // debug_assert: `GameSlot::new` without an `Arc` is a supported
+            // shape in tests and embedding, it just cannot rotate).
+            self.missing_self_ref_warned.call_once(|| {
+                tracing::warn!(
+                    game_id = %self.game_id,
+                    "stall scheduling attempted without set_self_ref; stall rotation disabled for this slot"
+                );
+            });
             return;
         };
+        // A check for an older epoch can never fire usefully; drop it so at
+        // most one background task exists per slot.
+        if let Some((_, pending)) = state.stall_task.take() {
+            pending.abort();
+        }
         let grace = self.stall_grace;
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             tokio::time::sleep(grace).await;
-            slot.try_rotate(epoch).await;
+            slot.try_rotate(epoch);
         });
+        state.stall_task = Some((epoch, handle));
     }
 
-    /// Attempts a stall rotation for the given epoch. No-op if the epoch has
-    /// changed or the game is no longer in progress.
-    pub async fn try_rotate(&self, epoch: u64) {
-        let should_schedule_next = {
-            let mut state = self.lock_write();
-            if state.stall_epoch != epoch {
-                return;
+    /// Attempts a stall rotation for the given progress epoch.
+    ///
+    /// Private and synchronous: only the spawned timer in
+    /// `maybe_schedule_stall` (and in-module tests) may call this, and the
+    /// body never awaits after taking the lock, so the gated core below is
+    /// the whole operation. External callers deliberately cannot detach the
+    /// timer and double-rotate by calling this directly.
+    ///
+    /// The check fires only if no round-advancing play has happened since it
+    /// was scheduled (`progress_epoch` still matches); intervening Deal or
+    /// Recycle actions do not invalidate it. On a fire, every Wood Pile
+    /// longer than one card rotates top-to-bottom once; while no play occurs,
+    /// the check reschedules itself so repeated stalls rotate again. Every
+    /// fire ticks the latched cycle count; the round ends as a stall when
+    /// the cycle completes, or earlier when nothing can rotate and no hand
+    /// card can be dealt into a rotatable pile.
+    fn try_rotate(&self, epoch: u64) {
+        let mut state = self.lock_write();
+
+        // This scheduled check is consumed either way. Only clear the slot
+        // when it is still ours: a newer epoch may have replaced it.
+        if matches!(state.stall_task, Some((scheduled, _)) if scheduled == epoch) {
+            state.stall_task = None;
+        }
+
+        if state.progress_epoch != epoch {
+            return;
+        }
+        if state.phase != GamePhase::InProgress {
+            return;
+        }
+        if state.replaying {
+            return;
+        }
+        if state.hidden.is_none() {
+            return;
+        }
+
+        let mut rotated = false;
+        let mut rotated_players: Vec<String> = Vec::new();
+        let mut new_tops: Vec<serde_json::Value> = Vec::new();
+        if let Some(hidden) = state.hidden.as_mut() {
+            for player in &mut hidden.players {
+                if player.wood.len() > 1 {
+                    if let Some(top) = player.wood.pop() {
+                        player.wood.insert(0, top);
+                        rotated = true;
+                        rotated_players.push(player.player_id.clone());
+                    }
+                }
             }
-            if state.phase != GamePhase::InProgress {
-                return;
+            // Capture new public tops after rotation.
+            for pid in &rotated_players {
+                if let Some(p) = hidden.players.iter().find(|p| &p.player_id == pid) {
+                    if let Some(top) = p.wood.last() {
+                        new_tops.push(serde_json::json!({
+                            "player_id": pid,
+                            "top": {
+                                "id": top.id,
+                                "owner": top.owner,
+                                "color": top.color,
+                                "number": top.number,
+                            }
+                        }));
+                    }
+                }
             }
-            let hidden = match state.hidden.as_ref() {
-                Some(h) => h,
-                None => return,
+        }
+
+        if rotated {
+            state.state_version += 1;
+            state.view = build_view(self.game_id, &self.config, &state);
+            state.activity_seq += 1;
+            let player_none: Option<ActivityPlayer> = None;
+            let event = ActivityEvent {
+                seq: state.activity_seq,
+                ts: rfc3339_now(),
+                game_id: self.game_id.to_string(),
+                round: state.round,
+                kind: "stall_rotated".to_owned(),
+                state_version: state.state_version,
+                player: player_none,
+                summary: "Stall rotation".to_owned(),
+                details: serde_json::json!({
+                    "rotated": true,
+                    "players": rotated_players,
+                    "wood_tops": new_tops,
+                }),
             };
-            if has_legal_play(hidden) {
-                return;
+            state.activity.push_back(event.clone());
+            if state.activity.len() > 1024 {
+                state.activity.pop_front();
             }
+            let _ = self.activity_tx.send(event);
+        }
 
-            let mut rotated = false;
-            let mut rotated_players: Vec<String> = Vec::new();
-            let mut new_tops: Vec<serde_json::Value> = Vec::new();
-            if let Some(hidden) = state.hidden.as_mut() {
-                for player in &mut hidden.players {
-                    if player.wood.len() > 1 {
-                        if let Some(top) = player.wood.pop() {
-                            player.wood.insert(0, top);
-                            rotated = true;
-                            rotated_players.push(player.player_id.clone());
-                        }
-                    }
-                }
-                // Capture new public tops after rotation.
-                for pid in &rotated_players {
-                    if let Some(p) = hidden.players.iter().find(|p| &p.player_id == pid) {
-                        if let Some(top) = p.wood.last() {
-                            new_tops.push(serde_json::json!({
-                                "player_id": pid,
-                                "top": {
-                                    "id": top.id,
-                                    "owner": top.owner,
-                                    "color": top.color,
-                                    "number": top.number,
-                                }
-                            }));
-                        }
-                    }
-                }
-            }
+        // Every fire is one tick of the progress epoch's latched rotation
+        // cycle, whether or not a pile actually rotated this time.
+        state.stall_rotation_count += 1;
+        let can_recreate = state
+            .hidden
+            .as_ref()
+            .map(can_recreate_rotatable_wood)
+            .unwrap_or(false);
+        let cycle_complete = state.stall_rotation_count >= state.stall_cycle_length;
+        // Nothing rotated and no undealt hand can be dealt into a rotatable
+        // pile: waiting out the remaining cycle cannot change anything.
+        let terminal_empty = !rotated && !can_recreate;
 
-            if rotated {
-                state.state_version += 1;
-                state.view = build_view(self.game_id, &self.config, &state);
-                state.activity_seq += 1;
-                let player_none: Option<ActivityPlayer> = None;
-                let event = ActivityEvent {
-                    seq: state.activity_seq,
-                    ts: rfc3339_now(),
-                    game_id: self.game_id.to_string(),
-                    round: state.round,
-                    kind: "stall_rotated".to_owned(),
-                    state_version: state.state_version,
-                    player: player_none,
-                    summary: "Stall rotation".to_owned(),
-                    details: serde_json::json!({
-                        "rotated": true,
-                        "players": rotated_players,
-                        "wood_tops": new_tops,
-                    }),
-                };
-                state.activity.push_back(event.clone());
-                if state.activity.len() > 1024 {
-                    state.activity.pop_front();
-                }
-                let _ = self.activity_tx.send(event);
-            }
+        if terminal_empty || cycle_complete {
+            // Full cycle with no play, or terminally nothing left to rotate:
+            // end the round as a stall with no blitzer, scored normally (the
+            // shared helper finishes the game if the target is crossed). No
+            // rotation event was emitted above when nothing rotated.
+            state.state_version += 1;
+            self.end_round_after_scoring(&mut state, RoundEndCause::Stall);
+        } else {
+            // Repeated stall (or an empty-Wood tick hands can still refill):
+            // rotate again after the next grace period.
+            self.maybe_schedule_stall(&mut state);
+        }
+    }
 
-            state.stall_rotation_count += 1;
-
-            let still_stalled = state
-                .hidden
-                .as_ref()
-                .map(|h| !has_legal_play(h))
-                .unwrap_or(false);
-
-            if !still_stalled {
-                false
-            } else if !rotated {
-                // No rotation possible; end the round as a stall.
-                state.state_version += 1;
-                state.phase = GamePhase::RoundOver;
-                state.blitzer = None;
-                score_round(&mut state);
-                state.view = build_view(self.game_id, &self.config, &state);
-                state.activity_seq += 1;
-                let event = ActivityEvent {
-                    seq: state.activity_seq,
-                    ts: rfc3339_now(),
-                    game_id: self.game_id.to_string(),
-                    round: state.round,
-                    kind: "round_stalled".to_owned(),
-                    state_version: state.state_version,
-                    player: None,
-                    summary: "Round stalled".to_owned(),
-                    details: serde_json::json!({ "blitzer": null }),
-                };
-                state.activity.push_back(event.clone());
-                if state.activity.len() > 1024 {
-                    state.activity.pop_front();
-                }
-                let _ = self.activity_tx.send(event);
-
-                tracing::info!(
-                    game_id = %self.game_id,
-                    round = state.round,
-                    blitzer = "null",
-                    round_scores = ?state.round_scores,
-                cumulative_scores = ?state.cumulative_scores,
-                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
-                        tracing::warn!(error = %err, "failed to serialize hidden state for round_end");
-                        String::new()
-                    }),
-                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
-                        tracing::warn!(error = %err, "failed to serialize public view for round_end");
-                        String::new()
-                    }),
-                    "round_end"
-                );
-                false
-            } else if state.stall_rotation_count >= state.stall_cycle_length {
-                state.state_version += 1;
-                state.phase = GamePhase::RoundOver;
-                state.blitzer = None;
-                score_round(&mut state);
-                state.view = build_view(self.game_id, &self.config, &state);
-                state.activity_seq += 1;
-                let event = ActivityEvent {
-                    seq: state.activity_seq,
-                    ts: rfc3339_now(),
-                    game_id: self.game_id.to_string(),
-                    round: state.round,
-                    kind: "round_stalled".to_owned(),
-                    state_version: state.state_version,
-                    player: None,
-                    summary: "Round stalled".to_owned(),
-                    details: serde_json::json!({ "blitzer": null }),
-                };
-                state.activity.push_back(event.clone());
-                if state.activity.len() > 1024 {
-                    state.activity.pop_front();
-                }
-                let _ = self.activity_tx.send(event);
-
-                tracing::info!(
-                    game_id = %self.game_id,
-                    round = state.round,
-                    blitzer = "null",
-                    round_scores = ?state.round_scores,
-                cumulative_scores = ?state.cumulative_scores,
-                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
-                        tracing::warn!(error = %err, "failed to serialize hidden state for round_end");
-                        String::new()
-                    }),
-                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
-                        tracing::warn!(error = %err, "failed to serialize public view for round_end");
-                        String::new()
-                    }),
-                    "round_end"
-                );
-                false
-            } else {
-                true
-            }
+    /// Scores the round and applies the shared finish-or-round-over logic
+    /// for both round-end causes: a Blitz Pile emptied by a play, or a stall.
+    ///
+    /// Scoring is normal in both cases. If any cumulative score reaches the
+    /// target, the game finishes with the highest-scoring qualified players
+    /// as winners (`game_ended`); otherwise the round is over with no
+    /// winners — `round_ended` for a blitz, `round_stalled` for a stall.
+    /// The caller owns `state_version` handling for its transition.
+    fn end_round_after_scoring(&self, state: &mut GameState, cause: RoundEndCause) {
+        score_round(state);
+        let target = self.config.target_score() as i32;
+        let finished = state.cumulative_scores.iter().any(|s| *s >= target);
+        state.blitzer = match cause {
+            RoundEndCause::Blitz(player_id) => Some(player_id),
+            RoundEndCause::Stall => None,
         };
 
-        if should_schedule_next {
-            self.maybe_schedule_stall(epoch, false);
+        if finished {
+            state.phase = GamePhase::Finished;
+            // Qualified players are those who reached the target score.
+            let qualified: Vec<usize> = state
+                .cumulative_scores
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| **s >= target)
+                .map(|(i, _)| i)
+                .collect();
+            let max_score = qualified
+                .iter()
+                .map(|i| state.cumulative_scores[*i])
+                .max()
+                .unwrap_or(0);
+            state.winners = qualified
+                .iter()
+                .filter(|i| state.cumulative_scores.get(**i).copied().unwrap_or(0) == max_score)
+                .map(|i| state.players[*i].player_id)
+                .collect();
+
+            state.view = build_view(self.game_id, &self.config, state);
+
+            state.activity_seq += 1;
+            let winner_ids: Vec<String> = state.winners.iter().map(|id| id.to_string()).collect();
+            let details = match cause {
+                RoundEndCause::Blitz(_) => serde_json::json!({ "winners": winner_ids }),
+                RoundEndCause::Stall => {
+                    serde_json::json!({ "winners": winner_ids, "blitzer": null })
+                }
+            };
+            let event = ActivityEvent {
+                seq: state.activity_seq,
+                ts: rfc3339_now(),
+                game_id: self.game_id.to_string(),
+                round: state.round,
+                kind: "game_ended".to_owned(),
+                state_version: state.state_version,
+                player: None,
+                summary: "Game ended".to_owned(),
+                details,
+            };
+            state.activity.push_back(event.clone());
+            if state.activity.len() > 1024 {
+                state.activity.pop_front();
+            }
+            let _ = self.activity_tx.send(event);
+
+            tracing::info!(
+                game_id = %self.game_id,
+                round = state.round,
+                winners = ?state.winners,
+                round_scores = ?state.round_scores,
+                cumulative_scores = ?state.cumulative_scores,
+                hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
+                    tracing::warn!(error = %err, "failed to serialize hidden state for game_end");
+                    String::new()
+                }),
+                public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
+                    tracing::warn!(error = %err, "failed to serialize public view for game_end");
+                    String::new()
+                }),
+                "game_end"
+            );
+        } else {
+            state.phase = GamePhase::RoundOver;
+            state.winners = Vec::new();
+            state.view = build_view(self.game_id, &self.config, state);
+
+            let (kind, summary, details, blitzer_label) = match cause {
+                RoundEndCause::Blitz(player_id) => (
+                    "round_ended",
+                    "Round ended",
+                    serde_json::json!({ "blitzer": player_id.to_string() }),
+                    player_id.to_string(),
+                ),
+                RoundEndCause::Stall => (
+                    "round_stalled",
+                    "Round stalled",
+                    serde_json::json!({ "blitzer": null }),
+                    "null".to_owned(),
+                ),
+            };
+
+            state.activity_seq += 1;
+            let event = ActivityEvent {
+                seq: state.activity_seq,
+                ts: rfc3339_now(),
+                game_id: self.game_id.to_string(),
+                round: state.round,
+                kind: kind.to_owned(),
+                state_version: state.state_version,
+                player: None,
+                summary: summary.to_owned(),
+                details,
+            };
+            state.activity.push_back(event.clone());
+            if state.activity.len() > 1024 {
+                state.activity.pop_front();
+            }
+            let _ = self.activity_tx.send(event);
+
+            tracing::info!(
+                game_id = %self.game_id,
+                round = state.round,
+                blitzer = %blitzer_label,
+                round_scores = ?state.round_scores,
+                cumulative_scores = ?state.cumulative_scores,
+                hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
+                    tracing::warn!(error = %err, "failed to serialize hidden state for round_end");
+                    String::new()
+                }),
+                public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
+                    tracing::warn!(error = %err, "failed to serialize public view for round_end");
+                    String::new()
+                }),
+                "round_end"
+            );
         }
     }
 
@@ -550,6 +689,11 @@ impl GameSlot {
     #[cfg(debug_assertions)]
     pub fn finish_for_testing(&self) {
         let mut state = self.lock_write();
+        // Mirror replay load's hygiene: a finished game must not leave a
+        // pending stall check that could fire against stale state. Bump the
+        // epoch (invalidating anything already queued) and abort the task.
+        state.progress_epoch = state.progress_epoch.wrapping_add(1);
+        abort_stall_task(&mut state);
         state.phase = GamePhase::Finished;
         state.state_version += 1;
         state.view = build_view(self.game_id, &self.config, &state);
@@ -743,27 +887,13 @@ impl GameSlot {
             state.state_version += 1;
             state.view = build_view(self.game_id, &self.config, &state);
 
-            state.stall_epoch = state.stall_epoch.wrapping_add(1);
-            state.stall_rotation_count = 0;
-            state.stall_cycle_length = {
-                let mut max_wood = 0u32;
-                if let Some(hidden) = state.hidden.as_ref() {
-                    for player in &hidden.players {
-                        max_wood = max_wood.max(player.wood.len() as u32);
-                    }
-                }
-                if max_wood == 0 {
-                    1
-                } else {
-                    max_wood
-                }
-            };
-
-            let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
-            let epoch = state.stall_epoch;
-            if !state.replaying {
-                self.maybe_schedule_stall(epoch, has_legal);
-            }
+            // Deal is not round-advancing progress: it must not bump the
+            // progress epoch or reset the rotation count, so it can neither
+            // invalidate nor suppress a scheduled rotation. It may only
+            // latch-extend this epoch's cycle length, never shrink it.
+            debug_assert!(!action.is_round_advancing());
+            latch_stall_cycle_length(&mut state);
+            self.maybe_schedule_stall(&mut state);
 
             let after_view = Arc::clone(&state.view);
             let after_version = state.state_version;
@@ -811,27 +941,13 @@ impl GameSlot {
             state.state_version += 1;
             state.view = build_view(self.game_id, &self.config, &state);
 
-            state.stall_epoch = state.stall_epoch.wrapping_add(1);
-            state.stall_rotation_count = 0;
-            state.stall_cycle_length = {
-                let mut max_wood = 0u32;
-                if let Some(hidden) = state.hidden.as_ref() {
-                    for player in &hidden.players {
-                        max_wood = max_wood.max(player.wood.len() as u32);
-                    }
-                }
-                if max_wood == 0 {
-                    1
-                } else {
-                    max_wood
-                }
-            };
-
-            let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
-            let epoch = state.stall_epoch;
-            if !state.replaying {
-                self.maybe_schedule_stall(epoch, has_legal);
-            }
+            // Recycle is not round-advancing progress either: like DealWood
+            // it leaves the progress epoch and rotation count alone and
+            // only latch-extends the cycle length for the unchanged epoch
+            // (recycling Wood to empty must not collapse the cycle).
+            debug_assert!(!action.is_round_advancing());
+            latch_stall_cycle_length(&mut state);
+            self.maybe_schedule_stall(&mut state);
 
             let after_view = Arc::clone(&state.view);
             let after_version = state.state_version;
@@ -1121,138 +1237,24 @@ impl GameSlot {
         state.state_version += 1;
         state.view = build_view(self.game_id, &self.config, &state);
 
-        // Reset the stall epoch on a successful player action.
-        state.stall_epoch = state.stall_epoch.wrapping_add(1);
-        state.stall_rotation_count = 0;
-        state.stall_cycle_length = {
-            let mut max_wood = 0u32;
-            if let Some(hidden) = state.hidden.as_ref() {
-                for player in &hidden.players {
-                    max_wood = max_wood.max(player.wood.len() as u32);
-                }
-            }
-            if max_wood == 0 {
-                1
-            } else {
-                max_wood
-            }
-        };
-
-        let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
-        let epoch = state.stall_epoch;
-        if !blitz_now_empty && !state.replaying {
-            self.maybe_schedule_stall(epoch, has_legal);
+        // An accepted Dutch play or Post move is round-advancing progress
+        // (classified authoritatively by `GameAction::is_round_advancing`):
+        // bump the epoch, invalidating any scheduled rotation, and restart
+        // the rotation cycle from the current Wood piles. Deal/Recycle are
+        // handled above and never reach this path.
+        debug_assert!(action.is_round_advancing());
+        if action.is_round_advancing() {
+            mark_progress(&mut state);
         }
 
-        // Round-end guard: if Blitz is now empty, end the round.
+        if !blitz_now_empty {
+            self.maybe_schedule_stall(&mut state);
+        }
+
+        // Round-end guard: if Blitz is now empty, end the round through the
+        // shared finish-or-round-over path (a stall end uses it too).
         if blitz_now_empty {
-            state.blitzer = Some(player_id);
-            score_round(&mut state);
-
-            let target = self.config.target_score() as i32;
-            let finished = state.cumulative_scores.iter().any(|s| *s >= target);
-
-            if finished {
-                state.phase = GamePhase::Finished;
-                // Qualified players are those who reached the target score.
-                let qualified: Vec<usize> = state
-                    .cumulative_scores
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| **s >= target)
-                    .map(|(i, _)| i)
-                    .collect();
-                let max_score = qualified
-                    .iter()
-                    .map(|i| state.cumulative_scores[*i])
-                    .max()
-                    .unwrap_or(0);
-                state.winners = qualified
-                    .iter()
-                    .filter(|i| state.cumulative_scores.get(**i).copied().unwrap_or(0) == max_score)
-                    .map(|i| state.players[*i].player_id)
-                    .collect();
-
-                state.view = build_view(self.game_id, &self.config, &state);
-
-                state.activity_seq += 1;
-                let event = ActivityEvent {
-                    seq: state.activity_seq,
-                    ts: rfc3339_now(),
-                    game_id: self.game_id.to_string(),
-                    round: state.round,
-                    kind: "game_ended".to_owned(),
-                    state_version: state.state_version,
-                    player: None,
-                    summary: "Game ended".to_owned(),
-                    details: serde_json::json!({
-                        "winners": state.winners.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
-                    }),
-                };
-                state.activity.push_back(event.clone());
-                if state.activity.len() > 1024 {
-                    state.activity.pop_front();
-                }
-                let _ = self.activity_tx.send(event);
-
-                tracing::info!(
-                    game_id = %self.game_id,
-                    round = state.round,
-                    winners = ?state.winners,
-                    round_scores = ?state.round_scores,
-                    cumulative_scores = ?state.cumulative_scores,
-                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
-                        tracing::warn!(error = %err, "failed to serialize hidden state for game_end");
-                        String::new()
-                    }),
-                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
-                        tracing::warn!(error = %err, "failed to serialize public view for game_end");
-                        String::new()
-                    }),
-                    "game_end"
-                );
-            } else {
-                state.phase = GamePhase::RoundOver;
-                state.winners = Vec::new();
-                state.view = build_view(self.game_id, &self.config, &state);
-
-                state.activity_seq += 1;
-                let event = ActivityEvent {
-                    seq: state.activity_seq,
-                    ts: rfc3339_now(),
-                    game_id: self.game_id.to_string(),
-                    round: state.round,
-                    kind: "round_ended".to_owned(),
-                    state_version: state.state_version,
-                    player: None,
-                    summary: "Round ended".to_owned(),
-                    details: serde_json::json!({
-                        "blitzer": player_id.to_string(),
-                    }),
-                };
-                state.activity.push_back(event.clone());
-                if state.activity.len() > 1024 {
-                    state.activity.pop_front();
-                }
-                let _ = self.activity_tx.send(event);
-
-                tracing::info!(
-                    game_id = %self.game_id,
-                    round = state.round,
-                    blitzer = %player_id,
-                    round_scores = ?state.round_scores,
-                    cumulative_scores = ?state.cumulative_scores,
-                    hidden_state = %serde_json::to_string(&state.hidden).unwrap_or_else(|err| {
-                        tracing::warn!(error = %err, "failed to serialize hidden state for round_end");
-                        String::new()
-                    }),
-                    public_view = %serde_json::to_string(&state.view).unwrap_or_else(|err| {
-                        tracing::warn!(error = %err, "failed to serialize public view for round_end");
-                        String::new()
-                    }),
-                    "round_end"
-                );
-            }
+            self.end_round_after_scoring(&mut state, RoundEndCause::Blitz(player_id));
         }
 
         let after_view = Arc::clone(&state.view);
@@ -1386,9 +1388,10 @@ impl GameSlot {
         state.blitzer = None;
         state.winners = Vec::new();
         state.replaying = true;
-        state.stall_epoch = 0;
-        state.stall_rotation_count = 0;
-        state.stall_cycle_length = 1;
+        // Replay load resets progress (epoch/count/cycle) and drops any
+        // pending live stall check: replay reconstructs state from action
+        // records and must not rotate in the background.
+        reset_progress(&mut state);
 
         // Clear stale buffers/cache from earlier runs.
         state.activity.clear();
@@ -1655,28 +1658,11 @@ impl GameSlot {
                 ));
                 state.view = build_view(self.game_id, &self.config, &state);
 
-                // Reset stall epoch for the new round.
-                state.stall_epoch = state.stall_epoch.wrapping_add(1);
-                state.stall_rotation_count = 0;
-                state.stall_cycle_length = {
-                    let mut max_wood = 0u32;
-                    if let Some(hidden) = state.hidden.as_ref() {
-                        for player in &hidden.players {
-                            max_wood = max_wood.max(player.wood.len() as u32);
-                        }
-                    }
-                    if max_wood == 0 {
-                        1
-                    } else {
-                        max_wood
-                    }
-                };
-
-                let has_legal = state.hidden.as_ref().map(has_legal_play).unwrap_or(false);
-                let epoch = state.stall_epoch;
-                if !state.replaying {
-                    self.maybe_schedule_stall(epoch, has_legal);
-                }
+                // A new round is progress: advance the epoch (dropping any
+                // stale check from the previous round via rescheduling) and
+                // latch a fresh cycle for the newly dealt Wood piles.
+                mark_progress(&mut state);
+                self.maybe_schedule_stall(&mut state);
 
                 tracing::info!(
                     game_id = %self.game_id,
@@ -1946,84 +1932,67 @@ fn score_round(state: &mut GameState) {
     }
 }
 
-fn has_legal_play(hidden: &dutch_blitz_core::HiddenGameState) -> bool {
-    for player in &hidden.players {
-        // Dutch plays.
-        if let Some(top) = player.blitz.last() {
-            let target_color = match top.color {
-                dutch_blitz_core::Color::Blue => CardColor::Blue,
-                dutch_blitz_core::Color::Red => CardColor::Red,
-                dutch_blitz_core::Color::Yellow => CardColor::Yellow,
-                dutch_blitz_core::Color::Green => CardColor::Green,
-            };
-            if dutch_target_for(&hidden.dutch_piles, top, target_color).is_some() {
-                return true;
-            }
-        }
-        for pile in &player.post_piles {
-            if let Some(top) = pile.last() {
-                let target_color = match top.color {
-                    dutch_blitz_core::Color::Blue => CardColor::Blue,
-                    dutch_blitz_core::Color::Red => CardColor::Red,
-                    dutch_blitz_core::Color::Yellow => CardColor::Yellow,
-                    dutch_blitz_core::Color::Green => CardColor::Green,
-                };
-                if dutch_target_for(&hidden.dutch_piles, top, target_color).is_some() {
-                    return true;
-                }
-            }
-        }
-        if let Some(top) = player.wood.last() {
-            let target_color = match top.color {
-                dutch_blitz_core::Color::Blue => CardColor::Blue,
-                dutch_blitz_core::Color::Red => CardColor::Red,
-                dutch_blitz_core::Color::Yellow => CardColor::Yellow,
-                dutch_blitz_core::Color::Green => CardColor::Green,
-            };
-            if dutch_target_for(&hidden.dutch_piles, top, target_color).is_some() {
-                return true;
-            }
-        }
-
-        // Post moves.
-        if let Some(top) = player.blitz.last() {
-            for target in &player.post_piles {
-                if !target.is_empty() {
-                    if let Some(tt) = target.last() {
-                        if top.number + 1 == tt.number && top.color.gender() != tt.color.gender() {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        for (si, src) in player.post_piles.iter().enumerate() {
-            if let Some(top) = src.last() {
-                for (ti, target) in player.post_piles.iter().enumerate() {
-                    if si == ti || target.is_empty() {
-                        continue;
-                    }
-                    if let Some(tt) = target.last() {
-                        if top.number + 1 == tt.number && top.color.gender() != tt.color.gender() {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(top) = player.wood.last() {
-            for target in &player.post_piles {
-                if !target.is_empty() {
-                    if let Some(tt) = target.last() {
-                        if top.number + 1 == tt.number && top.color.gender() != tt.color.gender() {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
+/// Momentary stall cycle length for `hidden`: the longest Wood Pile, or 1
+/// when no pile holds a card (a one-tick cycle still ends a terminal stall).
+fn stall_cycle_length_for(hidden: Option<&dutch_blitz_core::HiddenGameState>) -> u32 {
+    let max_wood = hidden.map_or(0, |hidden| {
+        hidden
+            .players
+            .iter()
+            .map(|player| player.wood.len() as u32)
+            .max()
+            .unwrap_or(0)
+    });
+    if max_wood == 0 {
+        1
+    } else {
+        max_wood
     }
-    false
+}
+
+/// Latch-extends the current epoch's cycle length from momentary Wood sizes:
+/// the cycle may grow when dealing enlarges a pile, but never shrinks
+/// mid-epoch (e.g. when a recycle temporarily empties every pile).
+fn latch_stall_cycle_length(state: &mut GameState) {
+    state.stall_cycle_length = state
+        .stall_cycle_length
+        .max(stall_cycle_length_for(state.hidden.as_ref()));
+}
+
+/// Returns whether some undealt hand could be dealt into a rotatable Wood
+/// Pile (longer than one card) right now.
+fn can_recreate_rotatable_wood(hidden: &dutch_blitz_core::HiddenGameState) -> bool {
+    hidden.players.iter().any(|player| {
+        let dealt = player.hand.len().min(3);
+        !player.hand.is_empty() && player.wood.len() + dealt > 1
+    })
+}
+
+/// Aborts and drops the pending stall task, if any.
+fn abort_stall_task(state: &mut GameState) {
+    if let Some((_, pending)) = state.stall_task.take() {
+        pending.abort();
+    }
+}
+
+/// Marks round-advancing progress: bumps the progress epoch (invalidating
+/// any check scheduled for the old epoch), resets the rotation tick count,
+/// and latches a fresh cycle length from the current Wood piles. Called
+/// only for accepted round-advancing actions and at round starts; scoring
+/// alone never calls this.
+fn mark_progress(state: &mut GameState) {
+    state.progress_epoch = state.progress_epoch.wrapping_add(1);
+    state.stall_rotation_count = 0;
+    state.stall_cycle_length = stall_cycle_length_for(state.hidden.as_ref());
+}
+
+/// Resets progress tracking for a replay load: epoch zero, no ticks, a
+/// one-tick cycle, and no pending live stall check.
+fn reset_progress(state: &mut GameState) {
+    state.progress_epoch = 0;
+    state.stall_rotation_count = 0;
+    state.stall_cycle_length = 1;
+    abort_stall_task(state);
 }
 
 /// Target selection for a Dutch play: extend an existing pile or start a new one.
@@ -2075,10 +2044,18 @@ mod tests {
     }
 
     async fn start_two(first_name: &str, second_name: &str) -> (Arc<GameSlot>, Uuid, Uuid) {
-        let slot = Arc::new(GameSlot::new_with_stall_grace(
-            config(2),
-            Duration::from_secs(60),
-        ));
+        start_two_with_grace(first_name, second_name, Duration::from_secs(60)).await
+    }
+
+    /// Starts a two-player game with an explicit stall grace and the
+    /// self-reference background stall tasks need to reach the slot.
+    async fn start_two_with_grace(
+        first_name: &str,
+        second_name: &str,
+        grace: Duration,
+    ) -> (Arc<GameSlot>, Uuid, Uuid) {
+        let slot = Arc::new(GameSlot::new_with_stall_grace(config(2), grace));
+        slot.set_self_ref(Arc::clone(&slot));
         let first = join(&slot, first_name);
         let second = join(&slot, second_name);
         let first_id = first.player_id;
@@ -2631,5 +2608,649 @@ mod tests {
         let json = serde_json::to_string(&slot.view()).expect("view serializes");
         assert!(!json.contains(&alice.token.to_string()));
         assert!(json.contains("\"hand_count\":0"));
+    }
+
+    // ---- Ticket 11: progress-based stall detection ----
+
+    /// Seeds a jammed round shaped like the seed-94 all-simple hang: no Dutch
+    /// play is available to anyone, an untaken legal Post→Post move exists
+    /// (Yellow 8 → Blue 9, which kept the pre-fix `has_legal_play` gate true
+    /// so scheduling never happened), Alice always has Deal/Recycle available,
+    /// and both Wood piles are longer than one card so a rotation is
+    /// observable.
+    fn jam_round(slot: &GameSlot, alice: Uuid, bob: Uuid) {
+        set_hidden(slot, alice, |player, dutch_piles| {
+            player.hand = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 2),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 3),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 4),
+            ];
+            player.wood = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Green, 3),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 7),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Yellow, 4),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 7),
+            ];
+            player.post_piles = vec![
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 8)],
+                vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 9)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            *dutch_piles = vec![dutch_blitz_core::DutchPile {
+                color: dutch_blitz_core::Color::Blue,
+                cards: vec![
+                    hidden_card("dutch", dutch_blitz_core::Color::Blue, 4),
+                    hidden_card("dutch", dutch_blitz_core::Color::Blue, 5),
+                ],
+            }];
+        });
+        set_hidden(slot, bob, |player, _| {
+            player.hand = vec![
+                hidden_card("p2", dutch_blitz_core::Color::Green, 2),
+                hidden_card("p2", dutch_blitz_core::Color::Green, 3),
+            ];
+            player.wood = vec![
+                hidden_card("p2", dutch_blitz_core::Color::Yellow, 3),
+                hidden_card("p2", dutch_blitz_core::Color::Blue, 7),
+            ];
+            player.blitz = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 6)];
+            player.post_piles = vec![Vec::new(); 5];
+        });
+    }
+
+    /// Accepts the seed-94 deal/recycle churn for Alice. Every action is
+    /// accepted; `round` keeps action ids unique so the idempotency cache
+    /// cannot replay a previous churn. Ends with a non-empty hand and a
+    /// three-card Wood pile.
+    fn churn(slot: &GameSlot, alice: Uuid, round: usize) {
+        let actions = [
+            GameAction::DealWood,
+            GameAction::RecycleHand,
+            GameAction::DealWood,
+        ];
+        for (index, action) in actions.into_iter().enumerate() {
+            slot.apply_action(alice, format!("churn-{round}-{index}"), action)
+                .expect("churn action should be accepted");
+        }
+    }
+
+    /// The public Wood top of every player, in seat order.
+    fn wood_tops(slot: &GameSlot) -> Vec<Option<String>> {
+        slot.view()
+            .players
+            .iter()
+            .map(|player| player.wood_top.as_ref().map(|card| card.id.clone()))
+            .collect()
+    }
+
+    /// Drives the paused clock forward by `duration` and then runs the
+    /// pending stall check to completion. With a paused clock the timer
+    /// driver only processes expired timers when the runtime parks, so the
+    /// test parks on the check's own handle: that parks the runtime, lets
+    /// the stall check run, and waits for it to finish.
+    async fn advance_and_run_stall_check(slot: &GameSlot, duration: Duration) {
+        tokio::time::advance(duration).await;
+        let pending = {
+            let mut state = slot.lock_write();
+            state.stall_task.take().map(|(_, handle)| handle)
+        };
+        if let Some(handle) = pending {
+            handle.await.expect("stall check must not panic");
+        }
+    }
+
+    fn stall_rotation_count(slot: &GameSlot) -> usize {
+        slot.activity()
+            .iter()
+            .filter(|event| event.kind == "stall_rotated")
+            .count()
+    }
+
+    /// Black-box driver: advances the paused clock in bounded steps and
+    /// polls the public activity log until `target` rotations appear. The
+    /// pending stall task handle is never touched, so the spawned task must
+    /// consume and reschedule itself without test assistance.
+    async fn wait_for_rotation_count(slot: &GameSlot, target: usize) {
+        for _ in 0..2_000 {
+            if stall_rotation_count(slot) >= target {
+                return;
+            }
+            tokio::time::advance(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("rotation count did not reach {target} within bounded polling");
+    }
+
+    /// Gives any due spawned timer a bounded chance to fire (a few 1ms
+    /// sleeps park the runtime so expired timers run), then asserts no
+    /// rotation has been emitted.
+    async fn assert_no_rotation_after_short_poll(slot: &GameSlot) {
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert_eq!(
+            stall_rotation_count(slot),
+            0,
+            "no rotation may fire inside the progress grace window"
+        );
+    }
+
+    fn apply_ok(slot: &GameSlot, player: Uuid, action_id: &str, action: GameAction) {
+        slot.apply_action(player, action_id.to_owned(), action)
+            .expect("test action should be accepted");
+    }
+
+    /// Setup for the latch/recreate tests: Alice has a three-card hand and a
+    /// two-card Wood pile (dealing once latches a five-card cycle), Bob has
+    /// a single-card Wood pile that can never rotate or be recreated.
+    fn latch_round(slot: &GameSlot, alice: Uuid, bob: Uuid) {
+        set_hidden(slot, alice, |player, dutch_piles| {
+            player.hand = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 2),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 3),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 4),
+            ];
+            player.wood = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Green, 3),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 7),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Yellow, 4),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 7),
+            ];
+            player.post_piles = vec![Vec::new(); 5];
+            *dutch_piles = vec![dutch_blitz_core::DutchPile {
+                color: dutch_blitz_core::Color::Blue,
+                cards: vec![hidden_card("dutch", dutch_blitz_core::Color::Blue, 4)],
+            }];
+        });
+        set_hidden(slot, bob, |player, _| {
+            player.hand = Vec::new();
+            player.wood = vec![hidden_card("p2", dutch_blitz_core::Color::Yellow, 3)];
+            player.blitz = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 6)];
+            player.post_piles = vec![Vec::new(); 5];
+        });
+    }
+
+    /// AC 1/2/4: a rotation must fire after the grace period even while
+    /// Deal/Recycle churn keeps being accepted (the churn neither counts as
+    /// progress nor invalidates the schedule), and a repeated stall rotates
+    /// again. Fails pre-fix: the untaken legal Post move suppressed
+    /// scheduling entirely and every accepted churn bumped `stall_epoch`
+    /// pre-fix.
+    #[tokio::test]
+    async fn stall_rotation_fires_after_grace_despite_deal_recycle_churn() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        jam_round(&slot, alice, bob);
+
+        let tops_before = wood_tops(&slot);
+
+        // Feed deal/recycle churn at t=0, then advance past the grace period.
+        churn(&slot, alice, 0);
+        let version_before = slot.view().state_version;
+        advance_and_run_stall_check(&slot, grace).await;
+
+        let events = slot.activity();
+        let rotations: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind == "stall_rotated")
+            .cloned()
+            .collect();
+        assert_eq!(
+            rotations.len(),
+            1,
+            "a rotation must fire after the grace period despite deal/recycle churn"
+        );
+        let view = slot.view();
+        assert!(
+            view.state_version > version_before,
+            "the rotation must increment the state version"
+        );
+        assert_ne!(
+            wood_tops(&slot),
+            tops_before,
+            "every rotating Wood pile must expose a new top"
+        );
+        assert_eq!(
+            rotations[0].details["rotated"],
+            serde_json::json!(true),
+            "rotation activity is only emitted when piles actually rotate"
+        );
+        assert_eq!(
+            rotations[0].details["wood_tops"].as_array().map(Vec::len),
+            Some(2),
+            "the new public tops of both players must be broadcast"
+        );
+        assert_eq!(slot.phase(), GamePhase::InProgress);
+
+        // A repeated stall rotates again (churn must not restart the cycle).
+        churn(&slot, alice, 1);
+        advance_and_run_stall_check(&slot, grace).await;
+        let rotation_count = slot
+            .activity()
+            .iter()
+            .filter(|event| event.kind == "stall_rotated")
+            .count();
+        assert_eq!(rotation_count, 2, "a repeated stall must rotate again");
+        assert_eq!(
+            slot.phase(),
+            GamePhase::InProgress,
+            "two rotations of a three-card cycle must not end the round"
+        );
+    }
+
+    /// AC 4: a full rotation cycle with no play ends the round as a stall
+    /// with no blitzer.
+    #[tokio::test]
+    async fn a_full_rotation_cycle_with_no_play_ends_the_round_as_a_stall() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        jam_round(&slot, alice, bob);
+
+        // One churn latches the rotation cycle at five: the first deal takes
+        // Alice's Wood pile from two cards to five, and the cycle never
+        // shrinks afterwards (the recycle-to-empty and re-deal only move
+        // momentary sizes). From here nobody ever plays again, so the round
+        // must end after exactly one full latched cycle.
+        churn(&slot, alice, 0);
+        for _ in 0..5 {
+            advance_and_run_stall_check(&slot, grace).await;
+        }
+
+        let events = slot.activity();
+        let rotations = events
+            .iter()
+            .filter(|event| event.kind == "stall_rotated")
+            .count();
+        let stalls = events
+            .iter()
+            .filter(|event| event.kind == "round_stalled")
+            .count();
+        assert_eq!(
+            rotations, 5,
+            "each grace period rotates the piles once until the latched cycle completes"
+        );
+        assert_eq!(
+            stalls, 1,
+            "a completed cycle with no play ends the round as a stall"
+        );
+        assert_eq!(slot.phase(), GamePhase::RoundOver);
+        assert_eq!(slot.view().blitzer, None, "a stalled round has no blitzer");
+    }
+
+    /// AC 3: when no Wood pile can rotate, the grace period still ends the
+    /// round as a stall — but no `stall_rotated` event is emitted.
+    #[tokio::test]
+    async fn no_rotation_possible_ends_the_round_without_a_rotation_event() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        // Single-card Wood piles: nothing to rotate, but the untaken legal
+        // Post move keeps the state jammed.
+        set_hidden(&slot, alice, |player, dutch_piles| {
+            player.hand = vec![hidden_card("p1", dutch_blitz_core::Color::Red, 2)];
+            player.wood = vec![hidden_card("p1", dutch_blitz_core::Color::Green, 3)];
+            player.blitz = vec![hidden_card("p1", dutch_blitz_core::Color::Red, 7)];
+            player.post_piles = vec![
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 8)],
+                vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 9)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            *dutch_piles = vec![dutch_blitz_core::DutchPile {
+                color: dutch_blitz_core::Color::Blue,
+                cards: vec![hidden_card("dutch", dutch_blitz_core::Color::Blue, 4)],
+            }];
+        });
+        set_hidden(&slot, bob, |player, _| {
+            player.hand = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 2)];
+            player.wood = vec![hidden_card("p2", dutch_blitz_core::Color::Yellow, 3)];
+            player.blitz = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 6)];
+            player.post_piles = vec![Vec::new(); 5];
+        });
+
+        advance_and_run_stall_check(&slot, grace).await;
+
+        let events = slot.activity();
+        assert!(
+            events.iter().all(|event| event.kind != "stall_rotated"),
+            "no rotation event may be emitted when nothing rotates"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.kind == "round_stalled")
+                .count(),
+            1,
+            "the stalled round must still end"
+        );
+        assert_eq!(slot.phase(), GamePhase::RoundOver);
+        assert_eq!(slot.view().blitzer, None);
+    }
+
+    /// Finding 4: the stall cycle length is latched per progress epoch.
+    /// Dealing once latches a five-card cycle for Alice; recycling her Wood
+    /// pile to empty between rotations must not collapse the cycle (a
+    /// momentary recompute would shrink it to her re-dealt three cards and
+    /// end the round after three rotations instead of five).
+    #[tokio::test]
+    async fn recycle_to_empty_between_rotations_does_not_collapse_the_latched_cycle() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        latch_round(&slot, alice, bob);
+
+        apply_ok(&slot, alice, "latch-deal", GameAction::DealWood);
+        advance_and_run_stall_check(&slot, grace).await;
+        assert_eq!(stall_rotation_count(&slot), 1, "first rotation");
+        assert_eq!(slot.phase(), GamePhase::InProgress);
+
+        // Recycle-to-empty, then deal back: momentary Wood lengths are 0 then
+        // 3, but the latched cycle stays at the five cards seen at deal time.
+        apply_ok(&slot, alice, "latch-recycle", GameAction::RecycleHand);
+        apply_ok(&slot, alice, "latch-redeal", GameAction::DealWood);
+
+        advance_and_run_stall_check(&slot, grace).await;
+        advance_and_run_stall_check(&slot, grace).await;
+        assert_eq!(stall_rotation_count(&slot), 3);
+        assert_eq!(
+            slot.phase(),
+            GamePhase::InProgress,
+            "three rotations must not end a five-card latched cycle"
+        );
+
+        advance_and_run_stall_check(&slot, grace).await;
+        advance_and_run_stall_check(&slot, grace).await;
+        assert_eq!(
+            stall_rotation_count(&slot),
+            5,
+            "exactly one full latched cycle of rotations before stall-end"
+        );
+        let stalls = slot
+            .activity()
+            .iter()
+            .filter(|event| event.kind == "round_stalled")
+            .count();
+        assert_eq!(stalls, 1);
+        assert_eq!(slot.phase(), GamePhase::RoundOver);
+        assert_eq!(slot.view().blitzer, None);
+    }
+
+    /// Finding 5: a fire that rotates nothing must not end the round while
+    /// undealt hand cards could be dealt into a rotatable Wood pile. The
+    /// fire counts as one tick of the latched cycle and reschedules; the
+    /// round ends only when the ticked cycle completes.
+    #[tokio::test]
+    async fn empty_wood_fire_does_not_end_round_when_hands_can_recreate_rotatable_wood() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        latch_round(&slot, alice, bob);
+
+        apply_ok(&slot, alice, "recreate-deal", GameAction::DealWood);
+        advance_and_run_stall_check(&slot, grace).await;
+        assert_eq!(stall_rotation_count(&slot), 1, "first rotation");
+
+        // Alice's Wood pile is now empty with five cards in hand (Bob's
+        // single card can never rotate), so the next fire rotates nothing.
+        apply_ok(&slot, alice, "recreate-recycle", GameAction::RecycleHand);
+        advance_and_run_stall_check(&slot, grace).await;
+        assert_eq!(
+            stall_rotation_count(&slot),
+            1,
+            "an empty-Wood fire emits no rotation"
+        );
+        assert_eq!(
+            slot.phase(),
+            GamePhase::InProgress,
+            "the round must survive a no-rotation fire while hands can recreate rotatable Wood"
+        );
+
+        apply_ok(&slot, alice, "recreate-redeal", GameAction::DealWood);
+        advance_and_run_stall_check(&slot, grace).await;
+        advance_and_run_stall_check(&slot, grace).await;
+        advance_and_run_stall_check(&slot, grace).await;
+
+        // Five latched ticks total: rotation, empty tick, three rotations —
+        // the tick consumed one cycle slot, so stall-end comes after four
+        // rotations, not five.
+        assert_eq!(stall_rotation_count(&slot), 4);
+        let stalls = slot
+            .activity()
+            .iter()
+            .filter(|event| event.kind == "round_stalled")
+            .count();
+        assert_eq!(stalls, 1);
+        assert_eq!(slot.phase(), GamePhase::RoundOver);
+        assert_eq!(slot.view().blitzer, None);
+    }
+
+    /// Finding 6: a stall-ended round is scored normally, so crossing the
+    /// target score finishes the game with winners instead of a plain
+    /// round-over.
+    #[tokio::test]
+    async fn stall_end_crossing_target_finishes_the_game_with_winners() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        let alice_id = alice.to_string();
+        set_hidden(&slot, alice, {
+            let alice_id = alice_id.clone();
+            move |player, dutch_piles| {
+                player.hand = Vec::new();
+                player.wood = Vec::new();
+                player.blitz = vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 4)];
+                player.post_piles = vec![Vec::new(); 5];
+                // Four Dutch cards owned by Alice: +4 this round.
+                *dutch_piles = vec![dutch_blitz_core::DutchPile {
+                    color: dutch_blitz_core::Color::Blue,
+                    cards: (1..=4)
+                        .map(|n| hidden_card(&alice_id, dutch_blitz_core::Color::Blue, n))
+                        .collect(),
+                }];
+            }
+        });
+        set_hidden(&slot, bob, |player, _| {
+            player.hand = Vec::new();
+            player.wood = Vec::new();
+            player.blitz = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 6)];
+            player.post_piles = vec![Vec::new(); 5];
+        });
+        // Alice sits one round point below the 75 target; her +4 Dutch
+        // cards minus 2 for the one remaining Blitz card take her to 76.
+        slot.lock_write().cumulative_scores[0] = 74;
+
+        advance_and_run_stall_check(&slot, grace).await;
+
+        let view = slot.view();
+        assert_eq!(
+            view.phase,
+            GamePhase::Finished,
+            "a stall score crossing the target must finish the game"
+        );
+        assert_eq!(view.winners, vec![alice_id.clone()]);
+        assert_eq!(view.blitzer, None, "a stalled round has no blitzer");
+        assert_eq!(view.scores[0].score, 76);
+        let game_ended = slot
+            .activity()
+            .iter()
+            .filter(|event| event.kind == "game_ended")
+            .count();
+        assert_eq!(game_ended, 1, "the finish must emit one game_ended event");
+    }
+
+    /// Finding 7: the spawned stall task must consume and reschedule itself
+    /// with no test assistance. This test never touches the pending task
+    /// handle; it only advances the clock and polls public state.
+    #[tokio::test]
+    async fn spawned_stall_task_rotates_repeatedly_without_taking_the_handle() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        jam_round(&slot, alice, bob);
+        churn(&slot, alice, 0);
+
+        wait_for_rotation_count(&slot, 1).await;
+        let version_after_first = slot.view().state_version;
+        assert_eq!(slot.phase(), GamePhase::InProgress);
+
+        wait_for_rotation_count(&slot, 2).await;
+        assert!(
+            slot.view().state_version > version_after_first,
+            "the repeated spawned rotation must bump the public version"
+        );
+        assert_eq!(stall_rotation_count(&slot), 2);
+        assert_eq!(slot.phase(), GamePhase::InProgress);
+    }
+
+    /// Counter-test: a Dutch play taken inside the grace window moves the
+    /// progress epoch, so the previously scheduled rotation must find a
+    /// stale epoch and not fire.
+    #[tokio::test]
+    async fn a_dutch_play_within_grace_suppresses_the_scheduled_rotation() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        set_hidden(&slot, alice, |player, dutch_piles| {
+            player.hand = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 2),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 3),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 4),
+            ];
+            player.wood = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Green, 3),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 7),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Yellow, 4),
+                hidden_card("p1", dutch_blitz_core::Color::Blue, 5),
+            ];
+            player.post_piles = vec![Vec::new(); 5];
+            *dutch_piles = vec![dutch_blitz_core::DutchPile {
+                color: dutch_blitz_core::Color::Blue,
+                cards: vec![hidden_card("dutch", dutch_blitz_core::Color::Blue, 4)],
+            }];
+        });
+        set_hidden(&slot, bob, |player, _| {
+            player.hand = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 2)];
+            player.wood = vec![
+                hidden_card("p2", dutch_blitz_core::Color::Yellow, 3),
+                hidden_card("p2", dutch_blitz_core::Color::Blue, 7),
+            ];
+            player.blitz = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 6)];
+            player.post_piles = vec![Vec::new(); 5];
+        });
+
+        slot.apply_action(alice, "deal-before-play".to_owned(), GameAction::DealWood)
+            .expect("deal should be accepted");
+        tokio::time::advance(Duration::from_millis(100)).await;
+        slot.apply_action(
+            alice,
+            "dutch-play".to_owned(),
+            GameAction::PlayToDutch {
+                source: ActionSource::Blitz,
+                card_id: "p1:blue:5".to_owned(),
+                target_color: CardColor::Blue,
+            },
+        )
+        .expect("dutch play should be accepted");
+
+        // The original schedule's deadline passes with no rotation: the play
+        // moved the progress epoch, suppressing the old check. (The short
+        // poll below advances the paused clock by 5ms in total.)
+        tokio::time::advance(grace - Duration::from_millis(100)).await;
+        assert_no_rotation_after_short_poll(&slot).await;
+        assert_eq!(slot.phase(), GamePhase::InProgress);
+
+        // Suppressed, not cancelled: with no further progress the rescheduled
+        // check rotates once its own grace window (from the play) elapses.
+        tokio::time::advance(Duration::from_millis(95)).await;
+        wait_for_rotation_count(&slot, 1).await;
+        assert_eq!(
+            stall_rotation_count(&slot),
+            1,
+            "the rotation must fire after the new grace window, not the original one"
+        );
+    }
+
+    /// Counter-test: same suppression for a taken Post move.
+    #[tokio::test]
+    async fn a_post_move_within_grace_suppresses_the_scheduled_rotation() {
+        tokio::time::pause();
+        let grace = Duration::from_millis(1000);
+        let (slot, alice, bob) = start_two_with_grace("Alice", "Bob", grace).await;
+        set_hidden(&slot, alice, |player, dutch_piles| {
+            player.hand = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 2),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 3),
+            ];
+            player.wood = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Green, 3),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 7),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Yellow, 4),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 7),
+            ];
+            player.post_piles = vec![
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 8)],
+                vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 9)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            *dutch_piles = vec![dutch_blitz_core::DutchPile {
+                color: dutch_blitz_core::Color::Blue,
+                cards: vec![hidden_card("dutch", dutch_blitz_core::Color::Blue, 4)],
+            }];
+        });
+        set_hidden(&slot, bob, |player, _| {
+            player.hand = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 2)];
+            player.wood = vec![
+                hidden_card("p2", dutch_blitz_core::Color::Yellow, 3),
+                hidden_card("p2", dutch_blitz_core::Color::Blue, 7),
+            ];
+            player.blitz = vec![hidden_card("p2", dutch_blitz_core::Color::Green, 6)];
+            player.post_piles = vec![Vec::new(); 5];
+        });
+
+        slot.apply_action(alice, "deal-before-move".to_owned(), GameAction::DealWood)
+            .expect("deal should be accepted");
+        tokio::time::advance(Duration::from_millis(100)).await;
+        slot.apply_action(
+            alice,
+            "post-move".to_owned(),
+            GameAction::MoveToPost {
+                source: ActionSource::Post { index: 0 },
+                card_id: "p1:yellow:8".to_owned(),
+                target_post: 1,
+            },
+        )
+        .expect("post move should be accepted");
+
+        // The original schedule's deadline passes with no rotation: the move
+        // counted as progress and suppressed the old check. (The short poll
+        // below advances the paused clock by 5ms in total.)
+        tokio::time::advance(grace - Duration::from_millis(100)).await;
+        assert_no_rotation_after_short_poll(&slot).await;
+        assert_eq!(slot.phase(), GamePhase::InProgress);
+
+        // Suppressed, not cancelled: with no further progress the rescheduled
+        // check rotates once its own grace window (from the move) elapses.
+        tokio::time::advance(Duration::from_millis(95)).await;
+        wait_for_rotation_count(&slot, 1).await;
+        assert_eq!(
+            stall_rotation_count(&slot),
+            1,
+            "the rotation must fire after the new grace window, not the original one"
+        );
     }
 }

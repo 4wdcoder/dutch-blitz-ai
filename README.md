@@ -60,7 +60,7 @@ Every setting can be supplied as a CLI flag or environment variable. CLI flags w
 | JSONL log directory | `--log-dir` | `DBZ_LOG_DIR` | `logs` |
 | Default RNG seed | `--seed` | `DBZ_SEED` | generated per game |
 | Start barrier timeout | `--start-timeout-ms` | `DBZ_START_TIMEOUT_MS` | `30000` |
-| Stall grace period | `--stall-grace-ms` | `DBZ_STALL_GRACE_MS` | `1000` |
+| Stall grace period | `--stall-grace-ms` | `DBZ_STALL_GRACE_MS` | `30000` |
 | Lobby player count | `--players` | `DBZ_PLAYERS` | `4` |
 | Replay root | `--replay-root` | `DBZ_REPLAY_ROOT` | `data/raw` |
 
@@ -71,6 +71,11 @@ written yet. The replay root is not created on startup: a missing root yields em
 
 `--players` (2–4) configures the server's single open lobby. A configured `--seed` is reused by
 every new lobby created after a game finishes.
+
+The stall grace must exceed the slowest expected move-plus-pacing latency of the deployment
+(paced bots move roughly every 2 seconds; deliberating humans can take tens of seconds), so the
+30s default is human-safe. Shorter values suit headless collectors that opt into fast stall
+recovery explicitly.
 
 ## API overview
 

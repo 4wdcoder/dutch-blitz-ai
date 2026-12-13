@@ -48,7 +48,13 @@ pub struct Cli {
     pub start_timeout_ms: u64,
 
     /// Grace period before stall rotation in milliseconds.
-    #[arg(long, env = "DBZ_STALL_GRACE_MS", default_value_t = 1_000)]
+    ///
+    /// The grace must exceed the slowest expected move-plus-pacing latency
+    /// of the deployment: at ~30 APM a paced bot moves every ~2 seconds and
+    /// a deliberating human can take tens of seconds, so the 30s default is
+    /// human-safe. Shorter values (e.g. 1000ms) suit headless collectors
+    /// that opt into fast stall recovery explicitly.
+    #[arg(long, env = "DBZ_STALL_GRACE_MS", default_value_t = 30_000)]
     pub stall_grace_ms: u64,
 
     /// Number of players in the server-configured lobby.

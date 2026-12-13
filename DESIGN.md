@@ -457,32 +457,25 @@ Starting the next round reshuffles each player's same 40-card deck, deals a fres
 
 ### 5.8 Stall handling
 
-Stall detection ignores `deal_wood` and `recycle_hand`. A stall exists when no player has a legal `play_to_dutch` or `move_to_post` using any accessible card.
+Stall detection is progress-based, not legality-based. *Progress* means an accepted round-advancing action — a `play_to_dutch` or `move_to_post` (classified authoritatively by `GameAction::is_round_advancing`) — or a round start. `deal_wood` and `recycle_hand` are not progress: they only rearrange the acting player's own hand and Wood cards, so they neither reset stall tracking nor invalidate a scheduled check. (Legality-based detection deadlocked in practice: a bot that never takes an available legal Post move kept the round looking un-stalled forever while dealing and recycling in a loop.)
 
-After each applied action and after each round starts, the actor checks for a stall.
+After each applied action and each round start, one stall check is scheduled for the current progress epoch, to fire after the grace period (`stall_grace_ms`; see Section 10 for the default and sizing guidance). At most one check is pending per game: progress replaces it, and non-progress actions reuse it unchanged.
 
-1. If a legal Dutch/Post play exists, no stall timer is active.
-2. If no legal play exists, start or keep a stall grace timer (`stall_grace_ms`, default 1000 ms).
-3. If a successful action occurs before the timer fires, cancel the timer.
-4. If the timer fires and no legal play exists, rotate every Wood Pile longer than one card by moving its top card to the bottom once.
-5. If at least one Wood Pile rotated, increment `state_version`, emit a `stall_rotated` activity event with the new public view, and broadcast it. If no Wood Pile could rotate, do not emit a rotation.
-6. Reset the stall timer and repeat if still stalled, subject to the termination rules below.
+1. If a round-advancing action lands before the timer fires, it moves the progress epoch; the pending check is replaced, and any already-queued fire for the old epoch finds a stale epoch and does nothing.
+2. `deal_wood` / `recycle_hand` before the fire changes nothing about the schedule — the check still fires on time.
+3. When the timer fires, every Wood Pile longer than one card rotates top-to-bottom once. If at least one pile rotated, `state_version` increments and a `stall_rotated` activity event carrying the new public tops is emitted and broadcast. Rotations are server-initiated and produce no player action record.
+4. The check reschedules itself for the next grace period while the round is still in progress and the cycle below is incomplete, so repeated stalls rotate again. There is no player-facing rotate action.
 
-This is deterministic and prevents permanent deadlock. There is no player-facing rotate action.
+Termination. Track `stall_rotation_count` (timer fires since the last progress) and `stall_cycle_length`:
 
-Termination, as a proposed assumption to confirm before M4:
+- `stall_cycle_length` is latched per progress epoch: at the progress moment it is the maximum Wood Pile length, or 1 if every pile is empty. During the epoch, dealing/recycling can only grow it (`max(existing, momentary)`); it never shrinks until the next progress moment, so a recycle-to-empty between rotations cannot collapse the cycle, while a deal that enlarges a pile extends the remaining cycle.
+- Every fire ticks `stall_rotation_count`, including a fire that rotated nothing because all Wood piles were momentarily empty (for example, just recycled into hands).
+- The round ends as a stall — `blitzer = null`, normal scoring, `round_stalled` event — when the tick count reaches `stall_cycle_length` (a full cycle of grace periods with no progress), or earlier when a fire rotates nothing, no Wood Pile can rotate, and no undealt hand card could be dealt into a rotatable pile (terminally empty: further waiting cannot change anything).
+- A stall-ended round is scored normally through the same finish-or-round-over path as a blitzed round: crossing the target score finishes the game with winners (`game_ended`); otherwise the round is over (`round_stalled`) and waits for the next start barrier.
+- No `stall_rotated` event is emitted when no Wood Pile actually rotates.
 
-- Track `stall_rotation_count` and `stall_cycle_length` since the last successful player action.
-- `stall_cycle_length` is the maximum Wood Pile length at the start of the current stall epoch. If every Wood Pile has length 0 or 1, use 1.
-- A successful player action, including `deal_wood` or `recycle_hand`, resets the epoch and recomputes `stall_cycle_length`.
-- A forced rotation increments `stall_rotation_count`.
-- If `stall_rotation_count` reaches `stall_cycle_length` and no legal Dutch/Post play exists, end the round as a stall: `blitzer = null`, normal scoring, `round_stalled` event.
-- If no Wood Pile has more than one card, no rotation is possible; after the grace period, end the round as a stall.
-- Do not emit a `stall_rotated` event when no Wood Pile actually rotates.
+This deliberately ends a round after a full latched cycle even if hands still hold cards that could be dealt: deal/recycle churn alone cannot hold a round open indefinitely, and the cycle length bounds how long a genuinely stuck round can linger.
 
-A stricter alternative is to end only when no player has any legal action at all, including deal/recycle. That would avoid ending a round while players still have hands to deal. See section 11.
-
-A stalled round is scored normally. It can produce a game win if a player crosses the target score.
 
 ---
 
@@ -1218,12 +1211,14 @@ Suggested environment variables:
 | `DBZ_BIND` | `127.0.0.1:8080` | HTTP bind address |
 | `DBZ_LOG_DIR` | `logs` | JSONL log root |
 | `DBZ_START_TIMEOUT_MS` | `30000` | Start barrier timeout |
-| `DBZ_STALL_GRACE_MS` | `1000` | Delay before forced Wood rotation |
+| `DBZ_STALL_GRACE_MS` | `30000` | Delay before forced Wood rotation |
 | `DBZ_PLAYERS` | `4` | Player count for the server-configured lobby |
 | `DBZ_REPLAY_ROOT` | `data/raw` | Root directory for replay runs (`--replay-root`) |
 | `DBZ_ACTIVITY_BUFFER` | `1024` | In-memory activity ring size |
 | `DBZ_ACTION_CACHE` | `256` | Per-player idempotency cache size |
 | `DBZ_REDEAL_MAX_ATTEMPTS` | `1000` | Safety cap for the redeal loop |
+
+`DBZ_STALL_GRACE_MS` must exceed the slowest expected move-plus-pacing latency of the deployment, or forced rotations will fire between intentional moves: at ~30 APM a paced bot moves every ~2 seconds, and a deliberating human can take tens of seconds, which is why the default is a human-safe 30s. Lower values (around 1000ms) are for headless collectors and bots that explicitly opt into fast stall recovery; raising the value only delays deadlock recovery, never correctness.
 
 Server logs use structured `tracing`. Training logs are separate JSONL files. Graceful shutdown stops accepting requests, drains the actor, flushes logs, and closes SSE streams.
 
@@ -1234,7 +1229,7 @@ Server logs use structured `tracing`. Training logs are separate JSONL files. Gr
 These are the remaining interpretations used by this design. They should be confirmed before the relevant milestone, especially before M4.
 
 1. **Silent invalid action shape:** `200 OK` with `{ state_version, view }`, unchanged state, no reason, no training-log record, no monitor event. This is the agreed reading of "silent no-op with current pile status."
-2. **Stall termination:** The default in section 5.8 is the proposed rule: after a full Wood rotation cycle with no play, or when no Wood pile can rotate, end the round as a stall after the grace period. A stricter alternative is to end only when no player has any legal action at all, including deal/recycle. Confirm which rule to implement before M4.
+2. **Stall termination:** Implemented as the progress-based rule in section 5.8 (ticket 11): detection keys on accepted Dutch/Post plays and round starts, the cycle length is latched per progress epoch, and a full cycle of grace periods without progress — or a terminally empty board — ends the round as a stall. The earlier legality-based proposal (end only when no legal action of any kind exists) was dropped after it deadlocked against deal/recycle churn.
 3. **Round-end full snapshot:** Training logs include a full hidden-state snapshot at round end as well as round start.
 4. **In-memory games + bearer tokens:** No persistence, no account system; monitor endpoints are public and read-only.
 5. **Deck design assignment:** Fixed by seat order: Pump, Carriage, Pail, Plow.

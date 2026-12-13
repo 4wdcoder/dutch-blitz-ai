@@ -14,6 +14,148 @@ use dutch_blitz_server::GameSlot;
 use serde::Serialize;
 use uuid::Uuid;
 
+/// Grace period the collector's games give the server before a forced Wood
+/// rotation. This is an explicit headless-collection choice, deliberately
+/// faster than the server's human-safe 30s default (`DEFAULT_STALL_GRACE`):
+/// collector bots move at CPU speed, so a 1s grace only fires on genuine
+/// churn jams, and stall-ended rounds resolve in seconds instead of minutes.
+const STALL_GRACE: Duration = Duration::from_millis(1000);
+
+/// Accepted-step budget for a single collected game, scaled by target score.
+///
+/// Derivation (mirrors the `check_caps` split in ml selfplay: accepted
+/// actions and idle polls are bounded separately, below):
+/// - A normal game at the default target of 75 takes ~1.6k records.
+/// - The known pathological case, seed 94 all-simple, is timing-dependent
+///   because the 1s grace races the CPU-bound churn loop: complete games
+///   measured 44,743 to 223,437 accepted steps across runs and player
+///   counts. A faster machine churns more accepted steps per grace, so the
+///   budget needs real headroom over the worst observed run, not a tight
+///   fit to one machine.
+/// - `20_000 * (target_score + 25)` gives 2M accepted steps at target 75:
+///   ~9x the worst observed seed-94 run and >1000x a normal game. The
+///   linear term tracks the game length a higher target legitimately
+///   allows (more rounds, hence more churn between plays); the +25 base
+///   covers setup and near-zero-scoring stall-ended rounds that progress
+///   the cumulative score little. This cap is a backstop — the server
+///   stall fix is the primary liveness mechanism — so erring generously
+///   while still failing a true hang within minutes is the right tradeoff.
+fn accepted_step_budget(target_score: u32) -> u64 {
+    20_000 * (u64::from(target_score) + 25)
+}
+
+/// Longest possible latched stall cycle: a Wood Pile holds at most one
+/// player's whole 40-card deck.
+const MAX_WOOD_CYCLE: u64 = 40;
+
+/// Consecutive-idle-poll budget derived from the stall grace.
+///
+/// An idle poll is a loop pass where no policy submitted an accepted
+/// action (sleeps of 5ms when nobody can act, 10ms outside `in_progress`).
+/// The worst legitimate idle stretch is waiting out a full stall cycle
+/// with no actions at all: up to `MAX_WOOD_CYCLE` grace periods at the
+/// fastest (5ms) poll cadence. At the collector's 1s grace that is
+/// 40 * 200 = 8,000 polls; the budget triples it for margin (24,000) and
+/// floors at 1,000 so short test graces are not starved. Deriving from
+/// `stall_grace` keeps the bound correct if the collector grace changes.
+fn idle_poll_budget(stall_grace: Duration) -> u64 {
+    let polls_per_grace = (stall_grace.as_millis() / 5).max(1) as u64;
+    (3 * MAX_WOOD_CYCLE * polls_per_grace).max(1_000)
+}
+
+/// Returned when a game exhausts either watchdog budget instead of
+/// completing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WatchdogExceeded {
+    /// Accepted actions exceeded the step budget (policies may be cycling
+    /// accepted churn without progress).
+    AcceptedStepBudget { seed: u64, steps: u64, limit: u64 },
+    /// Consecutive idle polls exceeded their budget with no acceptance in
+    /// between (the game may be stuck waiting on something that never
+    /// happens).
+    IdlePollBudget { seed: u64, polls: u64, limit: u64 },
+}
+
+impl std::fmt::Display for WatchdogExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AcceptedStepBudget {
+                seed,
+                steps,
+                limit,
+            } => write!(
+                f,
+                "collector accepted-step budget exhausted: seed {seed} reached {steps} accepted steps (limit {limit}); game did not complete"
+            ),
+            Self::IdlePollBudget {
+                seed,
+                polls,
+                limit,
+            } => write!(
+                f,
+                "collector idle-poll budget exhausted: seed {seed} reached {polls} consecutive idle polls (limit {limit}); game did not complete"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WatchdogExceeded {}
+
+/// Split watchdog mirroring ml selfplay's `check_caps`: total accepted
+/// steps are capped for the whole game, and consecutive idle polls are
+/// capped separately and reset by every accepted action. Idle refresh
+/// passes therefore never consume the accepted-step budget.
+struct GameWatchdog {
+    max_accepted_steps: u64,
+    max_idle_polls: u64,
+    accepted_steps: u64,
+    idle_polls: u64,
+}
+
+impl GameWatchdog {
+    fn new(max_accepted_steps: u64, max_idle_polls: u64) -> Self {
+        Self {
+            max_accepted_steps,
+            max_idle_polls,
+            accepted_steps: 0,
+            idle_polls: 0,
+        }
+    }
+
+    /// Records one accepted action: counts toward the step budget and
+    /// resets the consecutive-idle-poll streak.
+    fn record_accepted(&mut self, seed: u64) -> Result<(), WatchdogExceeded> {
+        self.accepted_steps += 1;
+        self.idle_polls = 0;
+        if self.accepted_steps > self.max_accepted_steps {
+            return Err(WatchdogExceeded::AcceptedStepBudget {
+                seed,
+                steps: self.accepted_steps,
+                limit: self.max_accepted_steps,
+            });
+        }
+        Ok(())
+    }
+
+    /// Records one idle poll (no accepted action this pass).
+    fn record_idle_poll(&mut self, seed: u64) -> Result<(), WatchdogExceeded> {
+        self.idle_polls += 1;
+        if self.idle_polls > self.max_idle_polls {
+            return Err(WatchdogExceeded::IdlePollBudget {
+                seed,
+                polls: self.idle_polls,
+                limit: self.max_idle_polls,
+            });
+        }
+        Ok(())
+    }
+
+    /// Resets the idle streak without an acceptance (a new round started).
+    fn reset_idle_polls(&mut self) {
+        self.idle_polls = 0;
+    }
+}
+
 #[derive(Parser, Debug)]
 struct Cli {
     #[arg(long, default_value = "data/raw")]
@@ -133,7 +275,22 @@ async fn main() {
     let mut total_records = 0usize;
     for game_index in 0..cli.games {
         let game_seed = cli.seed.wrapping_add(u64::from(game_index));
-        let (records, _) = run_game(game_seed, cli.target_score, cli.players, &policy_names).await;
+        let (records, _) = match run_game(
+            game_seed,
+            cli.target_score,
+            cli.players,
+            &policy_names,
+            accepted_step_budget(cli.target_score),
+            STALL_GRACE,
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        };
         let path = cli.out.join(format!("{}-{}.jsonl", cli.seed, game_index));
         let file = File::create(&path).expect("create game file");
         let mut writer = BufWriter::new(file);
@@ -172,18 +329,25 @@ async fn main() {
     eprintln!("wrote {} records across {} games", total_records, cli.games);
 }
 
+/// Plays one self-contained game to completion.
+///
+/// The watchdog bounds the game two ways (see [`GameWatchdog`]): accepted
+/// actions are capped at `max_accepted_steps` for the whole game, and
+/// consecutive idle polls are capped at a budget derived from
+/// `stall_grace`. Exceeding either returns [`WatchdogExceeded`] instead of
+/// spinning, so no configuration can hang a run forever. `stall_grace` is
+/// the grace the server gives the game before a forced Wood rotation.
 async fn run_game(
     seed: u64,
     target_score: u32,
     players: u8,
     policy_names: &[&str],
-) -> (Vec<Record>, Vec<String>) {
+    max_accepted_steps: u64,
+    stall_grace: Duration,
+) -> Result<(Vec<Record>, Vec<String>), WatchdogExceeded> {
     let mut records = Vec::new();
     let config = GameConfig::new(players, target_score, Some(seed)).expect("valid game config");
-    let slot = Arc::new(GameSlot::new_with_stall_grace(
-        config,
-        Duration::from_millis(1000),
-    ));
+    let slot = Arc::new(GameSlot::new_with_stall_grace(config, stall_grace));
     slot.set_self_ref(slot.clone());
 
     let mut seats = Vec::new();
@@ -213,10 +377,11 @@ async fn run_game(
     if view.phase == GamePhase::Finished {
         let hidden = hidden_ids_for_leak_check(&slot);
         push_game_end(&mut records, &game_id, seed, &slot);
-        return (records, hidden);
+        return Ok((records, hidden));
     }
 
     let mut step: u64 = 0;
+    let mut watchdog = GameWatchdog::new(max_accepted_steps, idle_poll_budget(stall_grace));
     let mut cursor = 0usize;
     loop {
         let phase = view.phase;
@@ -229,11 +394,13 @@ async fn run_game(
                 break;
             }
             cursor = 0;
+            watchdog.reset_idle_polls();
             continue;
         }
         if phase != GamePhase::InProgress {
             tokio::time::sleep(Duration::from_millis(10)).await;
             view = slot.view();
+            watchdog.record_idle_poll(seed)?;
             continue;
         }
 
@@ -271,6 +438,7 @@ async fn run_game(
         let Some((i, action, candidate_records)) = chosen else {
             tokio::time::sleep(Duration::from_millis(5)).await;
             view = slot.view();
+            watchdog.record_idle_poll(seed)?;
             continue;
         };
 
@@ -298,13 +466,16 @@ async fn run_game(
             observation_after: (*after_view).clone(),
         })));
         step += 1;
+        if accepted {
+            watchdog.record_accepted(seed)?;
+        }
         cursor = (i + 1) % n;
         view = after_view;
     }
 
     let hidden = hidden_ids_for_leak_check(&slot);
     push_game_end(&mut records, &game_id, seed, &slot);
-    (records, hidden)
+    Ok((records, hidden))
 }
 
 async fn start_round(slot: &Arc<GameSlot>, seats: &[Seat]) -> Arc<PublicGameView> {
@@ -392,7 +563,16 @@ mod tests {
     #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn collector_records_do_not_contain_hidden_ids() {
-        let (records, hidden) = run_game(7, 2, 2, &["simple", "mid"]).await;
+        let (records, hidden) = run_game(
+            7,
+            2,
+            2,
+            &["simple", "mid"],
+            accepted_step_budget(2),
+            STALL_GRACE,
+        )
+        .await
+        .expect("game should complete within the step budget");
         let serialized = serde_json::to_string(&records).expect("serialize");
         assert!(serialized.contains("\"kind\":\"transition\""));
         for id in &hidden {
@@ -406,8 +586,117 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn collector_is_reproducible_for_a_seed() {
-        let (a, _) = run_game(7, 2, 2, &["simple", "mid"]).await;
-        let (b, _) = run_game(7, 2, 2, &["simple", "mid"]).await;
+        let (a, _) = run_game(
+            7,
+            2,
+            2,
+            &["simple", "mid"],
+            accepted_step_budget(2),
+            STALL_GRACE,
+        )
+        .await
+        .expect("first run should complete");
+        let (b, _) = run_game(
+            7,
+            2,
+            2,
+            &["simple", "mid"],
+            accepted_step_budget(2),
+            STALL_GRACE,
+        )
+        .await
+        .expect("second run should complete");
         assert_eq!(normalized_sequence(&a), normalized_sequence(&b));
+    }
+
+    /// Regression for ticket 11: the all-simple seed-94 jam (deal/recycle
+    /// churn with an untaken legal Post move) used to spin forever with no
+    /// step cap. A short grace keeps the test fast; completion is what is
+    /// under test, not trajectory content.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn seed_94_all_simple_game_completes() {
+        let (records, _) = run_game(
+            94,
+            75,
+            2,
+            &["simple"],
+            accepted_step_budget(75),
+            Duration::from_millis(10),
+        )
+        .await
+        .expect("seed 94 all-simple must complete instead of hanging");
+        match records.last().expect("at least a game_end record") {
+            Record::GameEnd(end) => assert!(end.finished, "seed 94 should finish the game"),
+            _ => panic!("last record must be a game_end"),
+        }
+    }
+
+    /// The accepted-step seam of the watchdog: a tiny budget must return a
+    /// clear error rather than loop forever on the seed-94 churn loop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn accepted_step_watchdog_errors_instead_of_hanging() {
+        let error = match run_game(94, 75, 2, &["simple"], 5, Duration::from_millis(10)).await {
+            Err(error) => error,
+            Ok(_) => panic!("a tiny accepted-step budget must trip the watchdog"),
+        };
+        match &error {
+            WatchdogExceeded::AcceptedStepBudget { seed, limit, .. } => {
+                assert_eq!(*seed, 94);
+                assert_eq!(*limit, 5);
+            }
+            other => panic!("expected the accepted-step budget seam, got {other:?}"),
+        }
+        let message = error.to_string();
+        assert!(
+            message.contains("94"),
+            "error should name the seed: {message}"
+        );
+        assert!(
+            message.contains('5'),
+            "error should name the limit: {message}"
+        );
+        assert!(
+            message.contains("accepted-step budget"),
+            "error should explain itself: {message}"
+        );
+    }
+
+    /// The idle-poll seam of the watchdog, exercised directly: consecutive
+    /// idle polls trip at the limit, and an accepted action resets the
+    /// streak so scattered polls never accumulate.
+    #[test]
+    fn idle_watchdog_trips_after_consecutive_polls_and_resets_on_accept() {
+        let mut watchdog = GameWatchdog::new(100, 3);
+        for _ in 0..3 {
+            watchdog
+                .record_idle_poll(7)
+                .expect("within the idle budget");
+        }
+        let error = watchdog
+            .record_idle_poll(7)
+            .expect_err("the fourth consecutive idle poll must trip the watchdog");
+        assert_eq!(
+            error,
+            WatchdogExceeded::IdlePollBudget {
+                seed: 7,
+                polls: 4,
+                limit: 3,
+            }
+        );
+
+        let mut watchdog = GameWatchdog::new(100, 3);
+        for _ in 0..3 {
+            watchdog
+                .record_idle_poll(7)
+                .expect("within the idle budget");
+        }
+        watchdog
+            .record_accepted(7)
+            .expect("within the accepted-step budget");
+        for _ in 0..3 {
+            watchdog
+                .record_idle_poll(7)
+                .expect("the acceptance reset the idle streak");
+        }
     }
 }

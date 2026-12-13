@@ -31,7 +31,7 @@ impl GameRegistry {
     pub fn create(&self, config: GameConfig, stall_grace: Option<Duration>) -> StoredGame {
         let slot = Arc::new(GameSlot::new_with_stall_grace(
             config,
-            stall_grace.unwrap_or_else(|| Duration::from_millis(1000)),
+            stall_grace.unwrap_or(crate::game::DEFAULT_STALL_GRACE),
         ));
         slot.set_self_ref(Arc::clone(&slot));
         let snapshot = slot.snapshot();

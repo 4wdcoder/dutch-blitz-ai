@@ -461,6 +461,24 @@ pub enum GameAction {
     RecycleHand,
 }
 
+impl GameAction {
+    /// Returns whether an accepted action of this kind counts as
+    /// round-advancing progress for stall detection.
+    ///
+    /// Dutch plays and Post moves advance the round; dealing and recycling
+    /// only rearrange a player's own hand/Wood cards, so they never count
+    /// as progress and can neither suppress nor invalidate a scheduled
+    /// stall rotation. The match is exhaustive on purpose: a new variant
+    /// must be classified here before the workspace compiles again.
+    #[must_use]
+    pub const fn is_round_advancing(&self) -> bool {
+        match self {
+            Self::PlayToDutch { .. } | Self::MoveToPost { .. } => true,
+            Self::DealWood | Self::RecycleHand => false,
+        }
+    }
+}
+
 /// Source of a card for an action.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "pile", rename_all = "snake_case")]
@@ -508,6 +526,24 @@ mod tests {
         ] {
             assert!(!json.contains(forbidden), "waiting view leaked {forbidden}");
         }
+    }
+
+    #[test]
+    fn round_advancing_classification_covers_every_action_variant() {
+        assert!(GameAction::PlayToDutch {
+            source: ActionSource::Blitz,
+            card_id: "p1:blue:1".to_owned(),
+            target_color: CardColor::Blue,
+        }
+        .is_round_advancing());
+        assert!(GameAction::MoveToPost {
+            source: ActionSource::Post { index: 0 },
+            card_id: "p1:blue:1".to_owned(),
+            target_post: 1,
+        }
+        .is_round_advancing());
+        assert!(!GameAction::DealWood.is_round_advancing());
+        assert!(!GameAction::RecycleHand.is_round_advancing());
     }
 
     #[test]

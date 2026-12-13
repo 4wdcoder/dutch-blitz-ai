@@ -26,6 +26,9 @@ uuid.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 serde_json.workspace = true
+# `test-util` enables the paused clock (`tokio::time::pause`/`advance`) used
+# by the stall-rotation tests.
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 
 [lints]

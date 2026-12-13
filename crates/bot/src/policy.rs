@@ -172,9 +172,10 @@ fn post_pair_legal(card: &PublicCard, target_top: &PublicCard) -> bool {
 ///   source only moves when the visible Blitz top can refill the emptied pile,
 ///   and a longer source is never split onto a shorter target. Taking a Post
 ///   top onto a target at least as long as the source strictly increases
-///   `Σ len²`, so Post tops can never cycle forever. That matters because any
-///   legal Post move suppresses the server's stall rotation, and a ping-pong
-///   loop would hang the round instead of letting `try_rotate` end it.
+///   `Σ len²`, so Post tops can never cycle forever. That matters because an
+///   accepted Post move counts as progress on the server — it suppresses the
+///   scheduled stall rotation — and a ping-pong loop would hang the round
+///   instead of letting `try_rotate` end it.
 ///
 /// No card hidden under a Post top is ever read: a buried card is face down
 /// for every player (`RULES.MD` "Replacing Empty Post Piles").
@@ -735,7 +736,8 @@ mod tests {
     }
 
     /// Splitting a longer Post onto a shorter one is rejected: it would let
-    /// Post tops cycle forever and hang the round's stall rotation.
+    /// Post tops cycle forever, and since every accepted Post move counts as
+    /// progress, the round could never stall.
     #[test]
     fn longer_pile_is_not_split_onto_a_shorter_one() {
         let mut view = base_view();
