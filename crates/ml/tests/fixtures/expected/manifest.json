@@ -1,0 +1,84 @@
+{
+  "dataset_id": "fixture-001",
+  "feature_schema_version": "ml-feature-schema-v1",
+  "dimension": 3745,
+  "normalization": {
+    "max_round": 10.0,
+    "max_target_score": 100.0,
+    "max_blitz_count": 10.0,
+    "max_wood_count": 30.0,
+    "max_hand_count": 30.0,
+    "max_post_count": 10.0,
+    "max_dutch_pile_count": 10.0,
+    "max_completed_piles": 16.0,
+    "max_total_dutch_cards": 160.0
+  },
+  "split_seed": 42,
+  "source_files": [
+    "tests/fixtures/raw-run/game-01.jsonl",
+    "tests/fixtures/raw-run/game-02.jsonl",
+    "tests/fixtures/raw-run/game-03.jsonl",
+    "tests/fixtures/raw-run/game-04.jsonl",
+    "tests/fixtures/raw-run/game-05.jsonl",
+    "tests/fixtures/raw-run/game-06.jsonl"
+  ],
+  "game_ids": {
+    "train": [
+      "fixture-game-05",
+      "fixture-game-01",
+      "fixture-game-04",
+      "fixture-game-03"
+    ],
+    "val": [
+      "fixture-game-02"
+    ],
+    "test": [
+      "fixture-game-06"
+    ]
+  },
+  "train_game_ids": [
+    "fixture-game-05",
+    "fixture-game-01",
+    "fixture-game-04",
+    "fixture-game-03"
+  ],
+  "val_game_ids": [
+    "fixture-game-02"
+  ],
+  "test_game_ids": [
+    "fixture-game-06"
+  ],
+  "sample_counts": {
+    "train": 20,
+    "val": 5,
+    "test": 5
+  },
+  "train_samples": 20,
+  "val_samples": 5,
+  "test_samples": 5,
+  "excluded_records": 0,
+  "skipped_games": 0,
+  "duplicate_records": 0,
+  "schema_groups": [
+    {
+      "name": "card_location",
+      "offset": 0,
+      "len": 3520
+    },
+    {
+      "name": "player",
+      "offset": 3520,
+      "len": 152
+    },
+    {
+      "name": "central_dutch",
+      "offset": 3672,
+      "len": 64
+    },
+    {
+      "name": "context",
+      "offset": 3736,
+      "len": 9
+    }
+  ]
+}

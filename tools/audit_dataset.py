@@ -111,15 +111,28 @@ FLOAT_TOLERANCE = 1e-5  # Rust f32 values round-tripped through JSON
 
 
 class Audit:
-    """Collects failures and informational notes."""
+    """Collects failures and informational notes.
 
-    def __init__(self) -> None:
-        self.failures: List[str] = []
+    ``known_damage`` lists check IDs whose failures are deliberate and
+    accepted (ticket 17: the raw collector manifest still records the
+    pre-damage corpus, so its record-count check is expected to fail).
+    Those failures are demoted to notes instead of failing the run.
+    """
+
+    def __init__(self, known_damage: Optional[Set[str]] = None) -> None:
+        self.failures: List[Tuple[Optional[str], str]] = []
         self.notes: List[str] = []
+        self.known_damage: Set[str] = set(known_damage or ())
+        self.matched_known: Set[str] = set()
 
-    def check(self, condition: bool, message: str) -> None:
-        if not condition:
-            self.failures.append(message)
+    def check(self, condition: bool, message: str, check_id: Optional[str] = None) -> None:
+        if condition:
+            return
+        if check_id and check_id in self.known_damage:
+            self.matched_known.add(check_id)
+            self.notes.append(f"known damage (expected) [{check_id}]: {message}")
+            return
+        self.failures.append((check_id, message))
 
     def note(self, message: str) -> None:
         self.notes.append(message)
@@ -241,10 +254,12 @@ def audit_raw(raw_dir: str, audit: Audit) -> Tuple[Dict[Tuple[str, int], Dict[st
 
     if raw_manifest:
         audit.check(raw_manifest.get("games") == len(files),
-                    f"raw manifest games={raw_manifest.get('games')} but found {len(files)} files")
+                    f"raw manifest games={raw_manifest.get('games')} but found {len(files)} files",
+                    check_id="raw.manifest.games")
         audit.check(raw_manifest.get("records") == transitions + game_end_count,
                     f"raw manifest records={raw_manifest.get('records')} but found "
-                    f"{transitions + game_end_count}")
+                    f"{transitions + game_end_count}",
+                    check_id="raw.manifest.records")
 
     if transitions:
         rate = rejected / transitions
@@ -512,12 +527,17 @@ def audit_dataset(
     audit.check(dense_mismatches == 0, f"{dense_mismatches} dense feature vectors differ from raw views")
 
     total = sum(len(records) for records in shards.values())
-    expected_samples = (sum(1 for _ in states)
-                        - manifest.get("excluded_records", 0)
-                        - manifest.get("duplicate_records", 0))
+    # `states` is keyed by (game_id, state_version), so duplicates from rejected
+    # actions are already collapsed and must not be subtracted again. Records
+    # excluded as invalid_json were never parsed into `states`; every other
+    # excluded state was indexed, so only those are subtracted.
+    unparsed = sum(count for reason, count in manifest.get("excluded_by_reason", {}).items()
+                   if reason.startswith("invalid_json"))
+    expected_samples = (len(states)
+                        - (manifest.get("excluded_records", 0) - unparsed))
     audit.check(total == expected_samples,
                 f"sample accounting: {total} shards records != {expected_samples} "
-                "(distinct states minus excluded minus duplicates)")
+                "(distinct states minus excluded states)")
     audit.note(f"dataset: {manifest.get('dataset_id')}, games={len(raw_games)}, "
                f"samples={total}, duplicates={manifest.get('duplicate_records')}")
     return shards
@@ -552,9 +572,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--raw", required=True, help="directory holding collector JSONL + manifest.json")
     parser.add_argument("--dataset", required=True, help="dataset directory from build-dataset")
     parser.add_argument("--rerun", help="optional second build from the same raw input, for determinism")
+    parser.add_argument(
+        "--known-damage",
+        action="append",
+        default=[],
+        metavar="CHECK_ID",
+        help="declare a check ID as an expected, deliberate failure (repeatable); "
+             "such failures are reported as notes and do not fail the run. "
+             "Current IDs: raw.manifest.games, raw.manifest.records. "
+             "An ID that matches no failing check is an error, so typos cannot "
+             "silently disable the audit.",
+    )
     args = parser.parse_args(argv)
 
-    audit = Audit()
+    audit = Audit(known_damage=set(args.known_damage))
     try:
         states, game_ids = audit_raw(args.raw, audit)
         audit_dataset(args.dataset, states, game_ids, audit)
@@ -566,10 +597,21 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     for note in audit.notes:
         print(f"note: {note}")
+    unused = audit.known_damage - audit.matched_known
+    if unused:
+        print("\nERROR: --known-damage named a check that did not fail:", file=sys.stderr)
+        for check_id in sorted(unused):
+            print(f" - {check_id}", file=sys.stderr)
+        print("fix the ID (see --help) so the flag cannot mask a real regression",
+              file=sys.stderr)
+        return 2
     if audit.failures:
         print("\nFAIL")
-        for failure in audit.failures:
+        for check_id, failure in audit.failures:
             print(f" - {failure}")
+            if check_id:
+                print(f"   (check id: {check_id}; if this failure is deliberate, "
+                      f"re-run with --known-damage {check_id})")
         return 1
     print("\nPASS: raw collector, dataset accounting, splits, and all re-encoded features agree")
     return 0

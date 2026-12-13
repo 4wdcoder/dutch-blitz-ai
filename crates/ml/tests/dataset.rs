@@ -272,3 +272,93 @@ fn determinism_same_input_seed() {
     assert_eq!(manifest_a["game_ids"], manifest_b["game_ids"]);
     assert_eq!(manifest_a["sample_counts"], manifest_b["sample_counts"]);
 }
+
+/// One valid transition record for `game_id` (mirrors the collector shape).
+fn transition_line(game_id: &str, state_version: u64) -> String {
+    serde_json::json!({
+        "kind": "transition",
+        "game_id": game_id,
+        "seed": 1,
+        "round": 0,
+        "step": state_version,
+        "player_id": "p0",
+        "seat": 0,
+        "policy": "simple",
+        "observation_before": make_view(game_id, state_version),
+        "candidates": [],
+        "chosen": {"type": "deal_wood"},
+        "accepted": true,
+        "observation_after": make_view(game_id, state_version + 100)
+    })
+    .to_string()
+}
+
+/// Ticket 17, review finding 5: the documented `build-dataset -i DIR`
+/// regeneration must ingest only collector `*.jsonl` files. A real corpus
+/// directory carries `.DS_Store`, stray notes (`42-sample.json`), the collector
+/// `manifest.json`, and — since ticket 17 — the tracked `SHA256SUMS` pin; none
+/// of them may reach the builder (a binary `.DS_Store` used to abort the whole
+/// build with "stream did not contain valid UTF-8").
+#[test]
+fn directory_input_reads_only_jsonl_and_skips_junk() {
+    let tmp = TempDir::new().unwrap();
+    let input_dir = tmp.path().join("raw");
+    fs::create_dir_all(&input_dir).unwrap();
+
+    write_jsonl(
+        &input_dir.join("a.jsonl"),
+        &[transition_line("game-a", 1), transition_line("game-a", 2)],
+    );
+    write_jsonl(&input_dir.join("b.jsonl"), &[transition_line("game-b", 1)]);
+    write_jsonl(&input_dir.join("c.jsonl"), &[transition_line("game-c", 1)]);
+
+    // Environment junk inside the corpus directory.
+    fs::write(input_dir.join("manifest.json"), "{}").unwrap();
+    fs::write(input_dir.join("42-sample.json"), "{\"note\":\"stray\"}").unwrap();
+    fs::write(input_dir.join("SHA256SUMS"), "deadbeef  a.jsonl\n").unwrap();
+    fs::write(
+        input_dir.join(".DS_Store"),
+        [0u8, 0x00, 0x96, 0x8e, 0xff, 0x01],
+    )
+    .unwrap();
+
+    let out_dir = tmp.path().join("out");
+    let report = build_dataset(BuildDatasetConfig {
+        inputs: vec![input_dir.clone()],
+        output: out_dir.clone(),
+        seed: 7,
+        dataset_id: Some("dir1".into()),
+    })
+    .unwrap_or_else(|e| panic!("directory build must ignore non-JSONL junk: {e}"));
+
+    assert_eq!(
+        report.game_count, 3,
+        "only the three .jsonl games are inputs"
+    );
+    assert_eq!(
+        report.excluded_records, 0,
+        "no junk line was parsed as a raw record"
+    );
+    assert_eq!(
+        report.source_files,
+        vec![
+            input_dir.join("a.jsonl").display().to_string(),
+            input_dir.join("b.jsonl").display().to_string(),
+            input_dir.join("c.jsonl").display().to_string(),
+        ],
+        "source_files must be exactly the *.jsonl set"
+    );
+
+    // The same junk passed explicitly as a file is filtered too.
+    let only_junk = tmp.path().join("only-junk");
+    let err = build_dataset(BuildDatasetConfig {
+        inputs: vec![input_dir.join("42-sample.json")],
+        output: only_junk,
+        seed: 7,
+        dataset_id: Some("dir2".into()),
+    });
+    assert!(
+        matches!(err, Err(dutch_blitz_ml::dataset::BuildDatasetError::Other(ref msg)) if msg.contains("no input files")),
+        "an explicitly passed non-JSONL file must not be ingested, got: {err:?}"
+    );
+}

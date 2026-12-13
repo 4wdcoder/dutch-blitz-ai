@@ -1,0 +1,117 @@
+//! Ticket 17, review finding 3: always-running encoder/record-format guard.
+//!
+//! `rebuild_smoke.rs` guards the full archival corpus but lives under the
+//! gitignored `data/`, so it skips on a fresh clone. This test is the
+//! complement: it rebuilds the tiny committed fixture under
+//! `crates/ml/tests/fixtures/raw-run/` through the production `build_dataset`
+//! path (the same code `build-dataset` runs) and byte-compares every output
+//! against the committed expected shards. No `data/` dependency, no skip —
+//! any encoder or compact-record-format drift fails here in any clone.
+//!
+//! Regenerate the fixture bytes (only after an intentional format change):
+//!
+//! ```sh
+//! cargo test -p dutch-blitz-ml --test generate_fixture -- --ignored --nocapture
+//! ```
+//!
+//! The input path is the relative `tests/fixtures/raw-run` form because
+//! `manifest.json`'s `source_files` records inputs exactly as passed, and the
+//! committed bytes were produced that way (cargo runs integration tests with
+//! the package root as the working directory).
+
+use dutch_blitz_ml::dataset::{build_dataset, BuildDatasetConfig};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+
+/// The four files a build produces for a dataset id.
+const SHARDS: [&str; 4] = ["train.jsonl", "val.jsonl", "test.jsonl", "manifest.json"];
+
+/// Relative to the package root (the test working directory).
+const RAW_DIR: &str = "tests/fixtures/raw-run";
+
+/// Committed expected output, located via the package root so the comparison
+/// does not depend on the working directory.
+fn expected_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/expected")
+}
+
+/// Report the first difference between a rebuilt and an expected file with
+/// enough context to identify what drifted.
+fn assert_same_bytes(label: &str, rebuilt: &[u8], expected: &[u8]) {
+    if rebuilt == expected {
+        return;
+    }
+    let mismatch = rebuilt
+        .iter()
+        .zip(expected)
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| rebuilt.len().min(expected.len()));
+    let excerpt = |bytes: &[u8]| {
+        let upto = mismatch.min(bytes.len());
+        let start = bytes[..upto]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let end = bytes[upto..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|i| upto + i)
+            .unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[start..end]).into_owned()
+    };
+    panic!(
+        "{label}: fixture rebuild differs from the committed expected bytes at byte \
+         {mismatch} (rebuilt {} bytes, expected {} bytes).\n\
+         rebuilt: {}\n\
+         expected: {}\n\
+         The encoder, the compact record format, or the split RNG (`rand` version) \
+         changed. If intentional, regenerate the fixture with\n\
+           cargo test -p dutch-blitz-ml --test generate_fixture -- --ignored --nocapture\n\
+         and commit the updated tests/fixtures/ bytes.",
+        rebuilt.len(),
+        expected.len(),
+        excerpt(rebuilt),
+        excerpt(expected),
+    );
+}
+
+#[test]
+fn fixture_rebuild_matches_expected_bytes() {
+    let raw = Path::new(RAW_DIR);
+    assert!(
+        raw.is_dir(),
+        "{RAW_DIR} missing — run this test from the package root (cargo does) or \
+         restore the committed fixture"
+    );
+
+    let out = TempDir::new().expect("temp output dir");
+    let report = build_dataset(BuildDatasetConfig {
+        inputs: vec![PathBuf::from(RAW_DIR)],
+        output: out.path().to_path_buf(),
+        seed: 42,
+        dataset_id: Some("fixture-001".into()),
+    })
+    .unwrap_or_else(|e| panic!("fixture rebuild through the production path failed: {e}"));
+
+    let expected = expected_dir();
+    for shard in SHARDS {
+        let rebuilt = fs::read(out.path().join(shard))
+            .unwrap_or_else(|e| panic!("read rebuilt {shard}: {e}"));
+        let expected_bytes =
+            fs::read(expected.join(shard)).unwrap_or_else(|e| panic!("read expected {shard}: {e}"));
+        assert_same_bytes(shard, &rebuilt, &expected_bytes);
+    }
+
+    // Byte comparison first, so its actionable regeneration hint survives even
+    // when the rebuild itself is incomplete.
+    assert_eq!(
+        report.excluded_records, 0,
+        "fixture rebuild excluded records; the committed fixture expects none"
+    );
+    assert_eq!(
+        report.skipped_games, 0,
+        "fixture rebuild skipped games; the committed fixture expects none"
+    );
+}

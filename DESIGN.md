@@ -958,6 +958,14 @@ is created on startup but no JSONL files are written yet, and self-play `traject
 playback is not implemented. The collector format under `data/raw/<run>/<seed>-<index>.jsonl`
 (see §7.3) is implemented and is the only replay source today.
 
+**Two-layer data flow (ticket 17, implemented):** `data/raw/<run>/*.jsonl` is the archival,
+lossless layer and `data/dataset/<id>/*.jsonl` is derived from it through `build-dataset`;
+the contract, retention rationale, non-goal, and regeneration workflow are canonical in
+`docs/ml.md` §4.2. The always-running fixture guard (`crates/ml/tests/rebuild_fixture.rs`)
+and the full-corpus guard (`crates/ml/tests/rebuild_smoke.rs`, where `data/` exists) rebuild
+through the production `build_dataset` path and byte-compare, so encoder or record-format
+drift fails in tests rather than at load time.
+
 ### 8.1 File layout (future, not implemented)
 
 ```text

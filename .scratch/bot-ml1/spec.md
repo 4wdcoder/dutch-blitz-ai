@@ -88,6 +88,33 @@ benchmark harness live in `crates/bot`, which already owns the simple and mid po
 4. The policy head trains on recorded decisions, then the benchmark harness measures
    `bot-ml1` against the baselines.
 
+### Two layers: archival raw, derived compact
+
+**Decision (ticket 17):** raw collector JSONL is the **archival ground truth** — lossless
+`PublicGameView` records plus candidates and the chosen action, never rewritten and never
+replaced by encoded vectors — and compact shards are **derived** from it through
+`build-dataset`, versioned by `feature_schema_version`, with
+`DatasetManifest.source_files` recording provenance. Raw is retained for replay, policy
+re-encoding after an encoder change, and future feature-schema versions; training reads
+only the derived layer, and no production code path reads compact shards as archival input.
+
+**Non-goal:** the collector must never emit only encoded feature vectors, and a compact
+record must always be decodable back to the `PublicGameView` it came from. Compressing or
+reformatting the raw layer (tickets 18/19) may change its bytes on disk but must preserve
+that round trip; a compact record that cannot be traced back to its raw view makes a
+feature-schema change unrecoverable for existing runs.
+
+- Operational contract, regeneration workflow, raw pin, and guardrail tests:
+  `docs/ml.md` §4.2 (**canonical**).
+- Audit procedure: `docs/ml.md` §4.3 and `tools/README.md`. The current smoke-001
+  baseline is seed 428 (20 distinct games, 25,618 raw records; dataset split seed
+  428, 16,795 / 5,135 / 3,668 samples, 0 duplicates) and passes the plain audit;
+  `--known-damage` remains a generic mechanism, not expected for this corpus.
+  Historical/superseded: the previous seed-42 corpus had known damage
+  (2026-11-24: `42-0.jsonl` clobbered with a copy of `42-19.jsonl`; derived
+  dataset regenerated from the surviving 19-game corpus, previous 20-game
+  dataset archived), replaced after the accepted demo by explicit user decision.
+
 ## Feature schema v1
 
 | Group | Contents | Approx. features |

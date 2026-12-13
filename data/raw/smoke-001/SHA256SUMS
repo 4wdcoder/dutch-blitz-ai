@@ -1,0 +1,31 @@
+# SHA256SUMS - data/raw/smoke-001 archival raw corpus (ticket 17)
+# This pins the current seed-428 archival smoke-001 raw corpus (20 games,
+# 25,618 records; manifest.json seed 428) for ticket-17 drift/tamper detection.
+# The previous seed-42 corpus - with its 2026-11-24 42-0.jsonl clobber of
+# 42-19.jsonl (game 10d2a75b-… lost, unrecoverable) - was superseded after the
+# accepted demo by explicit user decision; that historical incident, documented
+# in ticket 17 / docs/ml.md §4.2, does not describe the files pinned below.
+# Verify with: shasum -a 256 -c SHA256SUMS
+# Regenerate after an intentional corpus change, preserving this header:
+#   shasum -a 256 *.jsonl manifest.json >> SHA256SUMS
+44117c062b517cbb4d9752a1ed34d6e4e252ab39a866c164b9e91c2a3028d9de  428-0.jsonl
+26ecbd7c96f57c1768c4104a9df874e7c0e2a5bd8a28791395414bf184b13214  428-1.jsonl
+c9f514108ab4d66fdd9a044c968f35dfa1cfecdfdcd942d56b56701d7a5e3edb  428-10.jsonl
+129eae44fd28227f73b456c0ac65b239095fe3bb0cddaf62c305365aeb770f39  428-11.jsonl
+81ecfee8ccb0e5b324e5a86fb2b071302cba56afe25589723f0985efeed0cb90  428-12.jsonl
+9759e6ce0c0ced4b19a5ae5e044e91f4878e05c8a87c21b937577327ec0b0203  428-13.jsonl
+148d5e6b614b622ba6477adeb8b73ebda1f61e6ae1a15c8f8ceb236082586460  428-14.jsonl
+7b3c7602c6e44aec843a9252654a832bf1c88e43a5f9550829f9ea904ff9d111  428-15.jsonl
+f116ac2d22999f30e9584dbb02deae6ac0602ca43c87b9267720ef7b663489d0  428-16.jsonl
+0de2bf2febb36d26c605d5ec143649fba93e3b447cee2b58fddc13b22e0464dc  428-17.jsonl
+eb621abe45aabe18bb25eed092fef88f0d22e61c9b058cda7d096f6794be5662  428-18.jsonl
+25542c554b185482fa9ea5cf300f1fb3e8df294ee022d33db07bd6e90e52b4f1  428-19.jsonl
+65cc35ec0396eb699459b397a0f5ca7b78b21148044b7d0a9a5bb616882e9dd7  428-2.jsonl
+e7e98b6bbcabc70ca5849a787556e37af9997b372c5c0cadcfb4e2a18c755284  428-3.jsonl
+bd11a4827e01e84ccec31a186de7069675e05f2ea8829b3fa0963f20b5107665  428-4.jsonl
+7a3005f089cfc35163f445b1667c70dce1447b34f2f7c7ce4c8187ec04b14a9f  428-5.jsonl
+5dce81d4c9d35aba6016e287f673293c6325db41d614fdd19cd91c99e3361df3  428-6.jsonl
+4210e3d17f87b93fd72b8e9784c2f9df795eabae02de55ff504c7f6062c28592  428-7.jsonl
+5c0ccdacbb03d2bac222f220b81a462ad924af18228c06ca7f0fe1d5d0e8c6fe  428-8.jsonl
+904cd2655c80c8fc01e9f9be2ed72aa563a1cb60c84fce206a76efed680ca8a8  428-9.jsonl
+9fcc45a572fd16eeddbd8616a6907ab4b833f2d9df876cee37f269e2c06256d6  manifest.json

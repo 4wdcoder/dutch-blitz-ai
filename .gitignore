@@ -1,4 +1,13 @@
-/data/
+# Everything under data/ is too large for git (raw corpus + derived datasets).
+# Exception (ticket 17): the tracked SHA256SUMS pin makes the archival raw
+# corpus verifiable from any clone. Git cannot re-include a file whose parent
+# directory is excluded, so the traversal is un-ignored step by step.
+/data/*
+!/data/raw/
+/data/raw/*
+!/data/raw/*/
+/data/raw/*/*
+!/data/raw/*/SHA256SUMS
 /artifacts/
 /target/
 /logs/

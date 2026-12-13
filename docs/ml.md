@@ -340,14 +340,22 @@ references are in §9.
 ### 4.1 Collect raw transitions
 
 ```sh
+# DESTROYS THE ARCHIVAL LAYER — never run this on a corpus you still need.
+# `data/raw/` is the lossless ground truth (see §4.2); archive it first:
+#   mkdir -p data/raw/_archive && cp -R data/raw/smoke-001 \
+#     data/raw/_archive/smoke-001-$(date +%Y%m%d)
+# (convention: `<id>-<desc>-<date>`, a leading `_` marks a directory no
+# tool should read). Derived datasets are archived the same way under
+# `data/dataset/_archive/`. Then wipe only what you intend to rebuild:
 rm -rf data/raw/smoke-001 data/dataset/smoke-001 data/dataset/smoke-001-rerun
 
 cargo run --release -p dutch-blitz-bot --bin collect -- \
-  --out data/raw/smoke-001 --games 20 --seed 42 --target-score 75 \
+  --out data/raw/smoke-001 --games 20 --seed 428 --target-score 75 \
   --players 4 --policy-mix simple,mid
 ```
 
-Flags: `--out`, `--games` (default 20), `--seed` (42), `--target-score` (75), `--players` (4),
+Flags: `--out`, `--games` (default 20), `--seed` (default 42; the smoke-001 collection passes
+428 explicitly), `--target-score` (75), `--players` (4),
 `--policy-mix` (default `simple,mid,random`). Use **four players**: schema v1 has only three
 post slots per seat. A larger production-style collection uses more games, e.g. the recorded
 65-game / 10,801-record run from ticket 06.
@@ -364,7 +372,7 @@ target score. Only public views and the candidate list are written; hidden cards
 serialized.
 
 **Produces:** one `<out>/<seed>-<game_index>.jsonl` per game (for example
-`data/raw/smoke-001/42-0.jsonl`) plus `<out>/manifest.json` holding the collection settings and
+`data/raw/smoke-001/428-0.jsonl`) plus `<out>/manifest.json` holding the collection settings and
 total record count. Each line is a `kind: "transition"` record (game id, seed, round, step,
 acting player/seat/policy, `observation_before`, labeled `candidates`, `chosen`, `accepted`,
 `observation_after`) or a final `kind: "game_end"` record (finished flag, scores, winners,
@@ -374,23 +382,50 @@ blitzer). Per-game and total counts go to stderr.
 informational; the dataset builder deduplicates the repeated snapshots. Pass the outcome to
 §4.2.
 
-**Example output size:** the smoke collection is 25,304 records over 20 games, about 1,265 per
-game.
+**Example output size (current seed-428 corpus, ticket 17):** the current `smoke-001` collection
+is 25,618 records over 20 game files — 20 distinct games — about 1,281 per game. A fresh
+`--games 20` collection would be a *new* 20-game corpus (new game/player UUIDs), not a
+reproduction of this one: do not expect re-running this command to reproduce the tracked
+`SHA256SUMS` pin or the current dataset.
 
 ### 4.2 Build the compact dataset
+
+**This section is canonical** for the two-layer data-flow contract and the regeneration
+workflow. The ticket spec (`.scratch/bot-ml1/spec.md` §Data flow) and `DESIGN.md` §8 keep
+only the decision record and a one-line pointer here.
+
+**The contract — two layers, never interchangeable:**
+
+| Layer | Path | Role | Rules |
+|---|---|---|---|
+| **Archival (ground truth)** | `data/raw/<run>/*.jsonl` | Full `PublicGameView` records + chosen action | Never edited, never re-encoded in place, never replaced by feature vectors. Retained for replay, for policy re-encoding after an encoder change, and for future `feature_schema_version`s. Pinned by the tracked `data/raw/<run>/SHA256SUMS`. |
+| **Derived (training input)** | `data/dataset/<id>/*.jsonl` | Compact schema-v1 records | Rebuildable from raw through `build-dataset` at any time; versioned by `feature_schema_version`; `manifest.json`'s `source_files` records exactly which raw files it came from. Never edited by hand. |
+
+Non-goal: the collector must never emit only encoded feature vectors — a compact record must
+always be decodable back to the `PublicGameView` it came from. Training reads only the
+derived layer; nothing in production reads compact shards as archival input.
 
 ```sh
 cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
   -i data/raw/smoke-001 -o data/dataset/smoke-001 \
-  --seed 42 --dataset-id smoke-001
+  --seed 428 --dataset-id smoke-001
 ```
 
+**Regeneration workflow (canonical form):** the command above is the *only* documented way
+to (re)build `smoke-001` — one repeatable `-i <dir>` per raw corpus, one `-o`, fixed
+`--seed 428` and `--dataset-id`. Re-run it whenever the encoder, compact record format, or
+split RNG changes, then verify with §4.3. Directories are filtered to `*.jsonl` (dotfiles
+such as `.DS_Store`, the collector `manifest.json`, the `SHA256SUMS` pin, and stray notes
+like `<seed>-sample.json` are ignored), so the `-i DIR` form is safe on a real corpus directory.
+
 Flags: positional `[INPUT]...` **or** repeatable `-i/--input`, required `-o/--out`, `--seed`
-(42), `--dataset-id` (optional; pass one to avoid `dataset-<seed>` collisions). Output:
+(default 42; the smoke-001 regeneration passes 428 explicitly), `--dataset-id` (optional; pass
+one to avoid `dataset-<seed>` collisions). Output:
 `train.jsonl`, `val.jsonl`, `test.jsonl`, `manifest.json`, split 70/15/15 by whole game.
 
-**Reads:** collector JSONL under each input. Directories are scanned recursively and every file
-except `manifest.json` is read as JSONL; individual files may also be passed. This is the only
+**Reads:** collector JSONL under each input. Directories are scanned recursively and only
+`*.jsonl` files that are not dotfiles are read as JSONL; individual files may also be passed
+(they go through the same filter). This is the only
 source of samples; no game is replayed or regenerated.
 
 **Does:** validates every transition, re-encodes `observation_before` into the 3745-float
@@ -410,12 +445,51 @@ skipped games, duplicates) goes to stderr.
 part of the raw input was unusable and is worth inspecting before training. Do not edit the
 shards by hand; rebuild from raw data instead. Verify with §4.3.
 
+**Guardrails (ticket 17):**
+
+- **Always-running drift test (any clone):**
+  `cargo test -p dutch-blitz-ml --test rebuild_fixture` rebuilds the committed fixture
+  corpus `crates/ml/tests/fixtures/raw-run/` through this same `build_dataset` path and
+  byte-compares against `crates/ml/tests/fixtures/expected/`. It needs no `data/` and never
+  skips, so encoder or record-format drift fails in any clone. Regenerate the fixture bytes
+  only after an intentional format change with
+  `cargo test -p dutch-blitz-ml --test generate_fixture -- --ignored --nocapture` and
+  commit the updated `tests/fixtures/` files.
+- **Full-corpus check:** `cargo test -p dutch-blitz-ml --test rebuild_smoke` rebuilds this
+  dataset from `data/raw/smoke-001` with seed 428 through the same `build_dataset` code path
+  and asserts byte equality of `train.jsonl`, `val.jsonl`, `test.jsonl`, and `manifest.json`
+  (the failure message prints the rebuild command above). `data/` is gitignored, so on a
+  fresh clone it skips **with a notice** — the notice only shows under
+  `cargo test -p dutch-blitz-ml --test rebuild_smoke -- --nocapture`; setting `CI` or
+  `DUTCH_BLITZ_REQUIRE_DATA` (any non-empty value) turns a missing corpus into a failure
+  instead of a skip, so deleting the guarded dataset can never turn the guard green.
+- **Raw pin:** `data/raw/smoke-001/SHA256SUMS` is tracked (`.gitignore` exception) and
+  verified by `raw_corpus_matches_tracked_sha256sums` in the same test file — one changed,
+  added, removed, or renamed raw file fails. Its header documents the current seed-428
+  baseline (and the superseded seed-42 incident below) and how to regenerate it after an
+  intentional corpus change.
+
+Raw is the archival layer and is never regenerated from the compact form. **Historical,
+superseded damage (previous seed-42 corpus):** `42-0.jsonl` was overwritten on 2026-11-24
+with a copy of `42-19.jsonl`, so that corpus covered 19 of its original 20 games; the
+previous 20-game dataset is preserved under
+`data/dataset/_archive/smoke-001-20games-20261212/`. By explicit user decision after the
+accepted demo, that corpus was replaced by the current seed-428 baseline (20 distinct
+games, 25,618 raw records; dataset split seed 428, 16,795 train / 5,135 val / 3,668 test
+samples, 0 duplicates). No `--known-damage` declaration is expected for the current corpus:
+the plain audit (§4.3) should `PASS` (see `tools/README.md`); `--known-damage` remains a
+generic mechanism for declaring a deliberate failure on some other corpus.
+
+**Archive convention:** archived corpora and datasets live in `data/raw/_archive/` and
+`data/dataset/_archive/` named `<id>-<desc>-<date>` (e.g.
+`smoke-001-20games-20261212`); a leading `_` marks a directory that no tool reads.
+
 ### 4.3 Audit before training
 
 ```sh
 cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
   -i data/raw/smoke-001 -o data/dataset/smoke-001-rerun \
-  --seed 42 --dataset-id smoke-001
+  --seed 428 --dataset-id smoke-001
 
 python3 tools/audit_dataset.py \
   --raw data/raw/smoke-001 \
@@ -427,7 +501,12 @@ The audit independently re-derives all 160 card classes and 225 non-card values 
 public views and compares them with the compact records; `--rerun` checks that two builds from
 the same raw input are byte-identical. `PASS` exits 0, `FAIL` exits 1 (do not train on that
 dataset), bad input exits 2. Notes (e.g. duplicate records from rejected actions, score ratios
-outside `[0, 1]`) are informational. See `tools/README.md`.
+outside `[0, 1]`) are informational. `--known-damage <check-id>` (repeatable) is a generic
+mechanism that declares a *deliberate* failure on some corpus and reports it as a note instead
+of a failure; naming a check id that does not fail is an error (exit 2) so the flag cannot mask
+a real regression. The current seed-428 smoke-001 corpus needs no such declaration — the plain
+audit above should `PASS`. (The superseded seed-42 corpus was the historical case that needed
+`--known-damage raw.manifest.records`.) See `tools/README.md`.
 
 **Reads:** the raw collector directory, the built dataset, and — only with `--rerun` — a second
 dataset built from the same raw input with the same flags and seed.
@@ -765,20 +844,22 @@ took about 62 s on CPU for 17.5k samples, and the gate-count comparison at targe
 
 ### 5.2 Data first, then capacity
 
-The current smoke dataset is 20 games. That is enough to prove the pipeline works, not enough to
-learn a strong policy. Before tuning anything, ask whether the model has seen enough games.
+The current smoke dataset is 20 games (seed 428; the previous seed-42 corpus had lost one
+raw file on 2026-11-24 and was superseded, see §4.2). That is enough to prove the pipeline works,
+not enough to learn a strong policy. Before tuning anything, ask whether the model has seen
+enough games.
 
 | Lever | Effect | Cost | When to use |
 |---|---|---|---|
 | **More games** | Broadest improvement; reduces overfitting and covers more board states | Collection time + retraining | **First choice.** A few hundred games are a more meaningful dataset than a few dozen |
 | More epochs | Helps only until validation loss plateaus; afterwards it overfits | Small | After confirming the curves have not plateaued |
-| Larger latent / head | More capacity | Small | Only after more data; on 20 games it mostly memorizes |
+| Larger latent / head | More capacity | Small | Only after more data; on ~20 games it mostly memorizes |
 | Lower learning rate | Stabilizes noisy or spiking loss | Small | When loss jumps or becomes non-finite |
 | Freeze encoder | Less variance, faster policy training | Small | With small datasets, or when the autoencoder is already good |
 | RL fine-tuning | Could exceed imitation | Large, high variance | Only after supervised gates pass; currently recorded as negative |
 
 The ordering matters because capacity and epochs cannot recover information that is not in the
-data. A 32-wide latent trained on 20 games is not better than a 16-wide latent trained on 200.
+data. A 32-wide latent trained on the smoke corpus is not better than a 16-wide latent trained on 200.
 
 ### 5.3 The recommended iteration loop
 
@@ -940,8 +1021,8 @@ the gate signal (for example in CI).
 | Model versions | `ml-autoencoder-v1` / `ml-candidate-policy-v1` |
 | Training data source | Headless in-process self-play through public `GameSlot`; collector `data/raw/smoke-001`, policy mix `simple,mid`; **no HTTP recorder** |
 | Dataset id | `smoke-001` (from `build-dataset --dataset-id`) |
-| Dataset size | 20 collected games (65 games / 10,801 records in the larger ticket-06 run); 17,526 train / 3,824 val / 3,954 test autoencoder samples; 8,741 train / 1,906 val policy decisions |
-| Splits | Whole games, seeded 70/15/15 (`--seed 42`) |
+| Dataset size | 20 collected games / 25,618 raw records (seed 428, current smoke-001 baseline; supersedes the damaged seed-42 corpus — see §4.2; 65 games / 10,801 records in the larger ticket-06 run); 16,795 train / 5,135 val / 3,668 test samples (25,598 total, duplicates 0). The metrics in this card and §7 were measured on the original seed-42 20-game dataset (17,526 / 3,824 / 3,954 samples; 8,741 train / 1,906 val policy decisions), not retrained on the seed-428 corpus |
+| Splits | Whole games, seeded 70/15/15 (`--seed 428` to regenerate the current smoke-001 dataset; the recorded metric runs used seed 42 on the superseded corpus) |
 | Feature schema | `ml-feature-schema-v1`, 3745 dims, normalization copied from the dataset manifest |
 | Candidate schema | 40 floats per action (action/source/type/index/colour/number/target), variable candidate count, no padding |
 | Autoencoder test metrics | total 1.528563; card 1.016572; binary 0.433284; numeric 0.078707; card top-1 0.7325; binary accuracy 0.8221; numeric MAE 0.204005 |
@@ -1169,8 +1250,9 @@ cargo run --release -p dutch-blitz-ml --bin build-dataset -- -i DIR [-i DIR]... 
 **Purpose:** convert collector JSONL into compact, deduplicated, whole-game-split training,
 validation, and test shards.
 
-**Reads:** collector JSONL files. Directories are scanned recursively; every file except
-`manifest.json` is read as JSONL.
+**Reads:** collector JSONL files. Directories are scanned recursively; only `*.jsonl` files
+that are not dotfiles are read (`.DS_Store`, `manifest.json`, `SHA256SUMS`, and other stray
+files in a corpus directory are ignored).
 
 **Writes:** `train.jsonl`, `val.jsonl`, `test.jsonl`, `manifest.json` under `--out`.
 
@@ -1186,6 +1268,9 @@ validation, and test shards.
 
 **Notes:** duplicate `(game_id, state_version)` records collapse into one sample; unencodable
 records are dropped and counted as `excluded`. Splits are by whole game, never by state.
+The documented regeneration workflow (§4.2) always uses the `-i DIR` form; it is the
+canonical one — a directory input now reads only `*.jsonl`, so corpus-directory junk
+(`.DS_Store`, `SHA256SUMS`, stray notes) cannot abort or pollute a rebuild.
 
 ### 9.3 `train-autoencoder` — representation pretraining
 

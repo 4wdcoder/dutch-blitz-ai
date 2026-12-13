@@ -227,13 +227,7 @@ fn collect_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, std::io::Error> {
     for input in inputs {
         if input.is_dir() {
             walk_dir(input, &mut files)?;
-        } else if input.is_file()
-            && input
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(|s| s != "manifest.json")
-                .unwrap_or(true)
-        {
+        } else if input.is_file() && is_raw_jsonl(input) {
             files.push(input.clone());
         }
     }
@@ -242,19 +236,29 @@ fn collect_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, std::io::Error> {
     Ok(files)
 }
 
+/// Whether the builder ingests `path` as collector output: a `*.jsonl` file
+/// that is not a dotfile.
+///
+/// Directory walks use this to skip `.DS_Store`, the tracked `SHA256SUMS` pin,
+/// stray notes such as `<seed>-sample.json`, and any future non-JSONL file in a
+/// corpus directory; explicit file arguments go through the same filter so a
+/// documented `build-dataset -i DIR` invocation cannot ingest something else
+/// (and so a binary file aborts with "no input files" instead of "stream did
+/// not contain valid UTF-8"). See ticket 17, review finding 5.
+fn is_raw_jsonl(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    !name.starts_with('.') && name.ends_with(".jsonl")
+}
+
 fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), std::io::Error> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         if path.is_dir() {
             walk_dir(&path, out)?;
-        } else if path.is_file()
-            && path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(|s| s != "manifest.json")
-                .unwrap_or(true)
-        {
+        } else if path.is_file() && is_raw_jsonl(&path) {
             out.push(path);
         }
     }

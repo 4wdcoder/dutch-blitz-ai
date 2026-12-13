@@ -31,16 +31,25 @@ data on disk. Run the Rust checks separately:
 For reference, a smoke dataset can be produced with:
 
 ```sh
+# DESTROYS THE ARCHIVAL LAYER — `data/raw/` is never edited; archive first
+# (convention: data/raw/_archive/<id>-<desc>-<date>, `_` = no tool reads it):
+#   mkdir -p data/raw/_archive && cp -R data/raw/smoke-001 \
+#     data/raw/_archive/smoke-001-$(date +%Y%m%d)
 rm -rf data/raw/smoke-001 data/dataset/smoke-001 data/dataset/smoke-001-rerun
 
 cargo run --release -p dutch-blitz-bot --bin collect -- \
-  --out data/raw/smoke-001 --games 20 --seed 42 --players 4 \
+  --out data/raw/smoke-001 --games 20 --seed 428 --players 4 \
   --policy-mix simple,mid
 
 cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
   -i data/raw/smoke-001 -o data/dataset/smoke-001 \
-  --seed 42 --dataset-id smoke-001
+  --seed 428 --dataset-id smoke-001
 ```
+
+Note that this re-collects a *fresh* corpus (new UUIDs); it does not reproduce the
+tracked `data/raw/smoke-001/SHA256SUMS` pin or the current dataset (20 distinct
+seed-428 games, 25,618 records). The seed-42 damage described below is historical
+and superseded.
 
 Use four players for the smoke run: the v1 schema encodes only the first three
 post piles per player, so two-player games silently drop their fourth and fifth
@@ -60,13 +69,25 @@ the same result:
 ```sh
 cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
   -i data/raw/smoke-001 -o data/dataset/smoke-001-rerun \
-  --seed 42 --dataset-id smoke-001
+  --seed 428 --dataset-id smoke-001
 
 python3 tools/audit_dataset.py \
   --raw data/raw/smoke-001 \
   --dataset data/dataset/smoke-001 \
   --rerun data/dataset/smoke-001-rerun
 ```
+
+`--known-damage <check-id>` (repeatable) declares a check whose failure is
+**deliberate and accepted** — it is reported as a `note:` line and does not
+fail the run, so the tool can exit 0 on a corpus with known damage while every
+other invariant is still enforced. Naming an id that does not fail is an error
+(exit 2), so a typo cannot silently disable a real check. It is a generic
+mechanism and is **not** expected for the current seed-428 smoke-001 corpus —
+the plain audit above should `PASS`. Available ids include:
+
+- `raw.manifest.records` — collector manifest record count vs the files on
+  disk (the historical seed-42 smoke-001 damage marker, see below).
+- `raw.manifest.games` — collector manifest game count vs the files on disk.
 
 Run `python3 tools/audit_dataset.py --help` for the argument list.
 
@@ -97,7 +118,9 @@ Run `python3 tools/audit_dataset.py --help` for the argument list.
   in `0..21`, numeric values are finite, binary values are exactly `0.0`/`1.0`.
 - No duplicate `(game_id, state_version)` keys within or across shards; every
   dataset state exists in the raw records.
-- Total shard lines equal `distinct raw states - excluded - duplicates`.
+- Total shard lines equal `distinct raw states - excluded states`. Duplicates
+  are already collapsed by `distinct`; records excluded as `invalid_json` were
+  never indexed and are not subtracted.
 
 **Independent feature re-derivation**
 
@@ -117,10 +140,15 @@ Run `python3 tools/audit_dataset.py --help` for the argument list.
 ## Interpreting the result
 
 - `PASS` with exit code `0`: the pipeline and schema v1 encodings agree. Notes
-  are informational; review them but they do not fail the audit.
+  are informational; review them but they do not fail the audit. Failures
+  declared with `--known-damage` appear here as `known damage (expected)`
+  notes.
 - `FAIL` with exit code `1`: each bullet is a concrete broken invariant. Fix the
   collector/encoder/builder and rebuild the dataset; do not train on it.
-- Exit code `2`: bad arguments or unreadable input.
+  Bullets with a `(check id: ...)` suffix tell you the id to pass to
+  `--known-damage` if — and only if — the failure is a deliberate one.
+- Exit code `2`: bad arguments, unreadable input, or a `--known-damage` id that
+  did not match any failing check.
 
 A deliberately corrupted record should fail the audit. For example, setting a
 card class to `99` produces both a range failure and a re-derivation mismatch.
@@ -139,6 +167,29 @@ These are by design and should not be treated as audit bugs:
   seed. Determinism must be checked by rebuilding from the **same raw input**.
 - The default dataset id is `dataset-<seed>`, not a content hash. Pass
   `--dataset-id` to avoid collisions.
+
+## Historical corpus damage (superseded seed-42 smoke-001)
+
+The previous seed-42 smoke-001 corpus had known damage:
+`data/raw/smoke-001/42-0.jsonl` was overwritten on 2026-11-24 with a copy of
+`42-19.jsonl`, losing one game (1,356 transitions) and leaving 19 distinct
+games. Its collector manifest still recorded the original collection
+(`records: 25324`, 20 distinct games), so the audit's *"raw manifest
+records ... but found ..."* check (`raw.manifest.records`) failed for that
+corpus **on purpose** — that failure was the damage marker, declared with
+`--known-damage raw.manifest.records` to get a clean `PASS`/exit 0 while
+everything else was still enforced. The previous 20-game dataset is preserved
+under `data/dataset/_archive/smoke-001-20games-20261212/`.
+
+That corpus is **superseded**: by explicit user decision after the accepted
+demo, smoke-001 was replaced with the current seed-428 baseline (20 distinct
+games, 25,618 records; dataset split seed 428, duplicates 0). No
+`--known-damage` declaration is expected for the current corpus — the plain
+audit should `PASS`/exit 0. The corpus bytes themselves are pinned by the
+tracked `data/raw/smoke-001/SHA256SUMS` (verified by
+`cargo test -p dutch-blitz-ml --test rebuild_smoke`), so any edit to raw shows
+up as a checksum failure. Re-collecting the run invalidates the pin —
+regenerate `SHA256SUMS` per its header.
 
 ## Schema changes
 
