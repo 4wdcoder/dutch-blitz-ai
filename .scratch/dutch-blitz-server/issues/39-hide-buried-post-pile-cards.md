@@ -7,7 +7,14 @@ may see.
 
 **Blocked by:** None. Lower priority than issue 38, which fixes the same leak on the bot side.
 
-**Status:** needs-triage
+**Status:** wontfix
+
+## Comments
+
+- 2026-12-14: Cancelled as permanently deferred by owner decision. The bot-side leak was fixed in
+  ticket 38; full Post Pile contents in the public view remain the documented intended behavior
+  (DESIGN.md §5.5; bot-ml1 ticket 03). Bots must not use buried-card information (ticket 38), but the
+  protocol/visibility change in this ticket will not be pursued.
 
 ## Why this needs a decision, not just a patch
 
