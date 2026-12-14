@@ -4,7 +4,7 @@ pub mod builder;
 pub mod integrity;
 pub mod loader;
 pub mod policy;
-pub(crate) mod raw_io;
+pub mod raw_io;
 pub mod split;
 pub mod store;
 
@@ -22,6 +22,10 @@ pub use loader::{
 pub use policy::{
     load_policy_dataset, PolicyDataError, PolicyDataset, PolicyFilterCounts, PolicySample,
     RawCandidate, RawTransition,
+};
+pub use raw_io::{
+    encode_raw_records_v1, RawFormatError, RawRecordError, RawRecordReader, RAW_FORMAT_V0,
+    RAW_FORMAT_V1,
 };
 pub use split::{split, split_game_ids, split_game_ids_str, split_games, GameSplit};
 pub use store::{

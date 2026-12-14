@@ -356,7 +356,9 @@ cargo run --release -p dutch-blitz-bot --bin collect -- \
 
 Flags: `--out`, `--games` (default 20), `--seed` (default 42; the smoke-001 collection passes
 428 explicitly), `--target-score` (75), `--players` (4),
-`--policy-mix` (default `simple,mid,random`). Use **four players**: schema v1 has only three
+`--policy-mix` (default `simple,mid,random`), and `--format v0|v1` (default **v1** since
+ticket 19; `v0` writes the legacy explicit record encoding and is kept one release as the
+rollback path — compression is independent, both are zstd at write time). Use **four players**: schema v1 has only three
 post slots per seat. A larger production-style collection uses more games, e.g. the recorded
 65-game / 10,801-record run from ticket 06.
 
@@ -374,12 +376,16 @@ serialized.
 **Produces:** one `<out>/<seed>-<game_index>.jsonl.zst` per game since ticket 18
 (zstd-compressed at write time; legacy collections such as the current seed-428
 `smoke-001` corpus are plain `.jsonl`) plus `<out>/manifest.json` holding the collection
-settings, total record count, `compression` (`format`/`extension`/`level`), and per-game
-end summaries (scores/winners/blitzer/record count, used by replay listing). Each decoded
-line is a `kind: "transition"` record (game id, seed, round, step,
+settings, total record count, `compression` (`format`/`extension`/`level`), `format_version`
+(raw record format, ticket 19: `1` by default, `0` with `--format v0`), and per-game
+end summaries (scores/winners/blitzer/record count, used by replay listing; summaries
+keep UUID winners/scores and count decoded records, so the v1 header line is not counted).
+Each decoded line is a `kind: "transition"` record (game id, seed, round, step,
 acting player/seat/policy, `observation_before`, labeled `candidates`, `chosen`, `accepted`,
 `observation_after`) or a final `kind: "game_end"` record (finished flag, scores, winners,
-blitzer). Per-game and total counts go to stderr.
+blitzer) — in v0 files exactly as written; in v1 files (the default) the stored lines are
+the compact encoding defined in §4.2, which readers decode back to these records
+byte-for-byte in meaning. Per-game and total counts go to stderr.
 
 **Check:** the final line says how many records were written. A high rejected-action share is
 informational; the dataset builder deduplicates the repeated snapshots. Pass the outcome to
@@ -408,6 +414,68 @@ Non-goal: the collector must never emit only encoded feature vectors — a compa
 always be decodable back to the `PublicGameView` it came from. Training reads only the
 derived layer; nothing in production reads compact shards as archival input.
 
+#### Raw record formats v0 and v1 (ticket 19)
+
+Both formats store the same decoded records; v1 only removes redundancy from the stored
+bytes. Readers (`build-dataset`, the policy loader, server replay, and
+`tools/audit_dataset.py`) auto-detect the format **per file** from its first line and accept
+mixed v0+v1 (and plain+zstd) corpora; the file extension never decides the record format.
+
+**v0 (legacy):** every line is a full record — transitions carry `player_id` and both
+`observation_before`/`observation_after` as complete `PublicGameView` objects whose cards are
+`{"id": "<uuid>:<color>:<number>", "owner": "<uuid>", "color": ..., "number": ...}` objects.
+
+**v1 (default for new collections):**
+
+- **Header record** — the first line of each game file:
+  `{"kind":"header","format_version":1,"game_id":...,"seed":...,"players":[{"seat":0,"player_id":"<uuid>"}, ...]}`
+  maps each seat to its player UUID once per game. Readers consume it internally; it never
+  reaches validation, the dataset builder, or replay frames.
+- **Seat references** — stored records refer to players by seat: the transition drops
+  `player_id` (its `seat` plus the header reconstruct it), view `players[]`/`scores[]` use
+  `seat` instead of `player_id`, `blitzer`/`winners` are seat numbers, action `card_id`s are
+  `"<seat>:<color>:<number>"`, and a `game_end` record's scores/winners/blitzer are seat
+  forms likewise. Decoding restores the exact UUIDs, so decoded records are identical to v0.
+  Stored v1 transitions therefore do not contain `player_id` at all; decoded in-memory
+  records do, carrying exactly the v0 `player_id` values (the policy-training join key).
+- **Compact cards** — every visible card is the tuple `[seat, color, number]`
+  (color as its string name, e.g. `[0,"red",4]`). Decoding reconstructs
+  `{"id": "<uuid>:<color>:<number>", "owner": "<uuid>", "color": ..., "number": ...}`
+  exactly. Tuples encode only public view data — no field can carry a hidden card.
+- **Omitted duplicate `observation_after`** — a transition omits `observation_after` when it
+  equals the next transition's `observation_before` in the same game and round. It stays
+  explicit when it differs (same-round exceptions), at round boundaries (the after-view is
+  `round_over`, the next before-view starts the next round), and for the last transition of
+  a game. Readers backfill a missing `observation_after` from the next **transition**
+  (unknown-kind lines are skipped while searching) in the same game and round with **step
+  adjacency** (`next.step == current.step + 1`; one-record lookahead in streamed readers)
+  and error if no such transition exists — a deleted line can therefore never be silently
+  fabricated from a later transition. The header record is only valid as the first
+  non-empty line of a file, and its `game_id`/`seed` must match the body records. On the seed-428 corpus this applies to 25,411 of 25,598 transitions:
+  **0 same-round exceptions**; all 167 cross-round `after != next.before` pairs are exactly
+  the round transitions, and the 20 game-final transitions have no successor — 187 explicit
+  `observation_after` values in total.
+- **Run manifest** — the collector's `manifest.json` records `"format_version": 1` (`0` for
+  `--format v0` rollback output); replay tolerates its absence on legacy runs. The header
+  record remains the authoritative per-file signal.
+- **Dataset provenance** — `build-dataset` detects each input file's format and records
+  `raw_format_versions` in the dataset manifest: the sorted aggregate set of format
+  versions seen across all inputs (`[1]` for v1 corpora, `[0, 1]` for mixed v0+v1). This is
+  an aggregate-set contract describing the input corpus as a whole (per-file format mapping
+  is deferred); `source_files` remains the path list. Pure-v0 builds record the empty set,
+  so the field is omitted entirely and legacy all-v0 dataset manifests keep their exact
+  bytes (ticket-17 guardrail). Shards are byte-identical for v0 and v1 inputs of the same
+  games either way.
+
+Validation always runs on the **decoded** records: duplicate-visible-card and card-owner
+checks see the reconstructed `(owner, color, number)` identities exactly as in v0. The
+feature schema and dense input are unchanged — v1 is storage only. Measured on a temp
+copy of the seed-428 corpus (387,076,516 v0 bytes): omitting duplicate `observation_after`
+alone (part A) gives 201,627,507 bytes (−47.9%); the full v1 encoding (parts A–C) gives
+60,529,437 bytes uncompressed (6.40× smaller) from the Rust encoder, and 921,411 bytes
+with zstd level 10 applied (round-1 measurement correction of the earlier Python-mirror
+zstd estimate, 932,713 bytes).
+
 ```sh
 cargo run --release -p dutch-blitz-ml --bin build-dataset -- \
   -i data/raw/smoke-001 -o data/dataset/smoke-001 \
@@ -429,7 +497,8 @@ one to avoid `dataset-<seed>` collisions). Output:
 
 **Reads:** collector JSONL under each input. Directories are scanned recursively and only
 `*.jsonl` / `*.jsonl.zst` files that are not dotfiles are read (zstd decompressed
-transparently by extension); individual files may also be passed (they go through the same
+transparently by extension; v0/v1 record formats auto-detected per file by header record,
+see the v1 section above); individual files may also be passed (they go through the same
 filter). This is the only source of samples; no game is replayed or regenerated.
 
 **Does:** validates every transition, re-encodes `observation_before` into the 3745-float

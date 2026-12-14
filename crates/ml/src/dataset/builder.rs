@@ -2,7 +2,9 @@
 //! `.jsonl` and zstd `.jsonl.zst` since ticket 18).
 
 use crate::dataset::integrity::{self, IntegrityError};
-use crate::dataset::raw_io::{dedupe_raw_files, is_raw_jsonl, open_raw_jsonl};
+use crate::dataset::raw_io::{
+    dedupe_raw_files, is_raw_jsonl, open_raw_jsonl, RawRecordError, RawRecordReader, RAW_FORMAT_V0,
+};
 use crate::dataset::split;
 use crate::dataset::store::{write_jsonl, CompactRecord, DatasetManifest};
 use crate::features::snapshot::RawRecord;
@@ -10,7 +12,7 @@ use crate::features::state_encoder::StateEncoder;
 use crate::features::validation;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -37,6 +39,10 @@ pub struct BuildDatasetReport {
     pub excluded_by_reason: BTreeMap<String, usize>,
     pub skipped_games: usize,
     pub duplicate_records: usize,
+    /// Ticket 19 provenance: sorted set of raw format versions seen
+    /// across all inputs (empty when no records were seen; see
+    /// `DatasetManifest::raw_format_versions` aggregate-set contract).
+    pub raw_format_versions: Vec<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,24 +86,45 @@ pub fn build_dataset(config: BuildDatasetConfig) -> Result<BuildDatasetReport, B
     let mut valid_games: HashSet<String> = HashSet::new();
     let mut records_by_game: BTreeMap<String, Vec<CompactRecord>> = BTreeMap::new();
     let mut dedup: HashSet<(String, u64)> = HashSet::new();
+    // Ticket 19: per-file raw format detection for manifest provenance.
+    let mut input_formats: HashSet<u32> = HashSet::new();
 
     for file in &files {
-        // Stream decoded lines (plain or zstd by extension). A decompression
-        // or UTF-8 failure aborts the build rather than silently dropping
-        // the tail of a game file; invalid JSON *lines* are still counted
-        // as excluded below.
+        // Stream decoded records (plain or zstd by extension; v0 or v1
+        // raw format by the file's header record, ticket 19). A
+        // decompression or UTF-8 failure aborts the build rather than
+        // silently dropping the tail of a game file; invalid JSON/format
+        // *lines* are still counted as excluded below. Decoding (header
+        // seat map, card tuples, observation_after backfill) happens
+        // BEFORE validation/dedupe, so owner/card-identity validation
+        // always sees the reconstructed v0 records.
         let io_at = |source: std::io::Error| BuildDatasetError::IoAt {
             path: file.display().to_string(),
             source,
         };
-        let reader = BufReader::new(open_raw_jsonl(file).map_err(io_at)?);
-        for line in reader.lines() {
-            let line = line.map_err(io_at)?;
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let rec: RawRecord = match serde_json::from_str(trimmed) {
+        let mut reader = RawRecordReader::new(BufReader::new(open_raw_jsonl(file).map_err(io_at)?));
+        for item in &mut reader {
+            let value = match item {
+                Ok(value) => value,
+                Err(RawRecordError::Io { source, .. }) => return Err(io_at(source)),
+                // Round-1 item 11: raw-format decode failures get their
+                // own exclusion bucket, distinct from malformed JSON.
+                Err(e @ RawRecordError::Format { .. }) => {
+                    excluded_total += 1;
+                    *excluded_by_reason
+                        .entry(format!("invalid_raw_format: {}", e))
+                        .or_insert(0) += 1;
+                    continue;
+                }
+                Err(e) => {
+                    excluded_total += 1;
+                    *excluded_by_reason
+                        .entry(format!("invalid_json: {}", e))
+                        .or_insert(0) += 1;
+                    continue;
+                }
+            };
+            let rec: RawRecord = match serde_json::from_value(value) {
                 Ok(r) => r,
                 Err(e) => {
                     excluded_total += 1;
@@ -166,7 +193,23 @@ pub fn build_dataset(config: BuildDatasetConfig) -> Result<BuildDatasetReport, B
                 .push(compact);
             valid_games.insert(game_id);
         }
+        // Read after exhaustion (the reader's format tracking is only
+        // complete once the file has been fully consumed).
+        input_formats.extend(reader.format_versions_seen());
     }
+
+    // Ticket 19 provenance (round-1 item 13): the sorted aggregate set
+    // of raw format versions seen across all inputs. A pure-v0 build
+    // records the empty set (field skipped in JSON) so legacy all-v0
+    // dataset manifests keep their exact bytes — the ticket-17
+    // byte-compare guardrail. Pure-v1 records `[1]`; mixed `[0, 1]`.
+    let mut raw_format_versions: Vec<u32> = input_formats.iter().copied().collect();
+    raw_format_versions.sort_unstable();
+    let raw_format_versions = if raw_format_versions == [RAW_FORMAT_V0] {
+        Vec::new()
+    } else {
+        raw_format_versions
+    };
 
     let skipped_games = seen_games.difference(&valid_games).count();
 
@@ -207,7 +250,7 @@ pub fn build_dataset(config: BuildDatasetConfig) -> Result<BuildDatasetReport, B
     write_jsonl(&config.output.join("val.jsonl"), &val_records)?;
     write_jsonl(&config.output.join("test.jsonl"), &test_records)?;
 
-    let manifest = DatasetManifest::new(
+    let mut manifest = DatasetManifest::new(
         dataset_id.clone(),
         config.seed,
         source_files.clone(),
@@ -220,6 +263,7 @@ pub fn build_dataset(config: BuildDatasetConfig) -> Result<BuildDatasetReport, B
         skipped_games,
         duplicate_records,
     );
+    manifest.raw_format_versions = raw_format_versions.clone();
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| BuildDatasetError::Other(e.to_string()))?;
     fs::write(config.output.join("manifest.json"), manifest_json)?;
@@ -239,6 +283,7 @@ pub fn build_dataset(config: BuildDatasetConfig) -> Result<BuildDatasetReport, B
         excluded_by_reason,
         skipped_games,
         duplicate_records,
+        raw_format_versions,
     })
 }
 

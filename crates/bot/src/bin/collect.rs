@@ -9,6 +9,8 @@ use std::time::Duration;
 use clap::Parser;
 use dutch_blitz_bot::policy::{self, Observation, Policy, RandomPolicy};
 use dutch_blitz_core::GameConfig;
+use dutch_blitz_ml::dataset::raw_io::encode_raw_records_v1;
+use dutch_blitz_ml::features::validation::{RawCandidate, RawRecord as MlRawRecord};
 use dutch_blitz_protocol::{GameAction, GamePhase, PlayerScoreView, PublicGameView};
 use dutch_blitz_server::GameSlot;
 use serde::Serialize;
@@ -170,6 +172,38 @@ struct Cli {
     players: u8,
     #[arg(long, default_value = "simple,mid,random")]
     policy_mix: String,
+    /// Raw record format (ticket 19): `v1` (header/seat/tuple/omitted-after,
+    /// default) or `v0` (legacy explicit records, kept one release as the
+    /// rollback path). Compression is independent: both are zstd at write
+    /// time (ticket 18).
+    #[arg(long, default_value = "v1")]
+    format: String,
+}
+
+/// Raw record format selected by `--format` (ticket 19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawFormat {
+    /// Legacy explicit records (rollback for one release).
+    V0,
+    /// Header + seat refs + card tuples + omitted duplicate after.
+    V1,
+}
+
+impl RawFormat {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "v0" => Some(Self::V0),
+            "v1" => Some(Self::V1),
+            _ => None,
+        }
+    }
+
+    fn version(self) -> u32 {
+        match self {
+            Self::V0 => dutch_blitz_ml::dataset::raw_io::RAW_FORMAT_V0,
+            Self::V1 => dutch_blitz_ml::dataset::raw_io::RAW_FORMAT_V1,
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -283,6 +317,7 @@ fn collector_manifest(
     games: u32,
     records: usize,
     summaries: Vec<GameSummary>,
+    format_version: u32,
 ) -> serde_json::Value {
     serde_json::json!({
         "seed": seed,
@@ -291,6 +326,7 @@ fn collector_manifest(
         "target_score": target_score,
         "games": games,
         "records": records,
+        "format_version": format_version,
         "compression": ManifestCompression {
             format: COMPRESSION_FORMAT,
             extension: COMPRESSION_EXTENSION,
@@ -300,18 +336,81 @@ fn collector_manifest(
     })
 }
 
-/// Write one game's records as zstd-compressed JSONL. The decoded bytes are
-/// exactly the plain collector's lines; compression changes no record field.
-fn write_game_file(path: &std::path::Path, records: &[Record]) -> std::io::Result<()> {
+/// Convert the collector's in-memory record to the ml crate's typed
+/// `RawRecord` so the v1 encoder in `raw_io` is the single implementation
+/// of the compact format (the collector never hand-encodes v1 lines).
+fn to_ml_record(record: &Record) -> MlRawRecord {
+    match record {
+        Record::Transition(transition) => MlRawRecord::Transition {
+            game_id: transition.game_id.clone(),
+            seed: transition.seed,
+            round: transition.round,
+            step: transition.step,
+            player_id: transition.player_id.clone(),
+            seat: transition.seat,
+            policy: transition.policy.clone(),
+            observation_before: transition.observation_before.clone(),
+            candidates: transition
+                .candidates
+                .iter()
+                .map(|candidate| RawCandidate {
+                    label: candidate.label.clone(),
+                    action: candidate.action.clone(),
+                })
+                .collect(),
+            chosen: transition.chosen.clone(),
+            accepted: transition.accepted,
+            observation_after: transition.observation_after.clone(),
+        },
+        Record::GameEnd(end) => MlRawRecord::GameEnd {
+            game_id: end.game_id.clone(),
+            seed: end.seed,
+            finished: end.finished,
+            scores: end.scores.clone(),
+            winners: end.winners.clone(),
+            blitzer: end.blitzer.clone(),
+        },
+    }
+}
+
+/// Serialize one game's records to raw JSONL lines in the selected format
+/// (ticket 19). V0 lines are exactly the legacy collector lines; v1 lines
+/// come from the ml encoder and decode back to identical records.
+/// Encoding failures are `io::Error`s (round-1 item 16) so callers never
+/// panic after a partial file has been created.
+fn record_lines(records: &[Record], format: RawFormat) -> std::io::Result<Vec<String>> {
+    match format {
+        RawFormat::V0 => records
+            .iter()
+            .map(|record| {
+                serde_json::to_string(record)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            })
+            .collect(),
+        RawFormat::V1 => {
+            let ml_records: Vec<MlRawRecord> = records.iter().map(to_ml_record).collect();
+            encode_raw_records_v1(&ml_records)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }
+    }
+}
+
+/// Write one game's records as zstd-compressed JSONL in the selected raw
+/// format. Compression changes no record field (ticket 18); the selected
+/// format decides the record encoding (ticket 19). Lines are encoded
+/// before the file is created, so an encode failure leaves no partial
+/// file behind (item 16).
+fn write_game_file(
+    path: &std::path::Path,
+    records: &[Record],
+    format: RawFormat,
+) -> std::io::Result<()> {
+    let lines = record_lines(records, format)?;
     let file = File::create(path)?;
     let encoder = zstd::stream::write::Encoder::new(file, COMPRESSION_LEVEL)?;
     let mut writer = BufWriter::new(encoder);
-    for record in records {
-        writeln!(
-            writer,
-            "{}",
-            serde_json::to_string(record).expect("serialize record")
-        )?;
+    for line in lines {
+        writeln!(writer, "{line}")?;
     }
     writer.flush()?;
     let encoder = writer.into_inner().map_err(|error| error.into_error())?;
@@ -386,6 +485,10 @@ async fn main() {
             std::process::exit(2);
         }
     }
+    let Some(format) = RawFormat::parse(&cli.format) else {
+        eprintln!("unknown format '{}' (expected v0 or v1)", cli.format);
+        std::process::exit(2);
+    };
 
     let mut total_records = 0usize;
     let mut summaries = Vec::new();
@@ -409,7 +512,7 @@ async fn main() {
         };
         let file_name = game_file_name(cli.seed, game_index);
         let path = cli.out.join(&file_name);
-        write_game_file(&path, &records).expect("write game file");
+        write_game_file(&path, &records, format).expect("write game file");
         summaries.push(game_summary(game_index, &file_name, &records));
         total_records += records.len();
         eprintln!(
@@ -429,6 +532,7 @@ async fn main() {
         cli.games,
         total_records,
         summaries,
+        format.version(),
     );
     // Compact JSON, not pretty: summaries for up to replay's
     // MAX_GAMES_PER_RUN must fit its derived manifest cap (round-1 item 5).
@@ -686,10 +790,34 @@ mod tests {
         .expect("game should complete within the step budget");
         let serialized = serde_json::to_string(&records).expect("serialize");
         assert!(serialized.contains("\"kind\":\"transition\""));
+        // Ticket 19: the v1 encoding must not leak hidden ids either (its
+        // lines carry only public tuples/seat refs, never card objects).
+        let v1_lines = record_lines(&records, RawFormat::V1).expect("encode v1 lines");
+        let v1_text = v1_lines.join("\n");
+        assert!(
+            v1_text.contains("\"kind\":\"header\""),
+            "v1 output must start with the header record"
+        );
+        for id in &hidden {
+            assert!(
+                !v1_text.contains(id),
+                "hidden Blitz card id leaked into v1 lines: {id}"
+            );
+        }
         // Round-1 item 13c: the ticket-18 manifest summaries must not leak
         // hidden ids either.
         let summary = game_summary(0, &game_file_name(7, 0), &records);
-        let manifest = collector_manifest(7, "simple,mid", 2, 75, 1, records.len(), vec![summary]);
+        let manifest = collector_manifest(
+            7,
+            "simple,mid",
+            2,
+            75,
+            1,
+            records.len(),
+            vec![summary],
+            RawFormat::V1.version(),
+        );
+        assert_eq!(manifest["format_version"], 1);
         let manifest_text = serde_json::to_string(&manifest).expect("serialize manifest");
         for id in &hidden {
             let quoted = format!("\"{id}\"");
@@ -741,7 +869,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join(game_file_name(9, 0));
         assert!(path.to_string_lossy().ends_with(".jsonl.zst"));
-        write_game_file(&path, &records).expect("write compressed game");
+        write_game_file(&path, &records, RawFormat::V0).expect("write compressed game");
 
         let on_disk = fs::read(&path).expect("read compressed game");
         assert_ne!(
@@ -763,6 +891,134 @@ mod tests {
         assert_eq!(summary.scores, scores);
         assert_eq!(summary.winners, vec!["p1".to_owned()]);
         assert_eq!(summary.blitzer.as_deref(), Some("p1"));
+    }
+
+    /// Ticket 19: `write_game_file` in v1 mode emits a header record first
+    /// and lines that the ml `RawRecordReader` decodes back to the exact
+    /// in-memory records (duplicate `observation_after` omitted, last
+    /// transition explicit).
+    #[test]
+    fn write_game_file_v1_round_trips_through_ml_reader() {
+        use dutch_blitz_ml::dataset::raw_io::RawRecordReader;
+        use std::io::{BufRead as _, BufReader};
+
+        fn waiting_view(state_version: u64) -> PublicGameView {
+            let mut view = PublicGameView::waiting("game-1", 75);
+            view.state_version = state_version;
+            view
+        }
+        let transition = |step: u64, before: u64, after: u64| {
+            Record::Transition(Box::new(TransitionRecord {
+                game_id: "game-1".to_owned(),
+                seed: 9,
+                round: 0,
+                step,
+                player_id: "p1".to_owned(),
+                seat: 0,
+                policy: "simple".to_owned(),
+                observation_before: waiting_view(before),
+                candidates: vec![CandidateRecord {
+                    label: "deal".to_owned(),
+                    action: GameAction::DealWood,
+                }],
+                chosen: GameAction::DealWood,
+                accepted: true,
+                observation_after: waiting_view(after),
+            }))
+        };
+        let records = vec![
+            transition(0, 1, 2),
+            transition(1, 2, 3),
+            Record::GameEnd(GameEndRecord {
+                game_id: "game-1".to_owned(),
+                seed: 9,
+                finished: true,
+                scores: vec![],
+                winners: vec![],
+                blitzer: None,
+            }),
+        ];
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join(game_file_name(9, 0));
+        write_game_file(&path, &records, RawFormat::V1).expect("write v1 game");
+
+        let file = File::open(&path).expect("open v1 game");
+        let decoder = zstd::stream::read::Decoder::new(file).expect("decoder");
+        let raw_lines: Vec<String> = BufReader::new(decoder)
+            .lines()
+            .map(|line| line.expect("decompressed line"))
+            .collect();
+        assert_eq!(raw_lines.len(), records.len() + 1, "header + records");
+        let header: serde_json::Value = serde_json::from_str(&raw_lines[0]).unwrap();
+        assert_eq!(header["kind"], "header");
+        assert_eq!(header["format_version"], 1);
+        let first: serde_json::Value = serde_json::from_str(&raw_lines[1]).unwrap();
+        assert!(
+            first.get("observation_after").is_none(),
+            "duplicate after must be omitted in v1: {first}"
+        );
+        let second: serde_json::Value = serde_json::from_str(&raw_lines[2]).unwrap();
+        assert!(
+            second.get("observation_after").is_some(),
+            "last transition keeps explicit after: {second}"
+        );
+
+        let file = File::open(&path).expect("reopen v1 game");
+        let decoder = zstd::stream::read::Decoder::new(file).expect("decoder");
+        let reader = RawRecordReader::new(BufReader::new(decoder));
+        let decoded: Vec<MlRawRecord> = reader
+            .map(|item| {
+                serde_json::from_value(item.expect("decode v1 line")).expect("parse record")
+            })
+            .collect();
+        let expected: Vec<MlRawRecord> = records.iter().map(to_ml_record).collect();
+        assert_eq!(decoded, expected);
+    }
+
+    /// Round-1 item 16: an encode failure surfaces as an `io::Error`
+    /// before the game file is created — no panic, no partial file.
+    #[test]
+    fn write_game_file_encode_failure_leaves_no_file() {
+        use dutch_blitz_protocol::{DeckDesign, PlayerView, PublicCard};
+        let mut view = PublicGameView::waiting("game-1", 75);
+        view.players = vec![PlayerView {
+            player_id: "p1".to_owned(),
+            name: "Alice".to_owned(),
+            seat: 0,
+            deck_design: DeckDesign::Pump,
+            post_piles: vec![vec![]; 3],
+            blitz_count: 1,
+            blitz_top: Some(PublicCard {
+                id: "ghost:blue:1".to_owned(),
+                owner: "ghost".to_owned(),
+                color: dutch_blitz_protocol::CardColor::Blue,
+                number: 1,
+            }),
+            wood_count: 0,
+            wood_top: None,
+            hand_count: 0,
+        }];
+        let records = vec![Record::Transition(Box::new(TransitionRecord {
+            game_id: "game-1".to_owned(),
+            seed: 9,
+            round: 0,
+            step: 0,
+            player_id: "p1".to_owned(),
+            seat: 0,
+            policy: "simple".to_owned(),
+            observation_before: view.clone(),
+            candidates: vec![],
+            chosen: GameAction::DealWood,
+            accepted: true,
+            observation_after: view,
+        }))];
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("should-not-exist.jsonl.zst");
+        let err = write_game_file(&path, &records, RawFormat::V1)
+            .expect_err("unknown card owner must fail encoding");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!path.exists(), "no partial game file may be left behind");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

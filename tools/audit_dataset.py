@@ -159,8 +159,260 @@ def zstd_available() -> bool:
     return True
 
 
+def _seat_player(header: Dict[int, str], seat: Any) -> str:
+    if isinstance(seat, bool) or not isinstance(seat, int) or seat not in header:
+        raise ValueError(f"seat {seat!r} is not present in the v1 header seat map")
+    return header[seat]
+
+
+def _decode_card_tuple(value: Any, header: Dict[int, str]) -> Any:
+    """Decode one v1 ``[seat, color, number]`` tuple to the v0 card object."""
+    if value is None or isinstance(value, dict):
+        return value
+    if isinstance(value, list):
+        if len(value) != 3:
+            raise ValueError(f"v1 card tuple {value!r} does not have exactly 3 elements")
+        seat, color, number = value
+        owner = _seat_player(header, seat)
+        if color not in COLORS:
+            raise ValueError(f"v1 card color {color!r} is not one of {COLORS}")
+        # Item 8: the number must be a JSON integer in u8 range (booleans,
+        # floats, and strings are format errors at decode time).
+        if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number <= 255:
+            raise ValueError(f"v1 card number {number!r} is not an unsigned integer in u8 range")
+        return {
+            "id": f"{owner}:{color}:{number}",
+            "owner": owner,
+            "color": color,
+            "number": number,
+        }
+    raise ValueError(f"v1 card position {value!r} is not null, a card object, or a tuple")
+
+
+def _decode_seat_ref(value: Any, header: Dict[int, str]) -> Any:
+    if isinstance(value, bool):
+        raise ValueError(f"player reference {value!r} is neither a seat nor a player id")
+    if isinstance(value, int):
+        return _seat_player(header, value)
+    return value
+
+
+def _decode_view_v1(view: Dict[str, Any], header: Dict[int, str]) -> Dict[str, Any]:
+    """Decode a v1 compact view to the v0 ``PublicGameView`` JSON shape."""
+    import copy
+
+    if not isinstance(view, dict):
+        raise ValueError(f"v1 observation {view!r} is not an object")
+    out = copy.deepcopy(view)
+    for score in out.get("scores", []):
+        if isinstance(score, dict) and "seat" in score:
+            score["player_id"] = _seat_player(header, score.pop("seat"))
+    for player in out.get("players", []):
+        if "player_id" not in player:
+            player["player_id"] = _seat_player(header, player["seat"])
+        player["post_piles"] = [
+            [_decode_card_tuple(card, header) for card in pile]
+            for pile in player.get("post_piles", [])
+        ]
+        for top in ("blitz_top", "wood_top"):
+            if top in player:
+                player[top] = _decode_card_tuple(player[top], header)
+    dutch = out.get("dutch_piles", {})
+    for color in list(dutch.keys()):
+        piles = []
+        for pile in dutch[color]:
+            pile = dict(pile)
+            pile["cards"] = [_decode_card_tuple(c, header) for c in pile.get("cards", [])]
+            piles.append(pile)
+        dutch[color] = piles
+    if "blitzer" in out:
+        out["blitzer"] = _decode_seat_ref(out["blitzer"], header)
+    if "winners" in out:
+        out["winners"] = [_decode_seat_ref(w, header) for w in out["winners"]]
+    return out
+
+
+def _decode_card_ids(value: Any, header: Dict[int, str]) -> None:
+    """Rewrite seat-form action ``card_id`` values in place (nested walk).
+
+    Round-1 item 10: an id that looks seat-form (canonical small-int
+    first segment + known color) but whose seat is unmapped or whose
+    number is invalid is a ValueError, never a silent pass-through;
+    genuine UUID-form ids pass through unchanged.
+    """
+    if isinstance(value, dict):
+        for key, entry in list(value.items()):
+            if key == "card_id" and isinstance(entry, str):
+                parts = entry.rsplit(":", 2)
+                if len(parts) == 3:
+                    seat_str, color, number = parts
+                    try:
+                        seat = int(seat_str)
+                    except ValueError:
+                        seat = -1
+                    seat_form = (
+                        0 <= seat <= 255
+                        and str(seat) == seat_str
+                        and color in COLORS
+                    )
+                    if seat_form:
+                        if seat not in header:
+                            raise ValueError(
+                                f"card_id {entry!r} is seat-form but seat {seat} "
+                                "is not in the v1 header seat map"
+                            )
+                        try:
+                            num = int(number)
+                        except ValueError:
+                            num = -1
+                        if not 0 <= num <= 255:
+                            raise ValueError(
+                                f"card_id {entry!r} is seat-form but number "
+                                f"{number!r} is not a valid u8"
+                            )
+                        value[key] = f"{header[seat]}:{color}:{number}"
+            else:
+                _decode_card_ids(entry, header)
+    elif isinstance(value, list):
+        for item in value:
+            _decode_card_ids(item, header)
+
+
+def _decode_record_v1(record: Dict[str, Any], header: Dict[int, str]) -> Dict[str, Any]:
+    import copy
+
+    out = copy.deepcopy(record)
+    if out.get("kind") == "transition":
+        if "observation_before" in out:
+            out["observation_before"] = _decode_view_v1(out["observation_before"], header)
+        if out.get("observation_after") is not None:
+            out["observation_after"] = _decode_view_v1(out["observation_after"], header)
+        if "player_id" not in out:
+            out["player_id"] = _seat_player(header, out["seat"])
+        _decode_card_ids(out, header)
+    elif out.get("kind") == "game_end":
+        for score in out.get("scores", []):
+            if isinstance(score, dict) and "seat" in score:
+                score["player_id"] = _seat_player(header, score.pop("seat"))
+        if "winners" in out:
+            out["winners"] = [_decode_seat_ref(w, header) for w in out["winners"]]
+        if "blitzer" in out:
+            out["blitzer"] = _decode_seat_ref(out["blitzer"], header)
+    return out
+
+
+def decode_raw_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Decode v0/v1 raw records to the v0 shapes the audit checks.
+
+    Ticket 19: a ``header`` record switches the rest of the file to v1
+    decoding (seat map, ``[seat, color, number]`` card tuples, seat-form
+    references) and is consumed rather than yielded; a v1 transition with
+    no ``observation_after`` is backfilled from the next transition in
+    the same game and round. Round-1 items 7–9: the header is only valid
+    as the first record and its game_id/seed must match body records,
+    the backfill successor is the next transition (unknown kinds
+    skipped) with step adjacency. Mirrors ``RawRecordReader`` in
+    ``crates/ml/src/dataset/raw_io.rs``; keep in sync.
+    """
+    import copy
+
+    header: Dict[int, str] = {}
+    header_game_id: Any = None
+    header_seed: Any = None
+    seen_header = False
+    decoded: List[Tuple[Dict[str, Any], bool]] = []
+    for position, record in enumerate(records):
+        if record.get("kind") == "header":
+            # Item 7: a header is only valid as the first record (the
+            # readers above strip blank lines, so position 0 is the
+            # first non-empty line); a second header is rejected too.
+            if seen_header:
+                raise ValueError("duplicate v1 header record")
+            if position != 0:
+                raise ValueError(
+                    "v1 header record is only valid as the first non-empty line"
+                )
+            if record.get("format_version") != 1:
+                raise ValueError(
+                    f"unsupported raw format_version {record.get('format_version')!r} "
+                    "(this reader supports v0 and v1)"
+                )
+            header = {}
+            seen_ids: Set[str] = set()
+            for entry in record.get("players", []):
+                seat = entry["seat"]
+                if isinstance(seat, bool) or not isinstance(seat, int) or not 0 <= seat <= 255:
+                    raise ValueError(f"v1 header seat {seat!r} is not an integer in u8 range")
+                if seat in header:
+                    raise ValueError(f"v1 header maps seat {seat} more than once")
+                player_id = entry["player_id"]
+                if player_id in seen_ids:
+                    raise ValueError(f"v1 header maps player {player_id} more than once")
+                seen_ids.add(player_id)
+                header[seat] = player_id
+            header_game_id = record.get("game_id")
+            header_seed = record.get("seed")
+            seen_header = True
+            continue
+        was_v1 = seen_header
+        if was_v1:
+            # Item 7: body records must agree with the header game_id /
+            # seed when both sides carry them.
+            if header_game_id is not None and "game_id" in record:
+                if record["game_id"] != header_game_id:
+                    raise ValueError(
+                        f"record game_id {record['game_id']!r} does not match "
+                        f"header game_id {header_game_id!r}"
+                    )
+            if header_seed is not None and "seed" in record:
+                if record["seed"] != header_seed:
+                    raise ValueError(
+                        f"record seed {record['seed']!r} does not match "
+                        f"header seed {header_seed!r}"
+                    )
+            record = _decode_record_v1(record, header)
+        decoded.append((record, was_v1))
+
+    out = [record for record, _ in decoded]
+    for index, (record, was_v1) in enumerate(decoded):
+        if (
+            was_v1
+            and record.get("kind") == "transition"
+            and record.get("observation_after") is None
+        ):
+            # Adjudication 3: successor = next transition (unknown kinds
+            # skipped), same game+round, step-adjacent, with an object
+            # observation_before — otherwise a clean ValueError.
+            successor = None
+            for candidate in out[index + 1:]:
+                if candidate.get("kind") == "transition":
+                    successor = candidate
+                    break
+            step = record.get("step")
+            next_step = successor.get("step") if successor is not None else None
+            if (
+                successor is None
+                or successor.get("game_id") != record.get("game_id")
+                or successor.get("round") != record.get("round")
+                or not isinstance(step, int)
+                or isinstance(step, bool)
+                or not isinstance(next_step, int)
+                or isinstance(next_step, bool)
+                or next_step != step + 1
+                or not isinstance(successor.get("observation_before"), dict)
+            ):
+                raise ValueError(
+                    "transition is missing observation_after and has no following "
+                    "transition in the same game and round with step adjacency "
+                    "to backfill from"
+                )
+            record["observation_after"] = copy.deepcopy(successor["observation_before"])
+    return out
+
+
 def read_raw_jsonl(path: str) -> List[Dict[str, Any]]:
-    """Read a raw collector file: plain ``.jsonl`` or zstd ``.jsonl.zst``.
+    """Read a raw collector file: plain ``.jsonl`` or zstd ``.jsonl.zst``,
+    in v0 or v1 record format (decoded to v0 shapes, ticket 19).
 
     Ticket 18 made the collector write ``.jsonl.zst``; this audit is a
     production reader of the raw corpus, so it decompresses by extension
@@ -180,8 +432,9 @@ def read_raw_jsonl(path: str) -> List[Dict[str, Any]]:
                 "decompressed copy"
             ) from exc
         with zstd_open(path, "rt", encoding="utf-8") as handle:
-            return [json.loads(line) for line in handle if line.strip()]
-    return read_jsonl(path)
+            raw = [json.loads(line) for line in handle if line.strip()]
+        return decode_raw_records(raw)
+    return decode_raw_records(read_jsonl(path))
 
 
 # ---------------------------------------------------------------------------

@@ -50,6 +50,16 @@ pub struct DatasetManifest {
     pub normalization: Normalization,
     pub split_seed: u64,
     pub source_files: Vec<String>,
+    /// Ticket 19 provenance (round-1 item 13): sorted aggregate set of
+    /// raw record format versions seen across all input files — `[1]`
+    /// for v1 corpora, `[0, 1]` for mixed v0+v1. Empty (skipped in JSON)
+    /// for pure-v0 builds and when no records were seen, so legacy
+    /// all-v0 dataset manifests keep their exact bytes (ticket-17
+    /// byte-compare guardrail); absence of the field on a v0-era
+    /// manifest likewise means v0-only. Aggregate set only — per-file
+    /// format mapping is deferred (see `docs/ml.md` §4.2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raw_format_versions: Vec<u32>,
     pub game_ids: SplitGameIds,
     // Flat mirrors for callers that prefer top-level fields.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -106,6 +116,7 @@ impl DatasetManifest {
             normalization: Normalization::default(),
             split_seed,
             source_files,
+            raw_format_versions: Vec::new(),
             train_game_ids: split.train.clone(),
             val_game_ids: split.val.clone(),
             test_game_ids: split.test.clone(),

@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use dutch_blitz_protocol::{
     CardColor, DeckDesign, GameAction, GamePhase, PlayerScoreView, PublicCard, PublicGameView,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Errors that can occur while ingesting a collector record.
@@ -31,7 +31,7 @@ impl From<serde_json::Error> for IngestError {
 }
 
 /// A candidate action recorded by the collector.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RawCandidate {
     /// Human-readable label for the candidate.
     pub label: String,
@@ -43,7 +43,7 @@ pub struct RawCandidate {
 ///
 /// Mirrors the tagged record format emitted by `crates/bot/src/bin/collect.rs`.
 /// Malformed JSON or missing fields surface as serde errors.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind")]
 #[allow(clippy::large_enum_variant)]
 pub enum RawRecord {

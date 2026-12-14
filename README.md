@@ -193,7 +193,10 @@ full hidden state appears only at round boundaries.
 ## Replay
 
 Replay mode plays back a collector JSONL game from `data/raw/<run>/<seed>-<index>.jsonl[.zst]`, where the
-seed comes from the run's `manifest.json`. It uses the same SSE envelope as live mode.
+seed comes from the run's `manifest.json`. Game files may use either raw record format —
+v0 explicit records or v1 (header seat map, compact card tuples, omitted duplicate
+`observation_after`; ticket 19) — auto-detected per file and decoded to identical frames.
+It uses the same SSE envelope as live mode.
 
 - `GET /v1/replays` lists runs (from `manifest.json`); `GET /v1/replays/{run}` lists games with
   index, file size, and best-effort final step count and winner. Listing steps/winner come

@@ -36,7 +36,9 @@
 //!   seed-428 corpus (20 distinct games). The reference dataset below is
 //!   rebuilt from the seed-428 corpus with seed 428; nothing here edits raw.
 
+use dutch_blitz_ml::dataset::raw_io::{encode_raw_records_v1, RawRecordReader};
 use dutch_blitz_ml::dataset::{build_dataset, BuildDatasetConfig};
+use dutch_blitz_ml::features::validation::RawRecord;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -326,6 +328,66 @@ fn corpus_present_recognizes_zstd_only_corpus() {
         corpus_present(tmp.path()),
         "a .jsonl.zst-only corpus must count as present"
     );
+}
+
+/// Round-1 item 6: the Rust v1 encoder itself (not just the Python
+/// mirror) is corpus-proven — every record of the archival seed-428
+/// corpus round-trips through `encode_raw_records_v1` → `RawRecordReader`
+/// back to the identical decoded records. Data-gated exactly like the
+/// rebuild guard above (skips with a notice when `data/` is absent,
+/// fails when CI/DUTCH_BLITZ_REQUIRE_DATA demands the corpus).
+#[test]
+fn smoke_corpus_round_trips_through_rust_v1_codec() {
+    use std::io::BufReader;
+
+    let root = workspace_root();
+    if !corpus_present_or_loud(&root) {
+        return;
+    }
+    let raw_dir = root.join("data/raw/smoke-001");
+    let mut files: Vec<PathBuf> = fs::read_dir(&raw_dir)
+        .expect("read smoke corpus dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "smoke corpus must contain game files");
+
+    let mut total = 0usize;
+    for path in &files {
+        let file = fs::File::open(path).expect("open corpus game");
+        let reader = RawRecordReader::new(BufReader::new(file));
+        let records: Vec<RawRecord> = reader
+            .map(|item| {
+                serde_json::from_value(item.expect("decode corpus record"))
+                    .expect("parse corpus record")
+            })
+            .collect();
+        let lines = encode_raw_records_v1(&records).expect("encode corpus game as v1");
+        assert_eq!(
+            lines.len(),
+            records.len() + 1,
+            "{}: v1 output must be header + one line per record",
+            path.display()
+        );
+        let text = lines.join("\n") + "\n";
+        let cursor = std::io::Cursor::new(text.into_bytes());
+        let decoded: Vec<RawRecord> = RawRecordReader::new(cursor)
+            .map(|item| {
+                serde_json::from_value(item.expect("decode v1 corpus record"))
+                    .expect("parse v1 corpus record")
+            })
+            .collect();
+        assert_eq!(
+            decoded,
+            records,
+            "{}: Rust v1 round-trip must reproduce the corpus records exactly",
+            path.display()
+        );
+        total += records.len();
+    }
+    assert!(total > 0, "corpus round-trip must cover records");
 }
 
 #[test]

@@ -100,6 +100,13 @@ Run `python3 tools/audit_dataset.py --help` for the argument list.
 
 **Raw collector records**
 
+- Raw files may be v0 or v1 record format (ticket 19): the audit decodes v1
+  files first (header seat map consumed, `[seat, color, number]` card tuples
+  and seat references restored to UUID card objects, omitted
+  `observation_after` backfilled from the next same-game+round transition),
+  so every check below — including the manifest `game_summaries`
+  cross-check against the decoded terminal record — runs on identical
+  decoded records for both formats.
 - Every game file contains exactly one `game_end` record, as its last line, with
   `finished: true`, winners/blitzer present in the scores, and a score that
   reached `target_score`.

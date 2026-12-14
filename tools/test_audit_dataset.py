@@ -118,5 +118,197 @@ class GameSummaryCrosscheckTest(unittest.TestCase):
             )
 
 
+def _header(players=None, game_id="g", seed=1):
+    return {
+        "kind": "header",
+        "format_version": 1,
+        "game_id": game_id,
+        "seed": seed,
+        "players": players
+        if players is not None
+        else [
+            {"seat": 0, "player_id": "p0-uuid"},
+            {"seat": 1, "player_id": "p1-uuid"},
+        ],
+    }
+
+
+def _view(**overrides):
+    view = {
+        "game_id": "g",
+        "phase": "in_progress",
+        "round": 1,
+        "scores": [],
+        "players": [],
+        "dutch_piles": {"blue": [], "red": [], "yellow": [], "green": []},
+        "blitzer": None,
+        "winners": [],
+    }
+    view.update(overrides)
+    return view
+
+
+def _transition(step, before=None, after="absent", chosen=None, **fields):
+    record = {
+        "kind": "transition",
+        "game_id": "g",
+        "seed": 1,
+        "round": 1,
+        "step": step,
+        "seat": 0,
+        "policy": "mid",
+        "observation_before": before if before is not None else _view(),
+        "candidates": [],
+        "chosen": chosen if chosen is not None else {"type": "deal_wood"},
+        "accepted": True,
+    }
+    record.update(fields)
+    if after != "absent":
+        record["observation_after"] = after
+    return record
+
+
+class V1DecodeTest(unittest.TestCase):
+    """Ticket 19 round-1 items 6–10: golden decode-equality + edge contract."""
+
+    def test_golden_v1_fixtures_decode_to_v0_records(self) -> None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        raw_v0 = os.path.join(root, "crates/ml/tests/fixtures/raw-run")
+        raw_v1 = os.path.join(root, "crates/ml/tests/fixtures/raw-v1")
+        names = sorted(n for n in os.listdir(raw_v0) if n.endswith(".jsonl"))
+        self.assertTrue(names, "committed v0 fixture corpus must exist")
+        for name in names:
+            v0 = ad.read_raw_jsonl(os.path.join(raw_v0, name))
+            v1 = ad.read_raw_jsonl(os.path.join(raw_v1, name))
+            self.assertEqual(v1, v0, f"{name}: golden v1 must decode to the v0 records")
+
+    def test_unknown_seat_tuple_rejected(self) -> None:
+        view = _view(
+            players=[
+                {
+                    "name": "P0",
+                    "seat": 0,
+                    "post_piles": [[[9, "blue", 1]]],
+                    "blitz_top": None,
+                    "wood_top": None,
+                }
+            ]
+        )
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records([_header(), _transition(0, before=view, after=_view())])
+
+    def test_float_card_number_rejected(self) -> None:
+        view = _view(
+            players=[
+                {
+                    "name": "P0",
+                    "seat": 0,
+                    "post_piles": [[[0, "blue", 1.5]]],
+                    "blitz_top": None,
+                    "wood_top": None,
+                }
+            ]
+        )
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records([_header(), _transition(0, before=view, after=_view())])
+
+    def test_duplicate_header_player_id_rejected(self) -> None:
+        header = _header(
+            players=[
+                {"seat": 0, "player_id": "dup"},
+                {"seat": 1, "player_id": "dup"},
+            ]
+        )
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records([header, _transition(0, after=_view())])
+
+    def test_duplicate_and_late_headers_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records([_header(), _header()])
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records([_transition(0, after=_view()), _header()])
+
+    def test_header_game_id_mismatch_rejected(self) -> None:
+        bad = _transition(0, after=_view(), game_id="other")
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records([_header(), bad])
+
+    def test_backfill_requires_step_adjacency(self) -> None:
+        records = [
+            _header(),
+            _transition(0),
+            _transition(2, before=_view(state_version=2), after=_view(state_version=3)),
+        ]
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records(records)
+
+    def test_backfill_successor_must_have_object_before(self) -> None:
+        records = [
+            _header(),
+            _transition(0),
+            _transition(1, before=["not", "an", "object"], after=_view()),
+        ]
+        # ValueError (clean), not a bare KeyError/TypeError from indexing.
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records(records)
+
+    def test_backfill_skips_unknown_kinds(self) -> None:
+        before1 = _view(state_version=1)
+        records = [
+            _header(),
+            _transition(0),
+            {"kind": "mystery", "game_id": "g", "seed": 1},
+            _transition(1, before=before1, after=_view(state_version=2)),
+        ]
+        decoded = ad.decode_raw_records(records)
+        self.assertEqual(decoded[0]["observation_after"], before1)
+        self.assertEqual(decoded[1]["kind"], "mystery")
+
+    def test_null_after_is_missing_in_v1_and_v0_passes_through(self) -> None:
+        records = [
+            _header(),
+            _transition(0, after=None),
+            _transition(1, before=_view(state_version=1), after=_view(state_version=2)),
+        ]
+        decoded = ad.decode_raw_records(records)
+        self.assertEqual(decoded[0]["observation_after"], _view(state_version=1))
+
+        v0 = [_transition(0)]
+        decoded_v0 = ad.decode_raw_records(v0)
+        self.assertNotIn("observation_after", decoded_v0[0])
+
+    def test_seat_form_card_id_decode_and_errors(self) -> None:
+        chosen = {
+            "type": "play_to_dutch",
+            "source": {"pile": "blitz"},
+            "card_id": "0:blue:1",
+            "target_color": "blue",
+        }
+        decoded = ad.decode_raw_records(
+            [_header(), _transition(0, chosen=chosen, after=_view())]
+        )
+        self.assertEqual(decoded[0]["chosen"]["card_id"], "p0-uuid:blue:1")
+        self.assertEqual(decoded[0]["player_id"], "p0-uuid")
+
+        unmapped = dict(chosen, card_id="7:blue:1")
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records([_header(), _transition(0, chosen=unmapped, after=_view())])
+
+        bad_number = dict(chosen, card_id="0:blue:x")
+        with self.assertRaises(ValueError):
+            ad.decode_raw_records([_header(), _transition(0, chosen=bad_number, after=_view())])
+
+        uuid_chosen = dict(
+            chosen, card_id="00000000-0000-4000-8000-0000000000aa:blue:1"
+        )
+        decoded = ad.decode_raw_records(
+            [_header(), _transition(0, chosen=uuid_chosen, after=_view())]
+        )
+        self.assertEqual(
+            decoded[0]["chosen"]["card_id"],
+            "00000000-0000-4000-8000-0000000000aa:blue:1",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

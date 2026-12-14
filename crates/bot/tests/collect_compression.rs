@@ -2,6 +2,11 @@
 //! recording the compression and per-game end summaries, with no record-field
 //! changes (the decompressed lines are the same JSONL the plain collector
 //! wrote; the hidden-id leak unit test in the binary covers record content).
+//!
+//! Ticket 19 note: this harness pins `--format v0` explicitly so it keeps
+//! guarding the exact ticket-18 writer→reader contract (v0 lines, summary
+//! counts equal to decompressed line counts). The v1 default format is
+//! covered by `collect_format.rs`.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -37,6 +42,8 @@ fn run_collector(out: &std::path::Path) {
             "2",
             "--policy-mix",
             "simple,mid",
+            "--format",
+            "v0",
         ])
         .output()
         .expect("run collector binary");
@@ -66,6 +73,10 @@ fn collector_writes_zstd_games_with_summaries_in_manifest() {
     assert_eq!(manifest["compression"]["format"], "zstd");
     assert_eq!(manifest["compression"]["extension"], ".jsonl.zst");
     assert_eq!(manifest["compression"]["level"], 10);
+    assert_eq!(
+        manifest["format_version"], 0,
+        "--format v0 recorded in manifest"
+    );
 
     let summaries = manifest["game_summaries"]
         .as_array()

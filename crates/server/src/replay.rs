@@ -1,6 +1,7 @@
 //! Read-only collector replay catalog, resolver, and frame builder.
 
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
@@ -59,6 +60,12 @@ struct Manifest {
     /// Absent/empty on legacy runs, which keep the tail-read fallback.
     #[serde(default)]
     game_summaries: Vec<GameSummary>,
+    /// Raw record format version recorded by ticket-19 collectors (`1` for
+    /// header/seat/tuple records, `0` for explicit rollback output).
+    /// Absent on legacy runs; informational only — game files are decoded
+    /// by their own header records, never by this field.
+    #[serde(default)]
+    format_version: Option<u32>,
 }
 
 /// Ticket-18 collector compression provenance (`manifest.json` field).
@@ -547,6 +554,19 @@ fn utf8_run_name(name: &std::ffi::OsStr) -> Option<String> {
 }
 
 fn validate_manifest(manifest: &Manifest) -> Result<(), ApiError> {
+    // Round-1 item 13: only known raw format versions are acceptable in
+    // a run manifest (absent = legacy v0, always fine).
+    if let Some(version) = manifest.format_version {
+        if version > 1 {
+            tracing::warn!(
+                format_version = version,
+                "replay manifest declares an unsupported raw format version"
+            );
+            return Err(ApiError::replay_invalid(format!(
+                "run manifest declares unsupported format_version {version}"
+            )));
+        }
+    }
     if manifest.games > MAX_GAMES_PER_RUN {
         tracing::warn!(
             games = manifest.games,
@@ -643,16 +663,35 @@ fn read_tail(path: &Path) -> Result<TailInfo, std::io::Error> {
             }
         } else if value["kind"] == "game_end" {
             if let Some(winners) = value["winners"].as_array() {
+                // Winners are player UUIDs in v0 records and seat numbers
+                // in v1 records (ticket 19); resolve either form through
+                // the recorded scores (`player_id` resp. `seat`). This
+                // tail reader is a legacy fallback — ticket-19 runs carry
+                // manifest summaries, so listing normally never gets here.
                 let names: Vec<String> = winners
                     .iter()
-                    .filter_map(Value::as_str)
-                    .map(|id| {
-                        value["scores"]
-                            .as_array()
-                            .and_then(|scores| scores.iter().find(|score| score["player_id"] == id))
-                            .and_then(|score| score["name"].as_str())
-                            .unwrap_or(id)
-                            .to_owned()
+                    .filter_map(|winner| {
+                        let name = value["scores"].as_array().and_then(|scores| {
+                            scores
+                                .iter()
+                                .find(|score| match winner {
+                                    Value::String(id) => score["player_id"] == *id,
+                                    Value::Number(seat) => {
+                                        score["seat"] == Value::Number(seat.clone())
+                                    }
+                                    _ => false,
+                                })
+                                .and_then(|score| score["name"].as_str())
+                                .map(str::to_owned)
+                        });
+                        // Item 14: an unresolved numeric (seat-form)
+                        // winner still displays, seat-derived, instead
+                        // of being silently omitted.
+                        name.or_else(|| match winner {
+                            Value::String(id) => Some(id.clone()),
+                            Value::Number(seat) => Some(format!("seat {seat}")),
+                            _ => None,
+                        })
                     })
                     .collect();
                 if !names.is_empty() {
@@ -899,20 +938,438 @@ fn invalid_record(index: usize, error: impl std::fmt::Display) -> ApiError {
     ))
 }
 
+// Ticket-19 v1 decode for replay. This mirrors the canonical
+// implementation in `crates/ml/src/dataset/raw_io.rs` (the
+// `RawRecordReader` / `decode_record_value` pair). The server cannot
+// depend on the ml crate (the dependency runs the other way), so the
+// header seat map, `[seat, color, number]` card tuple decoding,
+// seat-form action `card_id` decoding, and game_end seat resolution are
+// duplicated here and pinned by `v1_game_builds_identical_frames_to_v0`.
+// Keep the two implementations in sync.
+const V1_COLOR_NAMES: [&str; 4] = ["blue", "red", "yellow", "green"];
+
+fn v1_header_player(header: &HashMap<u8, String>, seat: &Value) -> Result<String, String> {
+    let seat_u64 = seat
+        .as_u64()
+        .ok_or_else(|| format!("seat reference {seat} is not an unsigned integer"))?;
+    let seat_u8 =
+        u8::try_from(seat_u64).map_err(|_| format!("seat reference {seat} is out of range"))?;
+    header
+        .get(&seat_u8)
+        .cloned()
+        .ok_or_else(|| format!("seat {seat_u8} is not present in the v1 header seat map"))
+}
+
+fn v1_decode_card_tuple(value: &Value, header: &HashMap<u8, String>) -> Result<Value, String> {
+    let parts = value
+        .as_array()
+        .ok_or_else(|| format!("v1 card {value} is not a [seat, color, number] tuple"))?;
+    if parts.len() != 3 {
+        return Err(format!(
+            "v1 card tuple {value} does not have exactly 3 elements"
+        ));
+    }
+    let owner = v1_header_player(header, &parts[0])?;
+    let color = parts[1]
+        .as_str()
+        .ok_or_else(|| format!("v1 card color {} is not a string", parts[1]))?;
+    if !V1_COLOR_NAMES.contains(&color) {
+        return Err(format!(
+            "v1 card color {color:?} is not one of {V1_COLOR_NAMES:?}"
+        ));
+    }
+    let number = parts[2]
+        .as_u64()
+        .ok_or_else(|| format!("v1 card number {} is not an unsigned integer", parts[2]))?;
+    if number > u64::from(u8::MAX) {
+        return Err(format!("v1 card number {number} is out of u8 range"));
+    }
+    Ok(json!({
+        "id": format!("{owner}:{color}:{number}"),
+        "owner": owner,
+        "color": color,
+        "number": number,
+    }))
+}
+
+fn v1_decode_card_position(value: &Value, header: &HashMap<u8, String>) -> Result<Value, String> {
+    match value {
+        Value::Null | Value::Object(_) => Ok(value.clone()),
+        Value::Array(_) => v1_decode_card_tuple(value, header),
+        other => Err(format!(
+            "v1 card position {other} is not null, a card object, or a tuple"
+        )),
+    }
+}
+
+fn v1_decode_seat_ref(value: &Value, header: &HashMap<u8, String>) -> Result<Value, String> {
+    match value {
+        Value::Null | Value::String(_) => Ok(value.clone()),
+        Value::Number(_) => Ok(json!(v1_header_player(header, value)?)),
+        other => Err(format!(
+            "player reference {other} is neither a seat, a player id, nor null"
+        )),
+    }
+}
+
+fn v1_decode_view(value: &Value, header: &HashMap<u8, String>) -> Result<Value, String> {
+    let mut out = value.clone();
+    let obj = out
+        .as_object_mut()
+        .ok_or_else(|| format!("v1 observation {value} is not an object"))?;
+    if let Some(scores) = obj.get_mut("scores") {
+        let scores = scores
+            .as_array_mut()
+            .ok_or_else(|| "v1 scores is not an array".to_owned())?;
+        for score in scores {
+            let score = score
+                .as_object_mut()
+                .ok_or_else(|| "v1 score entry is not an object".to_owned())?;
+            if let Some(seat) = score.remove("seat") {
+                let player_id = v1_header_player(header, &seat)?;
+                score.insert("player_id".into(), json!(player_id));
+            }
+        }
+    }
+    if let Some(players) = obj.get_mut("players") {
+        let players = players
+            .as_array_mut()
+            .ok_or_else(|| "v1 players is not an array".to_owned())?;
+        for player in players {
+            let player = player
+                .as_object_mut()
+                .ok_or_else(|| "v1 player entry is not an object".to_owned())?;
+            if !player.contains_key("player_id") {
+                let seat = player
+                    .get("seat")
+                    .cloned()
+                    .ok_or_else(|| "v1 player entry has neither player_id nor seat".to_owned())?;
+                let player_id = v1_header_player(header, &seat)?;
+                player.insert("player_id".into(), json!(player_id));
+            }
+            if let Some(post_piles) = player.get_mut("post_piles") {
+                let post_piles = post_piles
+                    .as_array_mut()
+                    .ok_or_else(|| "v1 post_piles is not an array".to_owned())?;
+                for pile in post_piles {
+                    let pile = pile
+                        .as_array_mut()
+                        .ok_or_else(|| "v1 post pile is not an array".to_owned())?;
+                    for card in pile.iter_mut() {
+                        *card = v1_decode_card_position(card, header)?;
+                    }
+                }
+            }
+            for top in ["blitz_top", "wood_top"] {
+                if let Some(card) = player.get(top).cloned() {
+                    let decoded = v1_decode_card_position(&card, header)?;
+                    player.insert(top.into(), decoded);
+                }
+            }
+        }
+    }
+    if let Some(dutch) = obj.get_mut("dutch_piles") {
+        let dutch = dutch
+            .as_object_mut()
+            .ok_or_else(|| "v1 dutch_piles is not an object".to_owned())?;
+        for (_color, piles) in dutch.iter_mut() {
+            let piles = piles
+                .as_array_mut()
+                .ok_or_else(|| "v1 Dutch piles are not an array".to_owned())?;
+            for pile in piles {
+                let pile = pile
+                    .as_object_mut()
+                    .ok_or_else(|| "v1 Dutch pile is not an object".to_owned())?;
+                if let Some(cards) = pile.get_mut("cards") {
+                    let cards = cards
+                        .as_array_mut()
+                        .ok_or_else(|| "v1 Dutch pile cards are not an array".to_owned())?;
+                    for card in cards.iter_mut() {
+                        *card = v1_decode_card_tuple(card, header)
+                            .or_else(|_| v1_decode_card_position(card, header))?;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(blitzer) = obj.get("blitzer").cloned() {
+        let decoded = v1_decode_seat_ref(&blitzer, header)?;
+        obj.insert("blitzer".into(), decoded);
+    }
+    if let Some(winners) = obj.get_mut("winners") {
+        let winners = winners
+            .as_array_mut()
+            .ok_or_else(|| "v1 winners is not an array".to_owned())?;
+        for winner in winners.iter_mut() {
+            *winner = v1_decode_seat_ref(winner, header)?;
+        }
+    }
+    Ok(out)
+}
+
+fn v1_decode_card_id(
+    card_id: &str,
+    header: &HashMap<u8, String>,
+) -> Result<Option<String>, String> {
+    let mut parts = card_id.rsplitn(3, ':');
+    let (Some(number), Some(color), Some(seat_str)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Ok(None);
+    };
+    let seat: u8 = match seat_str.parse::<u8>() {
+        Ok(seat) if seat.to_string() == seat_str => seat,
+        _ => return Ok(None),
+    };
+    if !V1_COLOR_NAMES.contains(&color) {
+        return Ok(None);
+    }
+    let owner = header.get(&seat).ok_or_else(|| {
+        format!("card_id {card_id:?} is seat-form but seat {seat} is not in the v1 header seat map")
+    })?;
+    if number.parse::<u8>().is_err() {
+        return Err(format!(
+            "card_id {card_id:?} is seat-form but number {number:?} is not a valid u8"
+        ));
+    }
+    Ok(Some(format!("{owner}:{color}:{number}")))
+}
+
+fn v1_decode_action_card_ids(
+    value: &mut Value,
+    header: &HashMap<u8, String>,
+) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if key == "card_id" {
+                    if let Some(card_id) = entry.as_str() {
+                        if let Some(decoded) = v1_decode_card_id(card_id, header)? {
+                            *entry = json!(decoded);
+                        }
+                    }
+                } else {
+                    v1_decode_action_card_ids(entry, header)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            for item in items {
+                v1_decode_action_card_ids(item, header)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn v1_parse_header(value: &Value) -> Result<HashMap<u8, String>, String> {
+    let version = value
+        .get("format_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "v1 header record has no integer format_version".to_owned())?;
+    if version != 1 {
+        return Err(format!(
+            "unsupported raw format_version {version} (this reader supports v0 and v1)"
+        ));
+    }
+    let players = value
+        .get("players")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "v1 header record has no players array".to_owned())?;
+    let mut header = HashMap::with_capacity(players.len());
+    let mut seen_ids: Vec<&str> = Vec::new();
+    for entry in players {
+        let seat_value = entry
+            .get("seat")
+            .ok_or_else(|| "v1 header player entry has no seat".to_owned())?;
+        let seat =
+            u8::try_from(seat_value.as_u64().ok_or_else(|| {
+                format!("v1 header seat {seat_value} is not an unsigned integer")
+            })?)
+            .map_err(|_| format!("v1 header seat {seat_value} is out of range"))?;
+        let player_id = entry
+            .get("player_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "v1 header player entry has no player_id".to_owned())?;
+        if seen_ids.contains(&player_id) {
+            return Err(format!("v1 header maps player {player_id} more than once"));
+        }
+        seen_ids.push(player_id);
+        if header.insert(seat, player_id.to_owned()).is_some() {
+            return Err(format!("v1 header maps seat {seat} more than once"));
+        }
+    }
+    Ok(header)
+}
+
+fn v1_decode_record(mut value: Value, header: &HashMap<u8, String>) -> Result<Value, String> {
+    match value.get("kind").and_then(Value::as_str) {
+        Some("transition") => {
+            if let Some(before) = value.get("observation_before").cloned() {
+                value["observation_before"] = v1_decode_view(&before, header)?;
+            }
+            if let Some(after) = value.get("observation_after").cloned() {
+                if !after.is_null() {
+                    value["observation_after"] = v1_decode_view(&after, header)?;
+                }
+            }
+            if value.get("player_id").is_none() {
+                let seat = value
+                    .get("seat")
+                    .cloned()
+                    .ok_or_else(|| "v1 transition has neither player_id nor seat".to_owned())?;
+                let player_id = v1_header_player(header, &seat)?;
+                value["player_id"] = json!(player_id);
+            }
+            v1_decode_action_card_ids(&mut value, header)?;
+        }
+        Some("game_end") => {
+            if let Some(scores) = value.get_mut("scores") {
+                let scores = scores
+                    .as_array_mut()
+                    .ok_or_else(|| "v1 game_end scores is not an array".to_owned())?;
+                for score in scores {
+                    let score = score
+                        .as_object_mut()
+                        .ok_or_else(|| "v1 game_end score entry is not an object".to_owned())?;
+                    if let Some(seat) = score.remove("seat") {
+                        let player_id = v1_header_player(header, &seat)?;
+                        score.insert("player_id".into(), json!(player_id));
+                    }
+                }
+            }
+            if let Some(winners) = value.get_mut("winners") {
+                let winners = winners
+                    .as_array_mut()
+                    .ok_or_else(|| "v1 game_end winners is not an array".to_owned())?;
+                for winner in winners.iter_mut() {
+                    *winner = v1_decode_seat_ref(winner, header)?;
+                }
+            }
+            if let Some(blitzer) = value.get("blitzer").cloned() {
+                let decoded = v1_decode_seat_ref(&blitzer, header)?;
+                value["blitzer"] = decoded;
+            }
+        }
+        _ => {}
+    }
+    Ok(value)
+}
+
 fn parse_records(text: &str) -> Result<Vec<ReplayRecord>, ApiError> {
-    let mut records = Vec::new();
+    // Decode every line to its v0 shape first (ticket 19: a `header`
+    // record switches this file to v1 seat/card-tuple decoding; v0 files
+    // pass through untouched), then backfill a v1 transition's omitted
+    // `observation_after` from the next transition in the same game+round
+    // with step adjacency (round-1 adjudications 3 + item 7/9 mirror of
+    // the ml reader: header only as first non-empty line, header
+    // game_id/seed validated against body records). Frame building below
+    // therefore sees identical records for v0 and v1 inputs.
+    let mut header: HashMap<u8, String> = HashMap::new();
+    let mut header_game_id: Option<Value> = None;
+    let mut header_seed: Option<Value> = None;
+    let mut seen_header = false;
+    let mut seen_any_line = false;
+    let mut decoded: Vec<(usize, Value, bool)> = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         let value: Value =
             serde_json::from_str(line).map_err(|error| invalid_record(index, error))?;
-        if !matches!(
-            value.get("kind").and_then(Value::as_str),
-            Some("transition" | "game_end")
-        ) {
+        let kind = value.get("kind").and_then(Value::as_str).map(str::to_owned);
+        if kind.as_deref() == Some("header") {
+            if seen_header {
+                return Err(invalid_record(index, "duplicate v1 header record"));
+            }
+            if seen_any_line {
+                return Err(invalid_record(
+                    index,
+                    "v1 header record is only valid as the first non-empty line",
+                ));
+            }
+            header = v1_parse_header(&value).map_err(|message| invalid_record(index, message))?;
+            header_game_id = value.get("game_id").cloned();
+            header_seed = value.get("seed").cloned();
+            seen_header = true;
             continue;
         }
+        seen_any_line = true;
+        if !matches!(kind.as_deref(), Some("transition" | "game_end")) {
+            continue;
+        }
+        if seen_header {
+            if let (Some(expected), Some(actual)) = (&header_game_id, value.get("game_id")) {
+                if actual != expected {
+                    return Err(invalid_record(
+                        index,
+                        format!("record game_id {actual} does not match header game_id {expected}"),
+                    ));
+                }
+            }
+            if let (Some(expected), Some(actual)) = (&header_seed, value.get("seed")) {
+                if actual != expected {
+                    return Err(invalid_record(
+                        index,
+                        format!("record seed {actual} does not match header seed {expected}"),
+                    ));
+                }
+            }
+        }
+        let was_v1 = seen_header;
+        let value = if was_v1 {
+            v1_decode_record(value, &header).map_err(|message| invalid_record(index, message))?
+        } else {
+            value
+        };
+        decoded.push((index, value, was_v1));
+    }
+    for i in 0..decoded.len() {
+        let needs_after = decoded[i].2
+            && decoded[i].1.get("kind").and_then(Value::as_str) == Some("transition")
+            && matches!(
+                decoded[i].1.get("observation_after"),
+                None | Some(Value::Null)
+            );
+        if needs_after {
+            // Successor = next transition (skipping any intervening
+            // non-transition records), step-adjacent, same game+round,
+            // with an object observation_before.
+            let successor = decoded[i + 1..].iter().find(|(_, next, _)| {
+                next.get("kind").and_then(Value::as_str) == Some("transition")
+            });
+            let backfill = successor.and_then(|(_, next, _)| {
+                let adjacent = matches!(
+                    (
+                        decoded[i].1.get("step").and_then(Value::as_u64),
+                        next.get("step").and_then(Value::as_u64)
+                    ),
+                    (Some(step), Some(next_step)) if next_step == step.wrapping_add(1)
+                );
+                (adjacent
+                    && next.get("game_id") == decoded[i].1.get("game_id")
+                    && next.get("round") == decoded[i].1.get("round"))
+                .then(|| match next.get("observation_before") {
+                    Some(before @ Value::Object(_)) => Some(before.clone()),
+                    _ => None,
+                })?
+            });
+            match backfill {
+                Some(before) => decoded[i].1["observation_after"] = before,
+                None => {
+                    return Err(invalid_record(
+                        decoded[i].0,
+                        "transition is missing observation_after and has no following \
+                         transition in the same game and round with step adjacency \
+                         to backfill from",
+                    ));
+                }
+            }
+        }
+    }
+    let mut records = Vec::with_capacity(decoded.len());
+    for (index, value, _was_v1) in decoded {
         records.push(serde_json::from_value(value).map_err(|error| invalid_record(index, error))?);
     }
     Ok(records)
@@ -2132,6 +2589,346 @@ mod tests {
             .expect("listing should fall back to canonical names");
         assert_eq!(games[0].file, "42-0.jsonl.zst");
         assert_eq!(games[0].size, 0, "the other run's file must not be statted");
+    }
+
+    /// Ticket 19: a v1 game file (header seat map, compact card tuples,
+    /// omitted duplicate `observation_after`, seat-form `game_end`) must
+    /// build exactly the same replay frames as its v0 twin.
+    #[test]
+    fn v1_game_builds_identical_frames_to_v0() {
+        fn frame_key(frame: &ReplayFrame) -> Value {
+            json!({
+                "seq": frame.seq,
+                "kind": frame.event.kind,
+                "state_version": frame.event.state_version,
+                "summary": frame.event.summary,
+                "details": frame.event.details,
+                "player": frame.event.player.as_ref().map(|p| p.id.clone()),
+                "view": serde_json::to_value(&*frame.view).unwrap(),
+            })
+        }
+
+        fn v0_view(version: u64) -> Value {
+            json!({
+                "game_id": "replay-game",
+                "phase": "in_progress",
+                "round": 1,
+                "target_score": 75,
+                "state_version": version,
+                "started_at": "2026-11-20T12:34:56.789Z",
+                "scores": [{"player_id": "p1", "name": "Alice", "score": 0, "round_score": 0}],
+                "dutch_piles": {
+                    "blue": [{
+                        "cards": [{"id": "p1:blue:1", "owner": "p1", "color": "blue", "number": 1}],
+                        "top": 1, "complete": false,
+                    }],
+                    "red": [], "yellow": [], "green": [],
+                },
+                "players": [{
+                    "player_id": "p1", "name": "Alice", "seat": 0, "deck_design": "pump",
+                    "post_piles": [
+                        [{"id": "p1:red:2", "owner": "p1", "color": "red", "number": 2}],
+                        [], [],
+                    ],
+                    "blitz_count": 1,
+                    "blitz_top": {"id": "p1:yellow:4", "owner": "p1", "color": "yellow", "number": 4},
+                    "wood_count": 1,
+                    "wood_top": {"id": "p1:green:5", "owner": "p1", "color": "green", "number": 5},
+                    "hand_count": 2,
+                }],
+                "blitzer": null,
+                "winners": [],
+            })
+        }
+
+        fn v1_view(version: u64) -> Value {
+            json!({
+                "game_id": "replay-game",
+                "phase": "in_progress",
+                "round": 1,
+                "target_score": 75,
+                "state_version": version,
+                "started_at": "2026-11-20T12:34:56.789Z",
+                "scores": [{"seat": 0, "name": "Alice", "score": 0, "round_score": 0}],
+                "dutch_piles": {
+                    "blue": [{"cards": [[0, "blue", 1]], "top": 1, "complete": false}],
+                    "red": [], "yellow": [], "green": [],
+                },
+                "players": [{
+                    "name": "Alice", "seat": 0, "deck_design": "pump",
+                    "post_piles": [[[0, "red", 2]], [], []],
+                    "blitz_count": 1,
+                    "blitz_top": [0, "yellow", 4],
+                    "wood_count": 1,
+                    "wood_top": [0, "green", 5],
+                    "hand_count": 2,
+                }],
+                "blitzer": null,
+                "winners": [],
+            })
+        }
+
+        fn transition(step: u64, before: Value, after: Option<Value>, v1: bool) -> Value {
+            // Card-id-bearing actions (round-1 item 6 widening): step 0
+            // plays the Blitz top to Dutch, step 1 moves the Wood top to
+            // a Post pile. v1 stores seat-form card_ids.
+            let (chosen, candidates): (Value, Value) = if v1 {
+                if step == 0 {
+                    (
+                        json!({"type": "play_to_dutch", "source": {"pile": "blitz"},
+                               "card_id": "0:yellow:4", "target_color": "yellow"}),
+                        json!([
+                            {"label": "play", "action": {"type": "play_to_dutch", "source": {"pile": "blitz"},
+                               "card_id": "0:yellow:4", "target_color": "yellow"}},
+                            {"label": "post", "action": {"type": "move_to_post", "source": {"pile": "wood"},
+                               "card_id": "0:green:5", "target_post": 1}},
+                        ]),
+                    )
+                } else {
+                    (
+                        json!({"type": "move_to_post", "source": {"pile": "wood"},
+                               "card_id": "0:green:5", "target_post": 1}),
+                        json!([
+                            {"label": "play", "action": {"type": "play_to_dutch", "source": {"pile": "blitz"},
+                               "card_id": "0:yellow:4", "target_color": "yellow"}},
+                            {"label": "post", "action": {"type": "move_to_post", "source": {"pile": "wood"},
+                               "card_id": "0:green:5", "target_post": 1}},
+                        ]),
+                    )
+                }
+            } else if step == 0 {
+                (
+                    json!({"type": "play_to_dutch", "source": {"pile": "blitz"},
+                           "card_id": "p1:yellow:4", "target_color": "yellow"}),
+                    json!([
+                        {"label": "play", "action": {"type": "play_to_dutch", "source": {"pile": "blitz"},
+                           "card_id": "p1:yellow:4", "target_color": "yellow"}},
+                        {"label": "post", "action": {"type": "move_to_post", "source": {"pile": "wood"},
+                           "card_id": "p1:green:5", "target_post": 1}},
+                    ]),
+                )
+            } else {
+                (
+                    json!({"type": "move_to_post", "source": {"pile": "wood"},
+                           "card_id": "p1:green:5", "target_post": 1}),
+                    json!([
+                        {"label": "play", "action": {"type": "play_to_dutch", "source": {"pile": "blitz"},
+                           "card_id": "p1:yellow:4", "target_color": "yellow"}},
+                        {"label": "post", "action": {"type": "move_to_post", "source": {"pile": "wood"},
+                           "card_id": "p1:green:5", "target_post": 1}},
+                    ]),
+                )
+            };
+            let mut record = if v1 {
+                json!({
+                    "kind": "transition", "game_id": "replay-game", "seed": 42,
+                    "round": 1, "step": step, "seat": 0, "policy": "simple",
+                    "observation_before": before,
+                    "candidates": candidates,
+                    "chosen": chosen, "accepted": true,
+                })
+            } else {
+                json!({
+                    "kind": "transition", "game_id": "replay-game", "seed": 42,
+                    "round": 1, "step": step, "player_id": "p1", "seat": 0, "policy": "simple",
+                    "observation_before": before,
+                    "candidates": candidates,
+                    "chosen": chosen, "accepted": true,
+                })
+            };
+            if let Some(after) = after {
+                record["observation_after"] = after;
+            }
+            record
+        }
+
+        let v0_text = [
+            transition(0, v0_view(1), Some(v0_view(2)), false).to_string(),
+            transition(1, v0_view(2), Some(v0_view(3)), false).to_string(),
+            json!({
+                "kind": "game_end", "game_id": "replay-game", "seed": 42, "finished": true,
+                "scores": [{"player_id": "p1", "name": "Alice", "score": 75, "round_score": 75}],
+                "winners": ["p1"], "blitzer": "p1",
+            })
+            .to_string(),
+        ]
+        .join("\n")
+            + "\n";
+
+        let v1_text = [
+            json!({
+                "kind": "header", "format_version": 1, "game_id": "replay-game", "seed": 42,
+                "players": [{"seat": 0, "player_id": "p1"}],
+            })
+            .to_string(),
+            // Duplicate observation_after omitted; backfilled from the
+            // next transition's observation_before.
+            transition(0, v1_view(1), None, true).to_string(),
+            transition(1, v1_view(2), Some(v1_view(3)), true).to_string(),
+            json!({
+                "kind": "game_end", "game_id": "replay-game", "seed": 42, "finished": true,
+                "scores": [{"seat": 0, "name": "Alice", "score": 75, "round_score": 75}],
+                "winners": [0], "blitzer": 0,
+            })
+            .to_string(),
+        ]
+        .join("\n")
+            + "\n";
+
+        let root = TempRoot::new();
+        root.write("demo/42-0.jsonl", &v0_text);
+        root.write("demo/42-1.jsonl", &v1_text);
+        let v0 = parse_game_file(root.path.join("demo/42-0.jsonl")).expect("v0 game parses");
+        let v1 = parse_game_file(root.path.join("demo/42-1.jsonl")).expect("v1 game parses");
+        assert_eq!(
+            v0.frames.iter().map(frame_key).collect::<Vec<_>>(),
+            v1.frames.iter().map(frame_key).collect::<Vec<_>>(),
+            "v1 frames must be identical to v0 frames"
+        );
+        assert_eq!(*v0.snapshot, *v1.snapshot);
+    }
+
+    /// Round-1 item 9: deleting step 1 from a v1 file makes step 0's
+    /// omitted `observation_after` un-backfillable (step adjacency) —
+    /// a clean replay-invalid error, never a fabricated view.
+    #[test]
+    fn v1_deleted_transition_line_fails_backfill() {
+        let root = TempRoot::new();
+        let text = [
+            json!({
+                "kind": "header", "format_version": 1, "game_id": "replay-game", "seed": 42,
+                "players": [{"seat": 0, "player_id": "p1"}],
+            })
+            .to_string(),
+            json!({
+                "kind": "transition", "game_id": "replay-game", "seed": 42,
+                "round": 1, "step": 0, "seat": 0, "policy": "simple",
+                "observation_before": view("in_progress", 1),
+                "candidates": [], "chosen": {"type": "deal_wood"}, "accepted": true,
+            })
+            .to_string(),
+            json!({
+                "kind": "transition", "game_id": "replay-game", "seed": 42,
+                "round": 1, "step": 2, "seat": 0, "policy": "simple",
+                "observation_before": view("in_progress", 3),
+                "candidates": [], "chosen": {"type": "deal_wood"}, "accepted": true,
+                "observation_after": view("in_progress", 4),
+            })
+            .to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        root.write("demo/42-0.jsonl", &text);
+        let error = parse_game_file(root.path.join("demo/42-0.jsonl"))
+            .expect_err("deleted step must fail backfill");
+        assert_eq!(status(error), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    /// Round-1 item 13: a manifest declaring an unsupported raw
+    /// `format_version` is rejected; versions 0 and 1 list fine.
+    #[test]
+    fn manifest_with_unsupported_format_version_is_rejected() {
+        let root = TempRoot::new();
+        root.write(
+            "demo/manifest.json",
+            &json!({"seed": 42, "games": 1, "players": 2, "target_score": 75, "format_version": 2})
+                .to_string(),
+        );
+        assert!(
+            root.catalog()
+                .list_runs_sync()
+                .expect("runs should load")
+                .is_empty(),
+            "format_version 2 manifest must not list"
+        );
+        let error = root
+            .catalog()
+            .list_games_sync("demo")
+            .expect_err("format_version 2 manifest must be invalid");
+        assert_eq!(status(error), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    /// Round-1 item 14: the legacy tail reader resolves seat-form
+    /// winners through seat-keyed scores, and an unresolved numeric
+    /// winner falls back to a seat-derived display string.
+    #[test]
+    fn read_tail_resolves_v1_seat_winners_with_seat_fallback() {
+        let root = TempRoot::new();
+        let text = [
+            json!({
+                "kind": "transition", "game_id": "replay-game", "seed": 42,
+                "round": 1, "step": 7, "seat": 1, "policy": "simple",
+                "observation_before": {}, "candidates": [],
+                "chosen": {"type": "deal_wood"}, "accepted": true,
+            })
+            .to_string(),
+            json!({
+                "kind": "game_end", "game_id": "replay-game", "seed": 42, "finished": true,
+                "scores": [
+                    {"seat": 0, "name": "Alice", "score": 10, "round_score": 10},
+                    {"seat": 1, "name": "Bob", "score": 75, "round_score": 75},
+                ],
+                "winners": [1, 3], "blitzer": 1,
+            })
+            .to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        root.write("demo/42-0.jsonl", &text);
+        let info = read_tail(&root.path.join("demo/42-0.jsonl")).expect("tail read");
+        assert_eq!(info.steps, Some(7));
+        assert_eq!(
+            info.winner.as_deref(),
+            Some("Bob, seat 3"),
+            "seat winner resolves by name; unresolved seat falls back visibly"
+        );
+    }
+
+    /// Ticket 19: a run manifest carrying `format_version` (and legacy
+    /// manifests without it) must still list.
+    #[test]
+    fn manifest_with_format_version_still_lists() {
+        let root = TempRoot::new();
+        root.write(
+            "demo/manifest.json",
+            &json!({"seed": 42, "games": 1, "players": 2, "target_score": 75, "format_version": 1})
+                .to_string(),
+        );
+        let runs = root.catalog().list_runs_sync().expect("runs should load");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].name, "demo");
+    }
+
+    /// Round-1 item 6(c): the committed golden fixture twins (ml crate's
+    /// `raw-run` v0 vs `raw-v1` Rust-encoder output, with card_id-bearing
+    /// actions, RoundOver/Finished views, wood/post/Dutch cards) must
+    /// build identical replay frames through this parser.
+    #[test]
+    fn golden_fixture_twins_build_identical_frames() {
+        fn frame_key(frame: &ReplayFrame) -> Value {
+            json!({
+                "seq": frame.seq,
+                "kind": frame.event.kind,
+                "state_version": frame.event.state_version,
+                "summary": frame.event.summary,
+                "details": frame.event.details,
+                "player": frame.event.player.as_ref().map(|p| p.id.clone()),
+                "view": serde_json::to_value(&*frame.view).unwrap(),
+            })
+        }
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ml/tests/fixtures");
+        for game in ["game-01", "game-02"] {
+            let v0_path = fixtures.join(format!("raw-run/{game}.jsonl"));
+            let v1_path = fixtures.join(format!("raw-v1/{game}.jsonl"));
+            let v0 = parse_game_file(v0_path).expect("v0 golden fixture parses");
+            let v1 = parse_game_file(v1_path).expect("v1 golden fixture parses");
+            assert_eq!(
+                v0.frames.iter().map(frame_key).collect::<Vec<_>>(),
+                v1.frames.iter().map(frame_key).collect::<Vec<_>>(),
+                "{game}: golden v1 frames must match v0 frames"
+            );
+            assert_eq!(*v0.snapshot, *v1.snapshot, "{game}: snapshots must match");
+        }
     }
 
     /// Round-1 item 12b: an OS-level open failure on a `.zst` file is

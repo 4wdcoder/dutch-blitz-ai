@@ -13,10 +13,12 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufReader};
 use std::path::Path;
 
-use crate::dataset::raw_io::{dedupe_raw_files, is_raw_jsonl, open_raw_jsonl};
+use crate::dataset::raw_io::{
+    dedupe_raw_files, is_raw_jsonl, open_raw_jsonl, RawRecordError, RawRecordReader,
+};
 
 use dutch_blitz_protocol::{GameAction, PublicGameView};
 use serde::{Deserialize, Serialize};
@@ -306,26 +308,53 @@ pub fn load_policy_dataset(
 
     let mut dataset = PolicyDataset::default();
     for path in raw_files(raw_dir)? {
-        let reader =
-            BufReader::new(open_raw_jsonl(&path).map_err(|err| PolicyDataError::io(&path, err))?);
-        for (line_number, line) in reader.lines().enumerate() {
-            let line = line.map_err(|err| PolicyDataError::io(&path, err))?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let parsed: RawLine = serde_json::from_str(&line)
-                .map_err(|err| PolicyDataError::json(&path, err))
-                .map_err(|err| {
-                    // Include the line number without losing the serde context.
-                    match err {
-                        PolicyDataError::Json { path, source } => PolicyDataError::Json {
-                            path: format!("{path}:{line_number}"),
-                            source,
-                        },
-                        other => other,
-                    }
-                })?;
+        // Ticket 19: decode v0/v1 raw records through the shared
+        // `RawRecordReader` (header seat map, card tuples,
+        // observation_after backfill) so policy samples are rebuilt from
+        // exactly the records `build_dataset` validates. The decoded
+        // values are parsed with this module's lenient `RawLine` subset,
+        // preserving the historical tolerance for records that carry only
+        // the fields training needs.
+        let mut reader = RawRecordReader::new(BufReader::new(
+            open_raw_jsonl(&path).map_err(|err| PolicyDataError::io(&path, err))?,
+        ));
+        for item in &mut reader {
+            let value = match item {
+                Ok(value) => value,
+                Err(RawRecordError::Io { source, .. }) => {
+                    return Err(PolicyDataError::io(&path, source));
+                }
+                Err(RawRecordError::Json { line, source }) => {
+                    return Err(PolicyDataError::Json {
+                        path: format!("{}:{line}", path.display()),
+                        source,
+                    });
+                }
+                Err(RawRecordError::Format { line, message }) => {
+                    return Err(PolicyDataError::incompatible(
+                        &path,
+                        format!("invalid raw record at line {line}: {message}"),
+                    ));
+                }
+            };
+            // Round-1 item 11: dispatch on `kind` first. A record that
+            // claims to be a transition but fails the subset parse is a
+            // hard error — never silently treated as "other" and dropped
+            // (that would turn e.g. headerless-v1 tuples into an
+            // Ok-but-empty dataset).
+            let is_transition_kind =
+                value.get("kind").and_then(|k| k.as_str()) == Some("transition");
+            let parsed: RawLine =
+                serde_json::from_value(value).map_err(|err| PolicyDataError::json(&path, err))?;
             let RawLine::Transition(transition) = parsed else {
+                if is_transition_kind {
+                    return Err(PolicyDataError::incompatible(
+                        &path,
+                        "record with kind \"transition\" does not match the expected \
+                         transition subset shape (game_id, policy, observation_before, \
+                         candidates, chosen, accepted)",
+                    ));
+                }
                 continue;
             };
             dataset.counts.raw_transitions += 1;
@@ -553,6 +582,62 @@ mod tests {
         assert_eq!(loaded.train[0].state.card_classes.len(), CARD_COUNT);
         assert_eq!(loaded.train[0].state.numeric.len(), numeric_target_len());
         assert_eq!(loaded.train[0].state.binary.len(), binary_target_len());
+    }
+
+    /// Round-1 item 11: headerless v1 lines (compact views without the
+    /// header seat map) must surface as a PolicyDataError — never as a
+    /// silently empty dataset. The `transition` kind fails the subset
+    /// parse (view players lack `player_id`), which must not fall through
+    /// to the ignored-other-records path.
+    #[test]
+    fn headerless_v1_transitions_error_instead_of_empty_dataset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tmp.path().join("raw");
+        let dataset = tmp.path().join("dataset");
+        fs::create_dir_all(&raw).unwrap();
+        fs::create_dir_all(&dataset).unwrap();
+
+        // A v0-shaped transition with player_id stripped from its view
+        // players: the v1-compact view shape, but with no header line.
+        let mut value = serde_json::to_value(transition("train-1", "mid", true, true)).unwrap();
+        for player in value["observation_before"]["players"]
+            .as_array_mut()
+            .unwrap()
+        {
+            player.as_object_mut().unwrap().remove("player_id");
+        }
+        fs::write(raw.join("00.jsonl"), format!("{}\n", value)).unwrap();
+
+        let split = GameSplit {
+            train: vec!["train-1".to_owned()],
+            val: vec!["val-1".to_owned()],
+            test: vec![],
+        };
+        let manifest = DatasetManifest::new(
+            "policy-test".to_owned(),
+            42,
+            Vec::new(),
+            &split,
+            0,
+            0,
+            0,
+            0,
+            BTreeMap::new(),
+            0,
+            0,
+        );
+        fs::write(
+            dataset.join(MANIFEST_FILENAME),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let err = load_policy_dataset(&raw, &dataset)
+            .expect_err("headerless v1 transition must error, not load empty");
+        assert!(
+            err.to_string().contains("transition"),
+            "error must name the transition record, got: {err}"
+        );
     }
 
     /// Ticket 18: the policy loader reads `.jsonl.zst` raw files (chosen by

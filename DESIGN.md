@@ -961,7 +961,10 @@ playback is not implemented. The collector format under `data/raw/<run>/<seed>-<
 **Two-layer data flow (ticket 17, implemented):** `data/raw/<run>/*.jsonl` / `*.jsonl.zst` (ticket 18) is the archival,
 lossless layer and `data/dataset/<id>/*.jsonl` is derived from it through `build-dataset`;
 the contract, retention rationale, non-goal, and regeneration workflow are canonical in
-`docs/ml.md` §4.2. The always-running fixture guard (`crates/ml/tests/rebuild_fixture.rs`)
+`docs/ml.md` §4.2. Raw records are v0 (explicit views) or v1 (ticket 19: per-game header
+seat map, `[seat, color, number]` card tuples, omitted duplicate `observation_after`),
+auto-detected per file by every reader and decoded back to identical records; the run
+manifest records `format_version`. The always-running fixture guard (`crates/ml/tests/rebuild_fixture.rs`)
 and the full-corpus guard (`crates/ml/tests/rebuild_smoke.rs`, where `data/` exists) rebuild
 through the production `build_dataset` path and byte-compare, so encoder or record-format
 drift fails in tests rather than at load time.

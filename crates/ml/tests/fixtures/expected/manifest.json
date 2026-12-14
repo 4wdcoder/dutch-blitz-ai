@@ -49,13 +49,13 @@
     "fixture-game-06"
   ],
   "sample_counts": {
-    "train": 20,
-    "val": 5,
-    "test": 5
+    "train": 12,
+    "val": 3,
+    "test": 3
   },
-  "train_samples": 20,
-  "val_samples": 5,
-  "test_samples": 5,
+  "train_samples": 12,
+  "val_samples": 3,
+  "test_samples": 3,
   "excluded_records": 0,
   "skipped_games": 0,
   "duplicate_records": 0,

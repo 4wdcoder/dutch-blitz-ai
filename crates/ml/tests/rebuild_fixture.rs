@@ -30,6 +30,11 @@ const SHARDS: [&str; 4] = ["train.jsonl", "val.jsonl", "test.jsonl", "manifest.j
 /// Relative to the package root (the test working directory).
 const RAW_DIR: &str = "tests/fixtures/raw-run";
 
+/// Golden v1 twin of `RAW_DIR` (ticket 19 round-1 item 6): same games
+/// encoded by the Rust v1 encoder, committed so encoder drift is visible
+/// in diffs and consumable by the Python audit tests and server tests.
+const RAW_V1_DIR: &str = "tests/fixtures/raw-v1";
+
 /// Committed expected output, located via the package root so the comparison
 /// does not depend on the working directory.
 fn expected_dir() -> PathBuf {
@@ -195,4 +200,111 @@ fn fixture_rebuild_from_zstd_twins_matches_expected_bytes() {
     );
     assert_eq!(report.excluded_records, 0);
     assert_eq!(report.skipped_games, 0);
+    // Pure-v0 builds record the empty provenance set (field skipped in
+    // the manifest), preserving the committed expected bytes exactly.
+    assert_eq!(report.raw_format_versions, Vec::<u32>::new());
+}
+
+/// Round-1 item 6: the golden v1 twin rebuilds to the same expected
+/// shards byte-for-byte (manifest provenance normalized only).
+#[test]
+fn fixture_rebuild_from_v1_twin_matches_expected_bytes() {
+    use dutch_blitz_ml::dataset::raw_io::RAW_FORMAT_V1;
+
+    let raw = Path::new(RAW_V1_DIR);
+    assert!(
+        raw.is_dir(),
+        "{RAW_V1_DIR} missing — regenerate with the generate_fixture ignored test"
+    );
+
+    let out = TempDir::new().expect("temp output dir");
+    let report = build_dataset(BuildDatasetConfig {
+        inputs: vec![PathBuf::from(RAW_V1_DIR)],
+        output: out.path().to_path_buf(),
+        seed: 42,
+        dataset_id: Some("fixture-001".into()),
+    })
+    .unwrap_or_else(|e| panic!("v1-twin fixture rebuild failed: {e}"));
+
+    let expected = expected_dir();
+    for shard in ["train.jsonl", "val.jsonl", "test.jsonl"] {
+        let rebuilt = fs::read(out.path().join(shard))
+            .unwrap_or_else(|e| panic!("read rebuilt {shard}: {e}"));
+        let expected_bytes =
+            fs::read(expected.join(shard)).unwrap_or_else(|e| panic!("read expected {shard}: {e}"));
+        assert_same_bytes(shard, &rebuilt, &expected_bytes);
+    }
+
+    // Manifest: shards are byte-exact; provenance is the only permitted
+    // difference (source_files directory + raw_format_versions).
+    let normalize = |path: &Path| -> serde_json::Value {
+        let text = fs::read_to_string(path).expect("read manifest");
+        let mut value: serde_json::Value = serde_json::from_str(&text).expect("parse manifest");
+        let sources = value["source_files"]
+            .as_array()
+            .expect("source_files array")
+            .iter()
+            .map(|source| {
+                Path::new(source.as_str().expect("source string"))
+                    .file_name()
+                    .expect("source basename")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        value["source_files"] = serde_json::json!(sources);
+        value
+            .as_object_mut()
+            .expect("manifest object")
+            .remove("raw_format_versions");
+        value
+    };
+    assert_eq!(
+        normalize(&out.path().join("manifest.json")),
+        normalize(&expected.join("manifest.json")),
+        "v1-twin manifest must match expected once provenance is normalized"
+    );
+    assert_eq!(report.raw_format_versions, vec![RAW_FORMAT_V1]);
+    assert_eq!(report.excluded_records, 0);
+    assert_eq!(report.skipped_games, 0);
+}
+
+/// Round-1 item 6 golden tripwire: re-encoding the committed v0 fixture
+/// with the Rust encoder must reproduce the committed golden v1 bytes
+/// exactly. If this fails, either the encoder changed (regenerate the
+/// golden files deliberately via the generate_fixture ignored test) or
+/// the committed bytes were hand-edited.
+#[test]
+fn golden_v1_bytes_match_rust_encoder_output() {
+    use dutch_blitz_ml::dataset::raw_io::encode_raw_records_v1;
+    use dutch_blitz_ml::features::validation::RawRecord;
+
+    let raw = Path::new(RAW_DIR);
+    let raw_v1 = Path::new(RAW_V1_DIR);
+    let mut entries: Vec<PathBuf> = fs::read_dir(raw)
+        .expect("read fixture raw dir")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty(), "fixture raw dir must contain games");
+    for entry in &entries {
+        let name = entry.file_name().expect("fixture file name");
+        let records: Vec<RawRecord> = fs::read_to_string(entry)
+            .expect("read fixture game")
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("parse fixture record"))
+            .collect();
+        let encoded = encode_raw_records_v1(&records).expect("encode golden v1");
+        let golden = fs::read_to_string(raw_v1.join(name)).expect("read golden v1 file");
+        let golden_lines: Vec<&str> = golden.lines().collect();
+        assert_eq!(
+            encoded.iter().map(String::as_str).collect::<Vec<_>>(),
+            golden_lines,
+            "{}: Rust encoder output must match committed golden v1 bytes",
+            name.to_string_lossy()
+        );
+    }
 }
