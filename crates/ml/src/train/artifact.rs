@@ -576,7 +576,7 @@ mod tests {
         let manifest = DatasetManifest::new(
             "artifact-test".to_owned(),
             42,
-            Vec::new(),
+            vec!["data/raw/g0.jsonl".to_owned()],
             &split,
             train,
             val,

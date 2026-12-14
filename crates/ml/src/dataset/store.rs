@@ -149,6 +149,12 @@ pub fn write_jsonl(path: &Path, records: &[CompactRecord]) -> std::io::Result<()
 }
 
 /// Read compact records from a JSONL file.
+///
+/// This is an explicit escape hatch: it does **not** require a dataset
+/// manifest. Directory consumers must use
+/// [`crate::dataset::loader::load_shards`] or
+/// [`crate::dataset::loader::load_split`], which gate on `manifest.json`
+/// (ticket 21).
 pub fn read_jsonl(path: &Path) -> std::io::Result<Vec<CompactRecord>> {
     let file = fs::File::open(path)?;
     let reader = BufReader::new(file);

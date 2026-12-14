@@ -112,7 +112,7 @@ fn write_dataset(
     let manifest = DatasetManifest::new(
         "latent-comparison-synthetic".to_owned(),
         seed,
-        Vec::new(),
+        vec!["data/raw/g0.jsonl".to_owned()],
         &split,
         train,
         val,

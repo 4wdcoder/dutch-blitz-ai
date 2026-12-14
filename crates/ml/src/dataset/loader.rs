@@ -14,7 +14,7 @@
 //!
 //! This module deliberately has no dependency on Burn.
 
-use crate::dataset::store::read_jsonl;
+use crate::dataset::store::{read_jsonl, DatasetManifest, MANIFEST_FILENAME};
 use crate::features::card_encoder::{CARD_COUNT, LOCATION_CLASSES};
 use crate::features::schema::FeatureSchema;
 use crate::features::state_encoder::noncard_is_binary;
@@ -22,6 +22,7 @@ use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -310,10 +311,80 @@ impl Shards {
     }
 }
 
+/// Require and parse the dataset manifest gating every directory load
+/// (ticket 21): a directory is a dataset only when it holds a parseable
+/// `DatasetManifest` (`manifest.json`, carrying the schema version and
+/// `source_files` provenance), never merely because shard files exist.
+/// Errors name the directory and manifest path so a raw or
+/// provenance-stripped directory fails at the door instead of deep in
+/// shard parsing. Beyond parseability (round-1 adjudication 1) the
+/// manifest must carry the current feature schema version and input
+/// dimension and non-empty `source_files` provenance; sample-count and
+/// game-id cross-checks against the shards are deliberately not done.
+fn require_dataset_manifest(dir: &Path) -> io::Result<()> {
+    let path = dir.join(MANIFEST_FILENAME);
+    let invalid = |detail: String| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "invalid dataset manifest.json in {} ({}): {detail}",
+                dir.display(),
+                path.display()
+            ),
+        )
+    };
+    let text = fs::read_to_string(&path).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "missing dataset manifest.json in {}: {} is not a dataset directory ({err})",
+                    dir.display(),
+                    path.display()
+                ),
+            )
+        } else {
+            io::Error::new(
+                err.kind(),
+                format!(
+                    "cannot read dataset manifest.json in {} ({}): {err}",
+                    dir.display(),
+                    path.display()
+                ),
+            )
+        }
+    })?;
+    let manifest: DatasetManifest =
+        serde_json::from_str(&text).map_err(|err| invalid(err.to_string()))?;
+    if manifest.feature_schema_version != FeatureSchema::VERSION {
+        return Err(invalid(format!(
+            "feature_schema_version {} != {}",
+            manifest.feature_schema_version,
+            FeatureSchema::VERSION
+        )));
+    }
+    if manifest.dimension != INPUT_DIM {
+        return Err(invalid(format!(
+            "dimension {} != {}",
+            manifest.dimension, INPUT_DIM
+        )));
+    }
+    if manifest.source_files.is_empty() {
+        return Err(invalid(
+            "source_files is empty: manifest carries no provenance".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Read one JSONL shard, validating every record's fixed-length vectors.
 ///
 /// A malformed shard is reported as [`io::ErrorKind::InvalidData`] before its
 /// records can reach a batch and change the fixed target layout.
+///
+/// This is an explicit escape hatch: it does **not** require a dataset
+/// manifest. Directory consumers must use [`load_shards`] or [`load_split`]
+/// (or [`Batcher::from_dir`]), which gate on `manifest.json` (ticket 21).
 pub fn load_shard(path: &Path) -> io::Result<Vec<Sample>> {
     let samples = read_jsonl(path)?;
     for (index, sample) in samples.iter().enumerate() {
@@ -328,7 +399,12 @@ pub fn load_shard(path: &Path) -> io::Result<Vec<Sample>> {
 }
 
 /// Read all three shards from a dataset directory.
+///
+/// Requires a valid `manifest.json` in `dir` (ticket 21): a missing,
+/// unparseable, schema-incompatible, or provenance-free manifest is an
+/// error before any shard is read.
 pub fn load_shards(dir: &Path) -> io::Result<Shards> {
+    require_dataset_manifest(dir)?;
     Ok(Shards {
         train: load_shard(&dir.join(Split::Train.file_name()))?,
         val: load_shard(&dir.join(Split::Val.file_name()))?,
@@ -337,7 +413,12 @@ pub fn load_shards(dir: &Path) -> io::Result<Shards> {
 }
 
 /// Read a single split from a dataset directory.
+///
+/// Requires a valid `manifest.json` in `dir` (ticket 21): a missing,
+/// unparseable, schema-incompatible, or provenance-free manifest is an
+/// error before the shard is read.
 pub fn load_split(dir: &Path, split: Split) -> io::Result<Vec<Sample>> {
+    require_dataset_manifest(dir)?;
     load_shard(&dir.join(split.file_name()))
 }
 
@@ -572,6 +653,10 @@ impl Batcher {
     /// `samples` may be a `Vec<Sample>`, a `&[Sample]`, or a `&Vec<Sample>`;
     /// it is cloned into the batcher so the batcher owns its data.
     ///
+    /// This is an in-memory building block: it is ungated and does not
+    /// require a dataset manifest. To load a dataset directory (with the
+    /// ticket-21 manifest gate) use [`Self::from_dir`] or [`Self::load`].
+    ///
     /// # Panics
     /// Panics if `batch_size` is zero.
     pub fn new<S: AsRef<[Sample]>>(samples: S, split: Split, batch_size: usize, seed: u64) -> Self {
@@ -585,7 +670,8 @@ impl Batcher {
         }
     }
 
-    /// Alias for [`Self::new`] with split first.
+    /// Alias for [`Self::new`] with split first (likewise ungated; see
+    /// [`Self::new`]).
     pub fn for_split<S: AsRef<[Sample]>>(
         split: Split,
         samples: S,
@@ -596,11 +682,17 @@ impl Batcher {
     }
 
     /// Build from already-loaded shards.
+    ///
+    /// In-memory and ungated like [`Self::new`]: no manifest is required
+    /// (the shards passed in are the caller's responsibility; directory
+    /// loads should go through [`Self::from_dir`]).
     pub fn from_shards(shards: &Shards, split: Split, batch_size: usize, seed: u64) -> Self {
         Self::new(shards.get(split), split, batch_size, seed)
     }
 
     /// Build from three owned shard vectors.
+    ///
+    /// In-memory and ungated like [`Self::new`]: no manifest is required.
     pub fn from_split_vectors(
         train: Vec<Sample>,
         val: Vec<Sample>,
@@ -617,7 +709,8 @@ impl Batcher {
         Self::new(samples, split, batch_size, seed)
     }
 
-    /// Load the requested split from `dir` (which holds the shard JSONL files).
+    /// Load the requested split from `dir` (which holds the shard JSONL files
+    /// and a parseable `manifest.json`; see [`load_split`]).
     pub fn from_dir<P: AsRef<Path>>(
         dir: P,
         split: Split,
@@ -917,6 +1010,119 @@ mod tests {
             .collect()
     }
 
+    /// Distinct game ids of `samples`, sorted (fixture manifest derivation).
+    fn game_ids_of(samples: &[Sample]) -> Vec<String> {
+        let mut ids: Vec<String> = samples.iter().map(|s| s.game_id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// Build a valid `DatasetManifest` derived from the shards actually
+    /// written: sample counts are the shard lengths, split game ids are the
+    /// samples' game ids, and provenance names each distinct source game.
+    fn manifest_for_shards(
+        train: &[Sample],
+        val: &[Sample],
+        test: &[Sample],
+    ) -> crate::dataset::store::DatasetManifest {
+        let split = crate::dataset::split::GameSplit {
+            train: game_ids_of(train),
+            val: game_ids_of(val),
+            test: game_ids_of(test),
+        };
+        let mut games: Vec<String> = Vec::new();
+        for sample in train.iter().chain(val).chain(test) {
+            if !games.contains(&sample.game_id) {
+                games.push(sample.game_id.clone());
+            }
+        }
+        let source_files: Vec<String> = games
+            .iter()
+            .map(|game| format!("data/raw/{game}.jsonl"))
+            .collect();
+        crate::dataset::store::DatasetManifest::new(
+            "loader-test".to_owned(),
+            42,
+            source_files,
+            &split,
+            train.len(),
+            val.len(),
+            test.len(),
+            0,
+            std::collections::BTreeMap::new(),
+            0,
+            0,
+        )
+    }
+
+    /// Write the derived manifest for `dir` from its three shard contents.
+    fn write_manifest_for(dir: &Path, train: &[Sample], val: &[Sample], test: &[Sample]) {
+        let manifest = manifest_for_shards(train, val, test);
+        fs::write(
+            dir.join(crate::dataset::store::MANIFEST_FILENAME),
+            serde_json::to_string_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// Parse `dir`'s manifest, mutate it, and write it back (round-1
+    /// gate-validation tests).
+    fn mutate_manifest(
+        dir: &Path,
+        mutate: impl FnOnce(&mut crate::dataset::store::DatasetManifest),
+    ) {
+        let path = dir.join(crate::dataset::store::MANIFEST_FILENAME);
+        let mut manifest: crate::dataset::store::DatasetManifest =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        mutate(&mut manifest);
+        fs::write(&path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    }
+
+    /// Every public directory entry point must reject `dir`'s manifest with
+    /// an `InvalidData` error naming `needle`, the directory, and the
+    /// manifest path (round-1 findings 5–6).
+    fn assert_all_entry_points_reject_invalid_manifest(dir: &Path, needle: &str) {
+        let manifest_path = dir.join(crate::dataset::store::MANIFEST_FILENAME);
+        let errors = [
+            load_shards(dir).unwrap_err(),
+            load_split(dir, Split::Train).unwrap_err(),
+            Batcher::from_dir(dir, Split::Train, 2, 7).unwrap_err(),
+            Batcher::load(dir, Split::Train, 2, 7).unwrap_err(),
+        ];
+        for err in &errors {
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+            assert!(err.to_string().contains(needle), "{err}");
+            assert!(
+                err.to_string().contains(&dir.display().to_string()),
+                "{err}"
+            );
+            assert!(
+                err.to_string()
+                    .contains(&manifest_path.display().to_string()),
+                "{err}"
+            );
+        }
+    }
+
+    /// Write all three valid shards into `dir` (with no manifest), returning
+    /// the per-split samples in `Split::ALL` order.
+    fn write_shard_only_dir(dir: &Path) -> (Vec<Sample>, Vec<Sample>, Vec<Sample>) {
+        fs::create_dir_all(dir).unwrap();
+        let train = samples(2);
+        let val = samples(2);
+        let test = samples(2);
+        for (split, shard_samples) in [
+            (Split::Train, &train),
+            (Split::Val, &val),
+            (Split::Test, &test),
+        ] {
+            crate::dataset::store::write_jsonl(&dir.join(split.file_name()), shard_samples)
+                .unwrap();
+        }
+        (train, val, test)
+    }
+
     #[test]
     fn sample_expands_to_encoded_state_dense() {
         for version in 1..=5 {
@@ -1036,11 +1242,14 @@ mod tests {
         for split in Split::ALL {
             let dir = tmp.path().join(split.as_str());
             fs::create_dir_all(&dir).unwrap();
+            let mut written: Vec<Vec<Sample>> = Vec::new();
             for s in Split::ALL {
                 let shard_samples = samples(if s == split { 4 } else { 2 });
                 crate::dataset::store::write_jsonl(&dir.join(s.file_name()), &shard_samples)
                     .unwrap();
+                written.push(shard_samples);
             }
+            write_manifest_for(&dir, &written[0], &written[1], &written[2]);
             let loaded = load_shards(&dir).unwrap();
             assert_eq!(loaded.get(split).len(), 4);
             let batcher = Batcher::from_dir(&dir, split, 3, 5).unwrap();
@@ -1087,6 +1296,132 @@ mod tests {
         assert_eq!(batch.numeric_targets.len(), numeric_target_len());
         assert_eq!(batch.binary_targets.len(), binary_target_len());
         assert_eq!(batch.dense_inputs.len(), input_dim());
+    }
+
+    /// Ticket 21: a shard-only directory is not a dataset. Every public
+    /// directory entry point must fail at the door with an explicit
+    /// manifest-missing error instead of loading the shards.
+    #[test]
+    fn missing_manifest_is_rejected_by_every_entry_point() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("dataset");
+        write_shard_only_dir(&dir);
+
+        let err = load_shards(&dir).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+
+        let err = load_split(&dir, Split::Train).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+
+        let err = Batcher::from_dir(&dir, Split::Train, 2, 7).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+
+        let err = Batcher::load(&dir, Split::Train, 2, 7).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(err.to_string().contains("missing"), "{err}");
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+    }
+
+    /// Ticket 21: an unparseable manifest is likewise rejected by every
+    /// public entry point, before any shard is read.
+    #[test]
+    fn invalid_manifest_is_rejected_by_every_entry_point() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("dataset");
+        write_shard_only_dir(&dir);
+        fs::write(dir.join("manifest.json"), "{ not json").unwrap();
+        let manifest_path = dir.join("manifest.json");
+
+        let err = load_shards(&dir).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(err.to_string().contains("invalid"), "{err}");
+        assert!(
+            err.to_string()
+                .contains(&manifest_path.display().to_string()),
+            "{err}"
+        );
+
+        let err = load_split(&dir, Split::Val).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+
+        let err = Batcher::from_dir(&dir, Split::Test, 2, 7).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(
+            err.to_string()
+                .contains(&manifest_path.display().to_string()),
+            "{err}"
+        );
+
+        let err = Batcher::load(&dir, Split::Test, 2, 7).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+        assert!(
+            err.to_string()
+                .contains(&manifest_path.display().to_string()),
+            "{err}"
+        );
+    }
+
+    /// Round-1 finding 5 (adjudication 1): the gate validates beyond
+    /// parseability — schema version, dimension, and non-empty
+    /// `source_files` provenance — at every public entry point.
+    #[test]
+    fn manifest_validation_rejects_bad_schema_dimension_and_provenance() {
+        // Wrong feature schema version.
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("dataset");
+        let (train, val, test) = write_shard_only_dir(&dir);
+        write_manifest_for(&dir, &train, &val, &test);
+        mutate_manifest(&dir, |m| {
+            m.feature_schema_version = "not-a-schema".to_owned();
+        });
+        assert_all_entry_points_reject_invalid_manifest(&dir, "not-a-schema");
+
+        // Wrong dense dimension.
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("dataset");
+        let (train, val, test) = write_shard_only_dir(&dir);
+        write_manifest_for(&dir, &train, &val, &test);
+        mutate_manifest(&dir, |m| {
+            m.dimension = INPUT_DIM + 1;
+        });
+        assert_all_entry_points_reject_invalid_manifest(&dir, "dimension");
+
+        // Empty provenance.
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("dataset");
+        let (train, val, test) = write_shard_only_dir(&dir);
+        write_manifest_for(&dir, &train, &val, &test);
+        mutate_manifest(&dir, |m| {
+            m.source_files.clear();
+        });
+        assert_all_entry_points_reject_invalid_manifest(&dir, "source_files");
     }
 
     #[test]

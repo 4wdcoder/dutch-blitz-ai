@@ -126,7 +126,11 @@ fn write_dataset(dir: &Path) {
     let manifest = DatasetManifest::new(
         "policy-it".to_owned(),
         42,
-        Vec::new(),
+        vec![
+            "data/raw/train-0.jsonl".to_owned(),
+            "data/raw/val-0.jsonl".to_owned(),
+            "data/raw/test-0.jsonl".to_owned(),
+        ],
         &split,
         6,
         2,

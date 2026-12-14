@@ -532,7 +532,11 @@ mod tests {
         let manifest = DatasetManifest::new(
             "policy-test".to_owned(),
             42,
-            Vec::new(),
+            vec![
+                "data/raw/train-1.jsonl".to_owned(),
+                "data/raw/val-1.jsonl".to_owned(),
+                "data/raw/test-1.jsonl".to_owned(),
+            ],
             &split,
             1,
             1,
@@ -616,7 +620,10 @@ mod tests {
         let manifest = DatasetManifest::new(
             "policy-test".to_owned(),
             42,
-            Vec::new(),
+            vec![
+                "data/raw/train-1.jsonl".to_owned(),
+                "data/raw/val-1.jsonl".to_owned(),
+            ],
             &split,
             0,
             0,

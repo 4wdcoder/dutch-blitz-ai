@@ -372,23 +372,28 @@ pub struct TrainReport {
 
 /// Read the dataset id, schema version, and normalization, rejecting
 /// incompatible schemas.
+///
+/// The manifest is mandatory (ticket 21): a missing or invalid
+/// `manifest.json` is an error — schema version and normalization always
+/// come from the manifest, never from fabricated defaults.
 fn dataset_identity(dir: &Path) -> Result<(String, String, Normalization), TrainError> {
     let path = dir.join(MANIFEST_FILE);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let id = dir
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| dir.display().to_string());
-            return Ok((
-                id,
-                FeatureSchema::VERSION.to_owned(),
-                Normalization::default(),
-            ));
+    let text = fs::read_to_string(&path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            TrainError::io(
+                &path,
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "{} is not a dataset directory: missing dataset manifest.json ({err})",
+                        dir.display()
+                    ),
+                ),
+            )
+        } else {
+            TrainError::io(&path, err)
         }
-        Err(err) => return Err(TrainError::io(&path, err)),
-    };
+    })?;
     let manifest: DatasetManifest =
         serde_json::from_str(&text).map_err(|err| TrainError::json(&path, err))?;
     if manifest.feature_schema_version != FeatureSchema::VERSION {
@@ -476,6 +481,10 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), TrainError> {
 pub fn train_autoencoder(config: &TrainingConfig) -> Result<TrainReport, TrainError> {
     config.validate()?;
 
+    // Identity (and thus schema compatibility) is resolved from the dataset
+    // manifest before any shard is loaded or batch is built (ticket 21).
+    let (dataset_id, schema_version, normalization) = dataset_identity(&config.dataset)?;
+
     let train_shard = config.dataset.join(Split::Train.file_name());
     let val_shard = config.dataset.join(Split::Val.file_name());
     let train_batcher = Batcher::from_dir(
@@ -498,7 +507,6 @@ pub fn train_autoencoder(config: &TrainingConfig) -> Result<TrainReport, TrainEr
             "the validation split is empty".to_owned(),
         ));
     }
-    let (dataset_id, schema_version, normalization) = dataset_identity(&config.dataset)?;
     let arch = model_config(config)?;
 
     fs::create_dir_all(&config.out).map_err(|err| TrainError::io(&config.out, err))?;
@@ -668,18 +676,37 @@ mod tests {
     fn write_dataset(dir: &Path, train: usize, val: usize, test: usize) {
         fs::create_dir_all(dir).unwrap();
         let samples = |n: usize| (0..n).map(sample).collect::<Vec<_>>();
-        write_jsonl(&dir.join("train.jsonl"), &samples(train)).unwrap();
-        write_jsonl(&dir.join("val.jsonl"), &samples(val)).unwrap();
-        write_jsonl(&dir.join("test.jsonl"), &samples(test)).unwrap();
+        let train_samples = samples(train);
+        let val_samples = samples(val);
+        let test_samples = samples(test);
+        write_jsonl(&dir.join("train.jsonl"), &train_samples).unwrap();
+        write_jsonl(&dir.join("val.jsonl"), &val_samples).unwrap();
+        write_jsonl(&dir.join("test.jsonl"), &test_samples).unwrap();
         let split = GameSplit {
             train: (0..train).map(|i| format!("g{i}")).collect(),
             val: (0..val).map(|i| format!("v{i}")).collect(),
             test: (0..test).map(|i| format!("t{i}")).collect(),
         };
+        // Realistic provenance derived from the games actually written
+        // (round-1 finding 7: empty source_files now fails the loader gate).
+        let mut games: Vec<String> = Vec::new();
+        for sample in train_samples
+            .iter()
+            .chain(&val_samples)
+            .chain(&test_samples)
+        {
+            if !games.contains(&sample.game_id) {
+                games.push(sample.game_id.clone());
+            }
+        }
+        let source_files: Vec<String> = games
+            .iter()
+            .map(|game| format!("data/raw/{game}.jsonl"))
+            .collect();
         let manifest = DatasetManifest::new(
             "tiny-09".to_owned(),
             42,
-            Vec::new(),
+            source_files,
             &split,
             train,
             val,
@@ -934,6 +961,69 @@ mod tests {
         assert_eq!(manifest.epochs_completed, 50);
         assert!(manifest.best_validation.total.is_finite());
         assert!(manifest.best_epoch < 50);
+    }
+
+    /// Ticket 21: a manifest-less directory must error here — never fall back
+    /// to fabricated schema/normalization defaults. Round-1 finding 6: the
+    /// error carries the same "is not a dataset directory" guidance (with
+    /// the manifest path preserved) as the loader gate.
+    #[test]
+    fn dataset_identity_without_manifest_errors_instead_of_fabricating_defaults() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dataset = tmp.path().join("dataset");
+        fs::create_dir_all(&dataset).unwrap();
+
+        let err = dataset_identity(&dataset).unwrap_err();
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(
+            err.to_string().contains("is not a dataset directory"),
+            "{err}"
+        );
+        assert!(
+            err.to_string()
+                .contains(&dataset.join(MANIFEST_FILE).display().to_string()),
+            "{err}"
+        );
+    }
+
+    /// Round-1 finding 7: with both a schema mismatch and a corrupt shard,
+    /// the schema error surfaces first — `dataset_identity` runs before any
+    /// batcher reads a shard (locks the round-0 reorder).
+    #[test]
+    fn schema_mismatch_is_rejected_before_corrupt_shard_is_read() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dataset = tmp.path().join("dataset");
+        let out = tmp.path().join("run");
+        write_dataset(&dataset, 6, 4, 2);
+        let path = dataset.join(MANIFEST_FILE);
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        value["feature_schema_version"] = serde_json::json!("not-a-schema");
+        fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+        fs::write(dataset.join("train.jsonl"), "{ corrupt\n").unwrap();
+
+        let err = train_autoencoder(&config(&dataset, &out)).unwrap_err();
+        assert!(matches!(err, TrainError::InvalidConfig(_)), "{err}");
+        assert!(err.to_string().contains("not-a-schema"), "{err}");
+        assert!(!out.exists(), "refused before creating the run directory");
+    }
+
+    /// Ticket 21: training on a manifest-less (shards-only) directory is
+    /// refused before any batch runs or any run artifact is created.
+    #[test]
+    fn missing_dataset_manifest_is_rejected_before_training() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dataset = tmp.path().join("dataset");
+        let out = tmp.path().join("run");
+        write_dataset(&dataset, 6, 4, 2);
+        fs::remove_file(dataset.join(MANIFEST_FILE)).unwrap();
+
+        let err = train_autoencoder(&config(&dataset, &out)).unwrap_err();
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(
+            !out.exists(),
+            "training must refuse before creating the run directory"
+        );
     }
 
     #[test]

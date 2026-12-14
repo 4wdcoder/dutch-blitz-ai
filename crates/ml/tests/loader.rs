@@ -1,13 +1,64 @@
 //! Public-API tests for the compact dataset loader/batcher (ticket 07).
 
 use dutch_blitz_ml::dataset::loader::{
-    binary_target_len, card_target_len, input_dim, numeric_target_len, Batch, Batcher, Sample,
-    Shards, Split, CARD_DIM,
+    binary_target_len, card_target_len, input_dim, load_shards, load_split, numeric_target_len,
+    Batch, Batcher, Sample, Shards, Split, CARD_DIM,
 };
+use dutch_blitz_ml::dataset::split::GameSplit;
+use dutch_blitz_ml::dataset::store::{DatasetManifest, MANIFEST_FILENAME};
 use dutch_blitz_ml::{EncodedState, FeatureSchema, StateEncoder};
 use dutch_blitz_protocol::{DutchPilesView, GamePhase, PlayerView, PublicGameView};
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use tempfile::TempDir;
+
+/// Distinct game ids of `samples`, sorted (fixture manifest derivation).
+fn game_ids_of(samples: &[Sample]) -> Vec<String> {
+    let mut ids: Vec<String> = samples.iter().map(|s| s.game_id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Write a valid dataset manifest into `dir` derived from the shards
+/// actually written (ticket 21 round 1: counts are shard lengths, game ids
+/// are the samples' game ids, provenance names each distinct source game).
+fn write_manifest_for(dir: &Path, shards: &Shards) {
+    let split = GameSplit {
+        train: game_ids_of(&shards.train),
+        val: game_ids_of(&shards.val),
+        test: game_ids_of(&shards.test),
+    };
+    let mut games: Vec<String> = Vec::new();
+    for sample in shards.train.iter().chain(&shards.val).chain(&shards.test) {
+        if !games.contains(&sample.game_id) {
+            games.push(sample.game_id.clone());
+        }
+    }
+    let source_files: Vec<String> = games
+        .iter()
+        .map(|game| format!("data/raw/{game}.jsonl"))
+        .collect();
+    let manifest = DatasetManifest::new(
+        "loader-it".to_owned(),
+        42,
+        source_files,
+        &split,
+        shards.train.len(),
+        shards.val.len(),
+        shards.test.len(),
+        0,
+        BTreeMap::new(),
+        0,
+        0,
+    );
+    fs::write(
+        dir.join(MANIFEST_FILENAME),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+}
 
 fn encoded_sample(game_id: &str, state_version: u64) -> (Sample, EncodedState) {
     let view = PublicGameView {
@@ -150,10 +201,60 @@ fn loads_train_val_and_test_shards_from_disk() {
             let samples = shards.get(other);
             dutch_blitz_ml::dataset::write_jsonl(&dir.join(other.file_name()), samples).unwrap();
         }
+        write_manifest_for(&dir, &shards);
         let batcher = Batcher::from_dir(&dir, split, 2, 7).unwrap();
         let expected = shards.get(split).len();
         assert_eq!(batcher.len(), expected);
         let count: usize = batcher.epoch(0).map(|b| b.len()).sum();
         assert_eq!(count, expected);
+    }
+}
+
+/// Ticket 21: loading a directory without (or with an invalid) `manifest.json`
+/// must fail with an explicit manifest error from every public entry point,
+/// even when the shard files themselves are valid.
+#[test]
+fn missing_or_invalid_manifest_fails_at_every_public_entry_point() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("dataset");
+    fs::create_dir_all(&dir).unwrap();
+    for split in Split::ALL {
+        let sample = encoded_sample("g", 1).0;
+        dutch_blitz_ml::dataset::write_jsonl(&dir.join(split.file_name()), &[sample]).unwrap();
+    }
+
+    // Missing manifest.
+    let shards_err = load_shards(&dir).unwrap_err();
+    let split_err = load_split(&dir, Split::Train).unwrap_err();
+    let batcher_err = Batcher::from_dir(&dir, Split::Train, 2, 7).unwrap_err();
+    let load_err = Batcher::load(&dir, Split::Train, 2, 7).unwrap_err();
+    for err in [&shards_err, &split_err, &batcher_err, &load_err] {
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(err.to_string().contains("missing"), "{err}");
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+    }
+
+    // Invalid-JSON manifest.
+    fs::write(dir.join(MANIFEST_FILENAME), "{ not json").unwrap();
+    let manifest_path = dir.join(MANIFEST_FILENAME);
+    let shards_err = load_shards(&dir).unwrap_err();
+    let split_err = load_split(&dir, Split::Train).unwrap_err();
+    let batcher_err = Batcher::from_dir(&dir, Split::Train, 2, 7).unwrap_err();
+    let load_err = Batcher::load(&dir, Split::Train, 2, 7).unwrap_err();
+    for err in [&shards_err, &split_err, &batcher_err, &load_err] {
+        assert!(err.to_string().contains("manifest.json"), "{err}");
+        assert!(err.to_string().contains("invalid"), "{err}");
+        assert!(
+            err.to_string().contains(&dir.display().to_string()),
+            "{err}"
+        );
+        assert!(
+            err.to_string()
+                .contains(&manifest_path.display().to_string()),
+            "{err}"
+        );
     }
 }
