@@ -1073,6 +1073,8 @@ cargo run -q --release -p dutch-blitz-bot --bin bench -- \
 cargo run -q --release -p dutch-blitz-bot --bin bench -- \
   --opponent mid --games 200 --target-score 75 --seed 42 \
   --model-dir artifacts/mid-100-policy --out data/bench/v2-gate2 --allow-fail
+# Canonical base currently 349 (ticket 20, 2026-12-14; see spec §Win gates and the §7
+# re-baseline row): seed 42 aborts at stall seed 94 in bench (100,000-step cap, no report).
 
 # 7. record and inspect the curves
 python3 tools/plot_training.py \
@@ -1116,6 +1118,12 @@ the gate signal (for example in CI).
   checked by rebuilding from the *same raw input*, not by re-collecting.
 - Autoencoder losses are reconstruction diagnostics, not strategy or win probability.
 - Policy accuracy measures imitation of `mid` decisions, not optimality.
+- `candidates()` includes server-legal moves the demonstrators never choose (notably
+  longer→shorter Post moves and unrefilled single-card Post moves that fixed `simple`/`mid`
+  refuse in `last_resort_move`); `bot-ml1` argmaxes the raw candidate list, so those moves are
+  off-distribution extrapolation. Narrowing `candidates()` would change the training
+  distribution and invalidate/rebuild datasets — decision deferred (see the ticket-20
+  re-baseline row in §7).
 - Gates were not passed; the RL fine-tune did not improve the shipped artifact.
 - `model.mpk` is a filename-compatibility copy, not a MessagePack model.
 
@@ -1133,6 +1141,7 @@ the gate signal (for example in CI).
 | 14 — self-play RL (spec-count) | Gate 1: supervised 32/100 (0.320, score 8.200) vs RL 30/100 (0.300, score 7.440). Gate 2: supervised 36/200 (0.180, score 5.110) vs RL 40/200 (0.200, score 4.580). Both gates fail; advisory verdict `NO` | **Negative result:** RL regressed Gate 1 and did not improve Gate 2's score; artifact **not promoted** |
 | 14 — smaller RL runs | 3 games / lr 1e-4: no measurable change; 10 games / lr 0.01: Gate 2 rate +0.200 and score +4.600, but both games counts below 100/200 | Inconclusive; recorded rather than hidden |
 | 16 — tracked artifacts | `docs/bot-ml1/run-index.csv` holds one autoencoder and one policy smoke run; `docs/bot-ml1/training-curves.svg` regenerated deterministically | Curves and index survive `artifacts/` cleanup |
+| 20 — win-gate re-baseline (2026-12-14) | Gate 1 (100 vs `simple`, seed 349, target 75, `artifacts/mid-100-policy`): 46/100 sole wins (0.460), avg 65.830 vs 51.440 — **FAIL**. Gate 2 (200 vs `mid`): 44/200 (0.220), 52.580 vs 52.770 (−0.19, essentially tied) — **FAIL**. Tracked evidence in `docs/bot-ml1/win-gates-2026-12-14/`; spec §Win gates pins commit `d2d140f975e037b01343f386f2344782be6f94b6` | **Re-baseline only:** delta vs the ticket-14 smoke numbers confounds the ticket-38 bot fix, the Dec-13 retrain instance of `mid-100-policy`, and the seed/target change (historical: `policy-smoke-001`, seed 7/target 10). The `candidates()` limitation in §6 Known limitations applies to these numbers |
 
 ## 8. Graph interpretation guide
 

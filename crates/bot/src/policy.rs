@@ -32,6 +32,12 @@ pub struct Candidate {
 /// Returns an empty list unless the game is `InProgress`. Candidates are
 /// ordered: Dutch plays (Blitz, then Posts, then Wood), `deal_wood`,
 /// `recycle_hand`, then legal `move_to_post` moves.
+///
+/// WARNING: the included `move_to_post` candidates are round-advancing per
+/// the protocol classification (an accepted Post move counts as progress
+/// and suppresses stall rotation), so they can ping-pong/cycle; fixed
+/// `simple`/`mid` refuse longer→shorter and unrefilled single-card Post
+/// moves in `last_resort_move`, but this candidate list does not filter them.
 pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
     if view.phase != GamePhase::InProgress {
         return Vec::new();

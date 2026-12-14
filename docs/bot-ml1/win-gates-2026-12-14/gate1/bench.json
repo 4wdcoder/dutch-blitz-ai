@@ -1,0 +1,4275 @@
+{
+  "schema_version": 1,
+  "opponent": "simple",
+  "games": 100,
+  "target_score": 75,
+  "seed": 349,
+  "max_steps_per_game": 100000,
+  "max_rounds_per_game": 1000,
+  "max_idle_polls": 2000,
+  "model_loaded": true,
+  "primary": {
+    "focus": "ml1",
+    "opponents": "simple",
+    "games": 100,
+    "sole_wins": 46,
+    "ties": 1,
+    "win_rate": 0.46,
+    "avg_cumulative_score": 65.83,
+    "avg_round_score": 10.94,
+    "avg_opponent_cumulative_score": 51.44,
+    "per_opponent_cumulative_score": [
+      53.62,
+      53.15,
+      47.55
+    ],
+    "per_opponent_round_score": [
+      7.92,
+      7.67,
+      7.18
+    ],
+    "outcomes": [
+      {
+        "index": 0,
+        "seed": 349,
+        "rounds": 8,
+        "steps": 1263,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 62,
+        "focus_round_score": -3,
+        "opponent_cumulative_scores": [
+          83,
+          58,
+          43
+        ],
+        "opponent_round_scores": [
+          10,
+          19,
+          3
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 1,
+        "seed": 350,
+        "rounds": 7,
+        "steps": 945,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 44,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          39,
+          67,
+          76
+        ],
+        "opponent_round_scores": [
+          4,
+          13,
+          5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 2,
+        "seed": 351,
+        "rounds": 9,
+        "steps": 1233,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 20,
+        "focus_round_score": -4,
+        "opponent_cumulative_scores": [
+          63,
+          35,
+          78
+        ],
+        "opponent_round_scores": [
+          16,
+          11,
+          10
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 3,
+        "seed": 352,
+        "rounds": 7,
+        "steps": 1151,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 85,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          47,
+          44,
+          39
+        ],
+        "opponent_round_scores": [
+          1,
+          14,
+          8
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 4,
+        "seed": 353,
+        "rounds": 9,
+        "steps": 1506,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          45,
+          62,
+          67
+        ],
+        "opponent_round_scores": [
+          18,
+          7,
+          6
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 5,
+        "seed": 354,
+        "rounds": 7,
+        "steps": 1125,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 63,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          80,
+          49,
+          35
+        ],
+        "opponent_round_scores": [
+          8,
+          -4,
+          -1
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 6,
+        "seed": 355,
+        "rounds": 9,
+        "steps": 1410,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 86,
+        "focus_round_score": 19,
+        "opponent_cumulative_scores": [
+          87,
+          83,
+          24
+        ],
+        "opponent_round_scores": [
+          19,
+          15,
+          5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 7,
+        "seed": 356,
+        "rounds": 8,
+        "steps": 1003,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          36,
+          34,
+          66
+        ],
+        "opponent_round_scores": [
+          16,
+          1,
+          8
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 8,
+        "seed": 357,
+        "rounds": 6,
+        "steps": 859,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 4,
+        "opponent_cumulative_scores": [
+          10,
+          25,
+          21
+        ],
+        "opponent_round_scores": [
+          3,
+          4,
+          15
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 9,
+        "seed": 358,
+        "rounds": 8,
+        "steps": 1227,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 83,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          58,
+          41,
+          8
+        ],
+        "opponent_round_scores": [
+          11,
+          -3,
+          1
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 10,
+        "seed": 359,
+        "rounds": 6,
+        "steps": 943,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          45,
+          65,
+          50
+        ],
+        "opponent_round_scores": [
+          5,
+          9,
+          -3
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 11,
+        "seed": 360,
+        "rounds": 9,
+        "steps": 1227,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 10,
+        "focus_round_score": 4,
+        "opponent_cumulative_scores": [
+          41,
+          87,
+          57
+        ],
+        "opponent_round_scores": [
+          -1,
+          15,
+          7
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 12,
+        "seed": 361,
+        "rounds": 6,
+        "steps": 911,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 63,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          77,
+          27,
+          58
+        ],
+        "opponent_round_scores": [
+          6,
+          13,
+          14
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 13,
+        "seed": 362,
+        "rounds": 6,
+        "steps": 767,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 38,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          84,
+          39,
+          29
+        ],
+        "opponent_round_scores": [
+          17,
+          7,
+          12
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 14,
+        "seed": 363,
+        "rounds": 7,
+        "steps": 1188,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 8,
+        "opponent_cumulative_scores": [
+          65,
+          56,
+          86
+        ],
+        "opponent_round_scores": [
+          -4,
+          -7,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 15,
+        "seed": 364,
+        "rounds": 7,
+        "steps": 991,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 41,
+        "focus_round_score": 20,
+        "opponent_cumulative_scores": [
+          75,
+          32,
+          9
+        ],
+        "opponent_round_scores": [
+          3,
+          5,
+          6
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 16,
+        "seed": 365,
+        "rounds": 6,
+        "steps": 1128,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 84,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          59,
+          34,
+          28
+        ],
+        "opponent_round_scores": [
+          4,
+          -7,
+          14
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 17,
+        "seed": 366,
+        "rounds": 8,
+        "steps": 1128,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 6,
+        "opponent_cumulative_scores": [
+          43,
+          49,
+          52
+        ],
+        "opponent_round_scores": [
+          3,
+          12,
+          9
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 18,
+        "seed": 367,
+        "rounds": 8,
+        "steps": 1082,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 84,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          63,
+          77,
+          22
+        ],
+        "opponent_round_scores": [
+          15,
+          11,
+          5
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 19,
+        "seed": 368,
+        "rounds": 9,
+        "steps": 1248,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 39,
+        "focus_round_score": -13,
+        "opponent_cumulative_scores": [
+          86,
+          56,
+          60
+        ],
+        "opponent_round_scores": [
+          14,
+          -2,
+          -5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 20,
+        "seed": 369,
+        "rounds": 7,
+        "steps": 890,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 82,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          40,
+          29,
+          30
+        ],
+        "opponent_round_scores": [
+          1,
+          -1,
+          10
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 21,
+        "seed": 370,
+        "rounds": 8,
+        "steps": 1314,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 91,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          34,
+          75,
+          42
+        ],
+        "opponent_round_scores": [
+          7,
+          9,
+          5
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 22,
+        "seed": 371,
+        "rounds": 10,
+        "steps": 1385,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 52,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          73,
+          74,
+          78
+        ],
+        "opponent_round_scores": [
+          15,
+          7,
+          18
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 23,
+        "seed": 372,
+        "rounds": 9,
+        "steps": 1368,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          50,
+          54,
+          7
+        ],
+        "opponent_round_scores": [
+          -8,
+          1,
+          -5
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 24,
+        "seed": 373,
+        "rounds": 9,
+        "steps": 1460,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 20,
+        "opponent_cumulative_scores": [
+          65,
+          24,
+          60
+        ],
+        "opponent_round_scores": [
+          17,
+          14,
+          1
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 25,
+        "seed": 374,
+        "rounds": 8,
+        "steps": 1300,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 84,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          60,
+          36,
+          52
+        ],
+        "opponent_round_scores": [
+          -2,
+          2,
+          -1
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 26,
+        "seed": 375,
+        "rounds": 9,
+        "steps": 1268,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 40,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          41,
+          87,
+          8
+        ],
+        "opponent_round_scores": [
+          16,
+          21,
+          -6
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 27,
+        "seed": 376,
+        "rounds": 9,
+        "steps": 1129,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          63,
+          53,
+          31
+        ],
+        "opponent_round_scores": [
+          11,
+          -8,
+          5
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 28,
+        "seed": 377,
+        "rounds": 8,
+        "steps": 1130,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          44,
+          59,
+          59
+        ],
+        "opponent_round_scores": [
+          3,
+          15,
+          14
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 29,
+        "seed": 378,
+        "rounds": 11,
+        "steps": 1698,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 87,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          83,
+          63,
+          51
+        ],
+        "opponent_round_scores": [
+          14,
+          11,
+          8
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 30,
+        "seed": 379,
+        "rounds": 7,
+        "steps": 1074,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 82,
+        "focus_round_score": 8,
+        "opponent_cumulative_scores": [
+          16,
+          53,
+          36
+        ],
+        "opponent_round_scores": [
+          6,
+          2,
+          16
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 31,
+        "seed": 380,
+        "rounds": 10,
+        "steps": 1579,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 86,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          75,
+          74,
+          64
+        ],
+        "opponent_round_scores": [
+          4,
+          4,
+          13
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 32,
+        "seed": 381,
+        "rounds": 11,
+        "steps": 1586,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 44,
+        "focus_round_score": 7,
+        "opponent_cumulative_scores": [
+          25,
+          76,
+          75
+        ],
+        "opponent_round_scores": [
+          -3,
+          3,
+          16
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 33,
+        "seed": 382,
+        "rounds": 6,
+        "steps": 918,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 38,
+        "focus_round_score": 7,
+        "opponent_cumulative_scores": [
+          47,
+          28,
+          76
+        ],
+        "opponent_round_scores": [
+          10,
+          10,
+          17
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 34,
+        "seed": 383,
+        "rounds": 9,
+        "steps": 1459,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 60,
+        "focus_round_score": 3,
+        "opponent_cumulative_scores": [
+          86,
+          36,
+          19
+        ],
+        "opponent_round_scores": [
+          16,
+          -3,
+          1
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 35,
+        "seed": 384,
+        "rounds": 8,
+        "steps": 1022,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          23,
+          58,
+          37
+        ],
+        "opponent_round_scores": [
+          -6,
+          3,
+          16
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 36,
+        "seed": 385,
+        "rounds": 12,
+        "steps": 1719,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 20,
+        "opponent_cumulative_scores": [
+          20,
+          80,
+          73
+        ],
+        "opponent_round_scores": [
+          1,
+          11,
+          9
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 37,
+        "seed": 386,
+        "rounds": 9,
+        "steps": 1326,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 42,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          45,
+          68,
+          90
+        ],
+        "opponent_round_scores": [
+          4,
+          3,
+          20
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 38,
+        "seed": 387,
+        "rounds": 7,
+        "steps": 1250,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 83,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          77,
+          57,
+          39
+        ],
+        "opponent_round_scores": [
+          10,
+          7,
+          0
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 39,
+        "seed": 388,
+        "rounds": 8,
+        "steps": 1017,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 89,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          19,
+          27,
+          11
+        ],
+        "opponent_round_scores": [
+          3,
+          3,
+          4
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 40,
+        "seed": 389,
+        "rounds": 5,
+        "steps": 681,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 39,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          20,
+          9,
+          80
+        ],
+        "opponent_round_scores": [
+          15,
+          -10,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 41,
+        "seed": 390,
+        "rounds": 6,
+        "steps": 1104,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 61,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          70,
+          84,
+          44
+        ],
+        "opponent_round_scores": [
+          15,
+          16,
+          0
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 42,
+        "seed": 391,
+        "rounds": 7,
+        "steps": 1000,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 79,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          50,
+          51,
+          41
+        ],
+        "opponent_round_scores": [
+          0,
+          1,
+          3
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 43,
+        "seed": 392,
+        "rounds": 7,
+        "steps": 1330,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 96,
+        "focus_round_score": 23,
+        "opponent_cumulative_scores": [
+          42,
+          46,
+          35
+        ],
+        "opponent_round_scores": [
+          20,
+          8,
+          11
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 44,
+        "seed": 393,
+        "rounds": 8,
+        "steps": 1340,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 25,
+        "focus_round_score": 6,
+        "opponent_cumulative_scores": [
+          28,
+          81,
+          60
+        ],
+        "opponent_round_scores": [
+          15,
+          19,
+          15
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 45,
+        "seed": 394,
+        "rounds": 6,
+        "steps": 914,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 55,
+        "focus_round_score": -2,
+        "opponent_cumulative_scores": [
+          19,
+          84,
+          57
+        ],
+        "opponent_round_scores": [
+          -2,
+          15,
+          8
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 46,
+        "seed": 395,
+        "rounds": 9,
+        "steps": 1367,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 18,
+        "opponent_cumulative_scores": [
+          50,
+          51,
+          26
+        ],
+        "opponent_round_scores": [
+          13,
+          14,
+          20
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 47,
+        "seed": 396,
+        "rounds": 11,
+        "steps": 1533,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 56,
+        "focus_round_score": 6,
+        "opponent_cumulative_scores": [
+          88,
+          -1,
+          43
+        ],
+        "opponent_round_scores": [
+          15,
+          -4,
+          -8
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 48,
+        "seed": 397,
+        "rounds": 10,
+        "steps": 1296,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 82,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          66,
+          -6,
+          19
+        ],
+        "opponent_round_scores": [
+          9,
+          17,
+          18
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 49,
+        "seed": 398,
+        "rounds": 7,
+        "steps": 1090,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 5,
+        "opponent_cumulative_scores": [
+          64,
+          46,
+          64
+        ],
+        "opponent_round_scores": [
+          16,
+          21,
+          16
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 50,
+        "seed": 399,
+        "rounds": 8,
+        "steps": 1084,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          19,
+          33,
+          34
+        ],
+        "opponent_round_scores": [
+          -5,
+          2,
+          -3
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 51,
+        "seed": 400,
+        "rounds": 9,
+        "steps": 1379,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          64,
+          55,
+          72
+        ],
+        "opponent_round_scores": [
+          18,
+          24,
+          13
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 52,
+        "seed": 401,
+        "rounds": 9,
+        "steps": 1033,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 8,
+        "focus_round_score": -6,
+        "opponent_cumulative_scores": [
+          75,
+          42,
+          29
+        ],
+        "opponent_round_scores": [
+          13,
+          -3,
+          -6
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 53,
+        "seed": 402,
+        "rounds": 8,
+        "steps": 1137,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 79,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          34,
+          38,
+          55
+        ],
+        "opponent_round_scores": [
+          5,
+          14,
+          -1
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 54,
+        "seed": 403,
+        "rounds": 7,
+        "steps": 916,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 54,
+        "focus_round_score": 5,
+        "opponent_cumulative_scores": [
+          20,
+          77,
+          44
+        ],
+        "opponent_round_scores": [
+          -1,
+          7,
+          15
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 55,
+        "seed": 404,
+        "rounds": 7,
+        "steps": 1007,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          26,
+          32,
+          51
+        ],
+        "opponent_round_scores": [
+          4,
+          -14,
+          2
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 56,
+        "seed": 405,
+        "rounds": 8,
+        "steps": 1325,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 86,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          42,
+          50,
+          60
+        ],
+        "opponent_round_scores": [
+          9,
+          8,
+          8
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 57,
+        "seed": 406,
+        "rounds": 7,
+        "steps": 1187,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 80,
+        "focus_round_score": 7,
+        "opponent_cumulative_scores": [
+          31,
+          56,
+          32
+        ],
+        "opponent_round_scores": [
+          3,
+          15,
+          7
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 58,
+        "seed": 407,
+        "rounds": 7,
+        "steps": 908,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          33,
+          66,
+          29
+        ],
+        "opponent_round_scores": [
+          14,
+          0,
+          -2
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 59,
+        "seed": 408,
+        "rounds": 7,
+        "steps": 973,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 35,
+        "focus_round_score": 5,
+        "opponent_cumulative_scores": [
+          76,
+          37,
+          12
+        ],
+        "opponent_round_scores": [
+          13,
+          11,
+          21
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 60,
+        "seed": 409,
+        "rounds": 5,
+        "steps": 850,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 23,
+        "opponent_cumulative_scores": [
+          21,
+          16,
+          28
+        ],
+        "opponent_round_scores": [
+          14,
+          11,
+          6
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 61,
+        "seed": 410,
+        "rounds": 7,
+        "steps": 1134,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 85,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          66,
+          69,
+          73
+        ],
+        "opponent_round_scores": [
+          10,
+          0,
+          13
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 62,
+        "seed": 411,
+        "rounds": 9,
+        "steps": 1134,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 63,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          56,
+          82,
+          53
+        ],
+        "opponent_round_scores": [
+          1,
+          15,
+          6
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 63,
+        "seed": 412,
+        "rounds": 9,
+        "steps": 1065,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 50,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          19,
+          85,
+          62
+        ],
+        "opponent_round_scores": [
+          1,
+          18,
+          11
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 64,
+        "seed": 413,
+        "rounds": 6,
+        "steps": 834,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 84,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          26,
+          37,
+          14
+        ],
+        "opponent_round_scores": [
+          -9,
+          -10,
+          -10
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 65,
+        "seed": 414,
+        "rounds": 7,
+        "steps": 906,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 86,
+        "focus_round_score": 18,
+        "opponent_cumulative_scores": [
+          14,
+          20,
+          51
+        ],
+        "opponent_round_scores": [
+          -7,
+          -9,
+          14
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 66,
+        "seed": 415,
+        "rounds": 8,
+        "steps": 1274,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 82,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          21,
+          85,
+          45
+        ],
+        "opponent_round_scores": [
+          9,
+          17,
+          3
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 67,
+        "seed": 416,
+        "rounds": 6,
+        "steps": 1120,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 59,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          56,
+          90,
+          30
+        ],
+        "opponent_round_scores": [
+          11,
+          20,
+          -12
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 68,
+        "seed": 417,
+        "rounds": 11,
+        "steps": 1514,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 61,
+        "focus_round_score": 5,
+        "opponent_cumulative_scores": [
+          81,
+          39,
+          57
+        ],
+        "opponent_round_scores": [
+          8,
+          19,
+          1
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 69,
+        "seed": 418,
+        "rounds": 11,
+        "steps": 1328,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 70,
+        "focus_round_score": 2,
+        "opponent_cumulative_scores": [
+          27,
+          79,
+          62
+        ],
+        "opponent_round_scores": [
+          -8,
+          15,
+          3
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 70,
+        "seed": 419,
+        "rounds": 10,
+        "steps": 1221,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 54,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          53,
+          47,
+          77
+        ],
+        "opponent_round_scores": [
+          -9,
+          -6,
+          14
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 71,
+        "seed": 420,
+        "rounds": 7,
+        "steps": 904,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 42,
+        "focus_round_score": -5,
+        "opponent_cumulative_scores": [
+          77,
+          26,
+          41
+        ],
+        "opponent_round_scores": [
+          9,
+          9,
+          18
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 72,
+        "seed": 421,
+        "rounds": 7,
+        "steps": 1112,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          11,
+          18,
+          15
+        ],
+        "opponent_round_scores": [
+          2,
+          12,
+          3
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 73,
+        "seed": 422,
+        "rounds": 8,
+        "steps": 1310,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 49,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          71,
+          59,
+          79
+        ],
+        "opponent_round_scores": [
+          13,
+          13,
+          16
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 74,
+        "seed": 423,
+        "rounds": 7,
+        "steps": 1157,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 51,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          75,
+          71,
+          31
+        ],
+        "opponent_round_scores": [
+          10,
+          3,
+          2
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 75,
+        "seed": 424,
+        "rounds": 6,
+        "steps": 840,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 21,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          81,
+          64,
+          18
+        ],
+        "opponent_round_scores": [
+          18,
+          7,
+          -7
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 76,
+        "seed": 425,
+        "rounds": 8,
+        "steps": 1187,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 84,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          64,
+          66,
+          69
+        ],
+        "opponent_round_scores": [
+          7,
+          8,
+          14
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 77,
+        "seed": 426,
+        "rounds": 8,
+        "steps": 1203,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 66,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          48,
+          84,
+          20
+        ],
+        "opponent_round_scores": [
+          16,
+          14,
+          15
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 78,
+        "seed": 427,
+        "rounds": 9,
+        "steps": 1389,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 74,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          77,
+          91,
+          37
+        ],
+        "opponent_round_scores": [
+          12,
+          19,
+          12
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 79,
+        "seed": 428,
+        "rounds": 9,
+        "steps": 1448,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 79,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          63,
+          78,
+          56
+        ],
+        "opponent_round_scores": [
+          -1,
+          19,
+          3
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 80,
+        "seed": 429,
+        "rounds": 7,
+        "steps": 1071,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          63,
+          69,
+          76
+        ],
+        "opponent_round_scores": [
+          11,
+          15,
+          17
+        ],
+        "sole_win": false,
+        "tie": true
+      },
+      {
+        "index": 81,
+        "seed": 430,
+        "rounds": 5,
+        "steps": 873,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 62,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          79,
+          27,
+          32
+        ],
+        "opponent_round_scores": [
+          19,
+          13,
+          11
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 82,
+        "seed": 431,
+        "rounds": 8,
+        "steps": 1146,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 63,
+        "focus_round_score": 0,
+        "opponent_cumulative_scores": [
+          31,
+          82,
+          58
+        ],
+        "opponent_round_scores": [
+          7,
+          13,
+          -4
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 83,
+        "seed": 432,
+        "rounds": 10,
+        "steps": 1318,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 83,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          5,
+          58,
+          55
+        ],
+        "opponent_round_scores": [
+          -9,
+          1,
+          -2
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 84,
+        "seed": 433,
+        "rounds": 9,
+        "steps": 1345,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 47,
+        "focus_round_score": 6,
+        "opponent_cumulative_scores": [
+          85,
+          63,
+          51
+        ],
+        "opponent_round_scores": [
+          16,
+          8,
+          -2
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 85,
+        "seed": 434,
+        "rounds": 10,
+        "steps": 1462,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 65,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          83,
+          64,
+          52
+        ],
+        "opponent_round_scores": [
+          14,
+          15,
+          -2
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 86,
+        "seed": 435,
+        "rounds": 7,
+        "steps": 1343,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 72,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          80,
+          55,
+          72
+        ],
+        "opponent_round_scores": [
+          10,
+          0,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 87,
+        "seed": 436,
+        "rounds": 8,
+        "steps": 1156,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 90,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          75,
+          24,
+          42
+        ],
+        "opponent_round_scores": [
+          6,
+          13,
+          -2
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 88,
+        "seed": 437,
+        "rounds": 8,
+        "steps": 1265,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          46,
+          19,
+          52
+        ],
+        "opponent_round_scores": [
+          9,
+          21,
+          18
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 89,
+        "seed": 438,
+        "rounds": 8,
+        "steps": 1284,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 62,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          62,
+          71,
+          84
+        ],
+        "opponent_round_scores": [
+          12,
+          12,
+          17
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 90,
+        "seed": 439,
+        "rounds": 10,
+        "steps": 1235,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 48,
+        "focus_round_score": 1,
+        "opponent_cumulative_scores": [
+          62,
+          16,
+          79
+        ],
+        "opponent_round_scores": [
+          0,
+          3,
+          16
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 91,
+        "seed": 440,
+        "rounds": 6,
+        "steps": 830,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          31,
+          15,
+          27
+        ],
+        "opponent_round_scores": [
+          17,
+          8,
+          22
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 92,
+        "seed": 441,
+        "rounds": 8,
+        "steps": 1384,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          48,
+          81,
+          77
+        ],
+        "opponent_round_scores": [
+          12,
+          13,
+          9
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 93,
+        "seed": 442,
+        "rounds": 7,
+        "steps": 943,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 55,
+        "focus_round_score": -4,
+        "opponent_cumulative_scores": [
+          78,
+          50,
+          43
+        ],
+        "opponent_round_scores": [
+          14,
+          -8,
+          0
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 94,
+        "seed": 443,
+        "rounds": 10,
+        "steps": 1313,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 29,
+        "focus_round_score": 0,
+        "opponent_cumulative_scores": [
+          88,
+          57,
+          20
+        ],
+        "opponent_round_scores": [
+          15,
+          -10,
+          -4
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 95,
+        "seed": 444,
+        "rounds": 11,
+        "steps": 1570,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 72,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          79,
+          63,
+          75
+        ],
+        "opponent_round_scores": [
+          6,
+          10,
+          2
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 96,
+        "seed": 445,
+        "rounds": 11,
+        "steps": 1601,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 94,
+        "focus_round_score": 22,
+        "opponent_cumulative_scores": [
+          70,
+          70,
+          61
+        ],
+        "opponent_round_scores": [
+          15,
+          2,
+          14
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 97,
+        "seed": 446,
+        "rounds": 8,
+        "steps": 985,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 62,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          68,
+          75,
+          31
+        ],
+        "opponent_round_scores": [
+          8,
+          16,
+          8
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 98,
+        "seed": 447,
+        "rounds": 7,
+        "steps": 1066,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 22,
+        "focus_round_score": 4,
+        "opponent_cumulative_scores": [
+          54,
+          46,
+          88
+        ],
+        "opponent_round_scores": [
+          19,
+          13,
+          17
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 99,
+        "seed": 448,
+        "rounds": 6,
+        "steps": 893,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 35,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          79,
+          42,
+          29
+        ],
+        "opponent_round_scores": [
+          8,
+          7,
+          2
+        ],
+        "sole_win": false,
+        "tie": false
+      }
+    ]
+  },
+  "calibration": {
+    "focus": "mid",
+    "opponents": "mid",
+    "games": 100,
+    "sole_wins": 33,
+    "ties": 1,
+    "win_rate": 0.33,
+    "avg_cumulative_score": 60.22,
+    "avg_round_score": 9.1,
+    "avg_opponent_cumulative_score": 52.38,
+    "per_opponent_cumulative_score": [
+      52.38,
+      52.63,
+      52.13
+    ],
+    "per_opponent_round_score": [
+      6.93,
+      6.75,
+      7.1
+    ],
+    "outcomes": [
+      {
+        "index": 0,
+        "seed": 349,
+        "rounds": 9,
+        "steps": 1267,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 65,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          82,
+          45,
+          62
+        ],
+        "opponent_round_scores": [
+          16,
+          -2,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 1,
+        "seed": 350,
+        "rounds": 10,
+        "steps": 1238,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 7,
+        "opponent_cumulative_scores": [
+          37,
+          45,
+          79
+        ],
+        "opponent_round_scores": [
+          10,
+          4,
+          12
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 2,
+        "seed": 351,
+        "rounds": 8,
+        "steps": 1107,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 36,
+        "focus_round_score": -12,
+        "opponent_cumulative_scores": [
+          35,
+          55,
+          78
+        ],
+        "opponent_round_scores": [
+          4,
+          12,
+          12
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 3,
+        "seed": 352,
+        "rounds": 9,
+        "steps": 1302,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 82,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          44,
+          45,
+          51
+        ],
+        "opponent_round_scores": [
+          5,
+          13,
+          18
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 4,
+        "seed": 353,
+        "rounds": 16,
+        "steps": 2010,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 54,
+        "focus_round_score": -1,
+        "opponent_cumulative_scores": [
+          39,
+          90,
+          20
+        ],
+        "opponent_round_scores": [
+          3,
+          16,
+          -12
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 5,
+        "seed": 354,
+        "rounds": 15,
+        "steps": 1687,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 26,
+        "focus_round_score": 2,
+        "opponent_cumulative_scores": [
+          78,
+          -19,
+          50
+        ],
+        "opponent_round_scores": [
+          4,
+          4,
+          10
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 6,
+        "seed": 355,
+        "rounds": 11,
+        "steps": 1420,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 70,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          80,
+          9,
+          22
+        ],
+        "opponent_round_scores": [
+          14,
+          3,
+          5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 7,
+        "seed": 356,
+        "rounds": 11,
+        "steps": 1353,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          61,
+          44,
+          58
+        ],
+        "opponent_round_scores": [
+          14,
+          -1,
+          -9
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 8,
+        "seed": 357,
+        "rounds": 12,
+        "steps": 1613,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          61,
+          87,
+          75
+        ],
+        "opponent_round_scores": [
+          -7,
+          13,
+          11
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 9,
+        "seed": 358,
+        "rounds": 11,
+        "steps": 1428,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 66,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          81,
+          31,
+          63
+        ],
+        "opponent_round_scores": [
+          17,
+          -1,
+          14
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 10,
+        "seed": 359,
+        "rounds": 10,
+        "steps": 1464,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 74,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          85,
+          35,
+          68
+        ],
+        "opponent_round_scores": [
+          14,
+          14,
+          7
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 11,
+        "seed": 360,
+        "rounds": 9,
+        "steps": 1123,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 25,
+        "focus_round_score": 5,
+        "opponent_cumulative_scores": [
+          47,
+          84,
+          24
+        ],
+        "opponent_round_scores": [
+          3,
+          12,
+          14
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 12,
+        "seed": 361,
+        "rounds": 10,
+        "steps": 1152,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 37,
+        "focus_round_score": -13,
+        "opponent_cumulative_scores": [
+          17,
+          79,
+          28
+        ],
+        "opponent_round_scores": [
+          -1,
+          14,
+          5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 13,
+        "seed": 362,
+        "rounds": 7,
+        "steps": 930,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 52,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          78,
+          36,
+          48
+        ],
+        "opponent_round_scores": [
+          10,
+          5,
+          14
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 14,
+        "seed": 363,
+        "rounds": 13,
+        "steps": 1661,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 24,
+        "focus_round_score": -5,
+        "opponent_cumulative_scores": [
+          83,
+          45,
+          64
+        ],
+        "opponent_round_scores": [
+          9,
+          -1,
+          17
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 15,
+        "seed": 364,
+        "rounds": 10,
+        "steps": 1404,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 34,
+        "focus_round_score": 6,
+        "opponent_cumulative_scores": [
+          60,
+          82,
+          10
+        ],
+        "opponent_round_scores": [
+          -2,
+          17,
+          -2
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 16,
+        "seed": 365,
+        "rounds": 7,
+        "steps": 1176,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 68,
+        "focus_round_score": 19,
+        "opponent_cumulative_scores": [
+          59,
+          81,
+          16
+        ],
+        "opponent_round_scores": [
+          11,
+          16,
+          14
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 17,
+        "seed": 366,
+        "rounds": 12,
+        "steps": 1459,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 73,
+        "focus_round_score": 0,
+        "opponent_cumulative_scores": [
+          37,
+          74,
+          77
+        ],
+        "opponent_round_scores": [
+          10,
+          7,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 18,
+        "seed": 367,
+        "rounds": 8,
+        "steps": 967,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 7,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          47,
+          78,
+          39
+        ],
+        "opponent_round_scores": [
+          16,
+          11,
+          5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 19,
+        "seed": 368,
+        "rounds": 16,
+        "steps": 1737,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          9,
+          25,
+          81
+        ],
+        "opponent_round_scores": [
+          6,
+          1,
+          14
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 20,
+        "seed": 369,
+        "rounds": 12,
+        "steps": 1646,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 80,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          41,
+          66,
+          48
+        ],
+        "opponent_round_scores": [
+          12,
+          18,
+          13
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 21,
+        "seed": 370,
+        "rounds": 13,
+        "steps": 1631,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 8,
+        "opponent_cumulative_scores": [
+          30,
+          51,
+          51
+        ],
+        "opponent_round_scores": [
+          -7,
+          -2,
+          -7
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 22,
+        "seed": 371,
+        "rounds": 10,
+        "steps": 1272,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 22,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          56,
+          70,
+          79
+        ],
+        "opponent_round_scores": [
+          15,
+          12,
+          15
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 23,
+        "seed": 372,
+        "rounds": 10,
+        "steps": 1335,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 83,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          42,
+          49,
+          36
+        ],
+        "opponent_round_scores": [
+          7,
+          0,
+          6
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 24,
+        "seed": 373,
+        "rounds": 10,
+        "steps": 1451,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 68,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          90,
+          12,
+          49
+        ],
+        "opponent_round_scores": [
+          17,
+          10,
+          6
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 25,
+        "seed": 374,
+        "rounds": 10,
+        "steps": 1409,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 57,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          78,
+          46,
+          72
+        ],
+        "opponent_round_scores": [
+          17,
+          -3,
+          5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 26,
+        "seed": 375,
+        "rounds": 10,
+        "steps": 1568,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 63,
+        "focus_round_score": 7,
+        "opponent_cumulative_scores": [
+          71,
+          78,
+          21
+        ],
+        "opponent_round_scores": [
+          14,
+          4,
+          -1
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 27,
+        "seed": 376,
+        "rounds": 11,
+        "steps": 1429,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          43,
+          83,
+          46
+        ],
+        "opponent_round_scores": [
+          6,
+          15,
+          10
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 28,
+        "seed": 377,
+        "rounds": 10,
+        "steps": 1184,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 16,
+        "focus_round_score": -7,
+        "opponent_cumulative_scores": [
+          35,
+          82,
+          73
+        ],
+        "opponent_round_scores": [
+          7,
+          10,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 29,
+        "seed": 378,
+        "rounds": 10,
+        "steps": 1382,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 57,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          75,
+          71,
+          54
+        ],
+        "opponent_round_scores": [
+          2,
+          10,
+          -7
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 30,
+        "seed": 379,
+        "rounds": 11,
+        "steps": 1649,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 88,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          67,
+          58,
+          37
+        ],
+        "opponent_round_scores": [
+          17,
+          9,
+          17
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 31,
+        "seed": 380,
+        "rounds": 19,
+        "steps": 2329,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          25,
+          -5,
+          56
+        ],
+        "opponent_round_scores": [
+          -12,
+          -6,
+          -9
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 32,
+        "seed": 381,
+        "rounds": 11,
+        "steps": 1530,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 77,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          54,
+          86,
+          57
+        ],
+        "opponent_round_scores": [
+          7,
+          15,
+          4
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 33,
+        "seed": 382,
+        "rounds": 10,
+        "steps": 1241,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 59,
+        "focus_round_score": 4,
+        "opponent_cumulative_scores": [
+          61,
+          77,
+          81
+        ],
+        "opponent_round_scores": [
+          8,
+          11,
+          10
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 34,
+        "seed": 383,
+        "rounds": 12,
+        "steps": 1644,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 83,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          32,
+          31,
+          25
+        ],
+        "opponent_round_scores": [
+          11,
+          12,
+          10
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 35,
+        "seed": 384,
+        "rounds": 14,
+        "steps": 1718,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 77,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          95,
+          58,
+          90
+        ],
+        "opponent_round_scores": [
+          21,
+          17,
+          16
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 36,
+        "seed": 385,
+        "rounds": 12,
+        "steps": 1370,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 45,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          4,
+          62,
+          76
+        ],
+        "opponent_round_scores": [
+          1,
+          18,
+          9
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 37,
+        "seed": 386,
+        "rounds": 9,
+        "steps": 1218,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 39,
+        "focus_round_score": 1,
+        "opponent_cumulative_scores": [
+          27,
+          43,
+          80
+        ],
+        "opponent_round_scores": [
+          -4,
+          0,
+          17
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 38,
+        "seed": 387,
+        "rounds": 10,
+        "steps": 1464,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 86,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          40,
+          54,
+          40
+        ],
+        "opponent_round_scores": [
+          0,
+          -7,
+          4
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 39,
+        "seed": 388,
+        "rounds": 9,
+        "steps": 974,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          41,
+          27,
+          39
+        ],
+        "opponent_round_scores": [
+          1,
+          -4,
+          0
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 40,
+        "seed": 389,
+        "rounds": 10,
+        "steps": 1183,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 24,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          28,
+          28,
+          82
+        ],
+        "opponent_round_scores": [
+          4,
+          5,
+          11
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 41,
+        "seed": 390,
+        "rounds": 15,
+        "steps": 1809,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          -8,
+          41,
+          14
+        ],
+        "opponent_round_scores": [
+          -1,
+          -1,
+          0
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 42,
+        "seed": 391,
+        "rounds": 8,
+        "steps": 1094,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          57,
+          70,
+          30
+        ],
+        "opponent_round_scores": [
+          10,
+          20,
+          1
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 43,
+        "seed": 392,
+        "rounds": 8,
+        "steps": 1228,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 77,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          40,
+          61,
+          58
+        ],
+        "opponent_round_scores": [
+          8,
+          4,
+          -7
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 44,
+        "seed": 393,
+        "rounds": 10,
+        "steps": 1426,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 77,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          25,
+          68,
+          60
+        ],
+        "opponent_round_scores": [
+          -10,
+          -2,
+          0
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 45,
+        "seed": 394,
+        "rounds": 8,
+        "steps": 1001,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 28,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          19,
+          58,
+          77
+        ],
+        "opponent_round_scores": [
+          10,
+          3,
+          4
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 46,
+        "seed": 395,
+        "rounds": 13,
+        "steps": 1792,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 83,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          34,
+          43,
+          69
+        ],
+        "opponent_round_scores": [
+          14,
+          8,
+          17
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 47,
+        "seed": 396,
+        "rounds": 9,
+        "steps": 1387,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 90,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          82,
+          35,
+          83
+        ],
+        "opponent_round_scores": [
+          14,
+          13,
+          19
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 48,
+        "seed": 397,
+        "rounds": 12,
+        "steps": 1478,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 50,
+        "focus_round_score": 1,
+        "opponent_cumulative_scores": [
+          76,
+          40,
+          59
+        ],
+        "opponent_round_scores": [
+          16,
+          10,
+          4
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 49,
+        "seed": 398,
+        "rounds": 7,
+        "steps": 910,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 48,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          24,
+          76,
+          42
+        ],
+        "opponent_round_scores": [
+          3,
+          16,
+          8
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 50,
+        "seed": 399,
+        "rounds": 13,
+        "steps": 1598,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          51,
+          23,
+          -6
+        ],
+        "opponent_round_scores": [
+          9,
+          8,
+          -6
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 51,
+        "seed": 400,
+        "rounds": 16,
+        "steps": 2276,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 50,
+        "focus_round_score": 20,
+        "opponent_cumulative_scores": [
+          39,
+          73,
+          80
+        ],
+        "opponent_round_scores": [
+          0,
+          1,
+          11
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 52,
+        "seed": 401,
+        "rounds": 9,
+        "steps": 1018,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 30,
+        "focus_round_score": -12,
+        "opponent_cumulative_scores": [
+          79,
+          34,
+          36
+        ],
+        "opponent_round_scores": [
+          11,
+          -1,
+          -7
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 53,
+        "seed": 402,
+        "rounds": 12,
+        "steps": 1624,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          40,
+          56,
+          78
+        ],
+        "opponent_round_scores": [
+          9,
+          16,
+          11
+        ],
+        "sole_win": false,
+        "tie": true
+      },
+      {
+        "index": 54,
+        "seed": 403,
+        "rounds": 6,
+        "steps": 791,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 8,
+        "focus_round_score": -10,
+        "opponent_cumulative_scores": [
+          30,
+          76,
+          38
+        ],
+        "opponent_round_scores": [
+          10,
+          13,
+          8
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 55,
+        "seed": 404,
+        "rounds": 14,
+        "steps": 1724,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 57,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          72,
+          31,
+          75
+        ],
+        "opponent_round_scores": [
+          -1,
+          6,
+          17
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 56,
+        "seed": 405,
+        "rounds": 12,
+        "steps": 1737,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 72,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          79,
+          42,
+          36
+        ],
+        "opponent_round_scores": [
+          6,
+          1,
+          -7
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 57,
+        "seed": 406,
+        "rounds": 11,
+        "steps": 1511,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 80,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          33,
+          41,
+          23
+        ],
+        "opponent_round_scores": [
+          -1,
+          1,
+          -8
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 58,
+        "seed": 407,
+        "rounds": 11,
+        "steps": 1343,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 82,
+        "focus_round_score": 8,
+        "opponent_cumulative_scores": [
+          58,
+          67,
+          48
+        ],
+        "opponent_round_scores": [
+          10,
+          6,
+          14
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 59,
+        "seed": 408,
+        "rounds": 11,
+        "steps": 1309,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 41,
+        "focus_round_score": 3,
+        "opponent_cumulative_scores": [
+          77,
+          23,
+          -12
+        ],
+        "opponent_round_scores": [
+          5,
+          12,
+          0
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 60,
+        "seed": 409,
+        "rounds": 6,
+        "steps": 932,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 79,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          18,
+          34,
+          57
+        ],
+        "opponent_round_scores": [
+          4,
+          14,
+          10
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 61,
+        "seed": 410,
+        "rounds": 11,
+        "steps": 1349,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          65,
+          44,
+          66
+        ],
+        "opponent_round_scores": [
+          10,
+          1,
+          -3
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 62,
+        "seed": 411,
+        "rounds": 8,
+        "steps": 844,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 33,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          27,
+          88,
+          21
+        ],
+        "opponent_round_scores": [
+          6,
+          15,
+          10
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 63,
+        "seed": 412,
+        "rounds": 9,
+        "steps": 1025,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 40,
+        "focus_round_score": 9,
+        "opponent_cumulative_scores": [
+          31,
+          78,
+          64
+        ],
+        "opponent_round_scores": [
+          -2,
+          11,
+          14
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 64,
+        "seed": 413,
+        "rounds": 8,
+        "steps": 1066,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 86,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          17,
+          -1,
+          10
+        ],
+        "opponent_round_scores": [
+          -2,
+          -11,
+          -2
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 65,
+        "seed": 414,
+        "rounds": 9,
+        "steps": 1032,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 87,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          19,
+          12,
+          2
+        ],
+        "opponent_round_scores": [
+          11,
+          4,
+          10
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 66,
+        "seed": 415,
+        "rounds": 8,
+        "steps": 1116,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 29,
+        "focus_round_score": -1,
+        "opponent_cumulative_scores": [
+          14,
+          63,
+          85
+        ],
+        "opponent_round_scores": [
+          8,
+          9,
+          15
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 67,
+        "seed": 416,
+        "rounds": 7,
+        "steps": 872,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 1,
+        "focus_round_score": 0,
+        "opponent_cumulative_scores": [
+          44,
+          33,
+          81
+        ],
+        "opponent_round_scores": [
+          2,
+          -8,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 68,
+        "seed": 417,
+        "rounds": 12,
+        "steps": 1616,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 80,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          62,
+          81,
+          49
+        ],
+        "opponent_round_scores": [
+          -4,
+          10,
+          -3
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 69,
+        "seed": 418,
+        "rounds": 12,
+        "steps": 1432,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 59,
+        "focus_round_score": 13,
+        "opponent_cumulative_scores": [
+          19,
+          81,
+          64
+        ],
+        "opponent_round_scores": [
+          0,
+          8,
+          15
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 70,
+        "seed": 419,
+        "rounds": 12,
+        "steps": 1308,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 87,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          57,
+          39,
+          62
+        ],
+        "opponent_round_scores": [
+          3,
+          6,
+          -2
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 71,
+        "seed": 420,
+        "rounds": 10,
+        "steps": 1201,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          69,
+          36,
+          61
+        ],
+        "opponent_round_scores": [
+          16,
+          0,
+          14
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 72,
+        "seed": 421,
+        "rounds": 13,
+        "steps": 1704,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 75,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          56,
+          36,
+          21
+        ],
+        "opponent_round_scores": [
+          7,
+          -9,
+          -1
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 73,
+        "seed": 422,
+        "rounds": 9,
+        "steps": 1350,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 78,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          80,
+          88,
+          56
+        ],
+        "opponent_round_scores": [
+          14,
+          17,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 74,
+        "seed": 423,
+        "rounds": 6,
+        "steps": 1022,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          46,
+          62,
+          28
+        ],
+        "opponent_round_scores": [
+          18,
+          0,
+          1
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 75,
+        "seed": 424,
+        "rounds": 10,
+        "steps": 1413,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 50,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          76,
+          51,
+          45
+        ],
+        "opponent_round_scores": [
+          14,
+          9,
+          18
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 76,
+        "seed": 425,
+        "rounds": 11,
+        "steps": 1301,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 60,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          69,
+          -6,
+          78
+        ],
+        "opponent_round_scores": [
+          11,
+          0,
+          5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 77,
+        "seed": 426,
+        "rounds": 8,
+        "steps": 1015,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 81,
+        "focus_round_score": 15,
+        "opponent_cumulative_scores": [
+          17,
+          59,
+          12
+        ],
+        "opponent_round_scores": [
+          -5,
+          8,
+          7
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 78,
+        "seed": 427,
+        "rounds": 9,
+        "steps": 1372,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 84,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          74,
+          44,
+          73
+        ],
+        "opponent_round_scores": [
+          11,
+          0,
+          9
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 79,
+        "seed": 428,
+        "rounds": 13,
+        "steps": 1905,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 69,
+        "focus_round_score": 5,
+        "opponent_cumulative_scores": [
+          82,
+          61,
+          61
+        ],
+        "opponent_round_scores": [
+          15,
+          14,
+          15
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 80,
+        "seed": 429,
+        "rounds": 12,
+        "steps": 1405,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 41,
+        "focus_round_score": 10,
+        "opponent_cumulative_scores": [
+          75,
+          76,
+          61
+        ],
+        "opponent_round_scores": [
+          3,
+          6,
+          11
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 81,
+        "seed": 430,
+        "rounds": 8,
+        "steps": 1075,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 21,
+        "focus_round_score": 6,
+        "opponent_cumulative_scores": [
+          79,
+          51,
+          22
+        ],
+        "opponent_round_scores": [
+          14,
+          17,
+          12
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 82,
+        "seed": 431,
+        "rounds": 17,
+        "steps": 2133,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 69,
+        "focus_round_score": 8,
+        "opponent_cumulative_scores": [
+          55,
+          67,
+          80
+        ],
+        "opponent_round_scores": [
+          7,
+          3,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 83,
+        "seed": 432,
+        "rounds": 9,
+        "steps": 1074,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 29,
+        "focus_round_score": 6,
+        "opponent_cumulative_scores": [
+          43,
+          47,
+          77
+        ],
+        "opponent_round_scores": [
+          5,
+          5,
+          17
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 84,
+        "seed": 433,
+        "rounds": 8,
+        "steps": 1119,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 84,
+        "focus_round_score": 14,
+        "opponent_cumulative_scores": [
+          41,
+          52,
+          43
+        ],
+        "opponent_round_scores": [
+          -4,
+          -2,
+          3
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 85,
+        "seed": 434,
+        "rounds": 7,
+        "steps": 1032,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 48,
+        "focus_round_score": 3,
+        "opponent_cumulative_scores": [
+          28,
+          40,
+          76
+        ],
+        "opponent_round_scores": [
+          9,
+          2,
+          12
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 86,
+        "seed": 435,
+        "rounds": 8,
+        "steps": 1392,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 77,
+        "focus_round_score": 20,
+        "opponent_cumulative_scores": [
+          55,
+          44,
+          64
+        ],
+        "opponent_round_scores": [
+          0,
+          5,
+          7
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 87,
+        "seed": 436,
+        "rounds": 11,
+        "steps": 1372,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 56,
+        "focus_round_score": 16,
+        "opponent_cumulative_scores": [
+          51,
+          76,
+          55
+        ],
+        "opponent_round_scores": [
+          7,
+          7,
+          -2
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 88,
+        "seed": 437,
+        "rounds": 9,
+        "steps": 1341,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 4,
+        "opponent_cumulative_scores": [
+          73,
+          59,
+          55
+        ],
+        "opponent_round_scores": [
+          5,
+          13,
+          -1
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 89,
+        "seed": 438,
+        "rounds": 8,
+        "steps": 1207,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 59,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          54,
+          70,
+          75
+        ],
+        "opponent_round_scores": [
+          -1,
+          12,
+          10
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 90,
+        "seed": 439,
+        "rounds": 13,
+        "steps": 1518,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 85,
+        "focus_round_score": 11,
+        "opponent_cumulative_scores": [
+          69,
+          28,
+          80
+        ],
+        "opponent_round_scores": [
+          8,
+          9,
+          12
+        ],
+        "sole_win": true,
+        "tie": false
+      },
+      {
+        "index": 91,
+        "seed": 440,
+        "rounds": 15,
+        "steps": 1863,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 77,
+        "focus_round_score": 12,
+        "opponent_cumulative_scores": [
+          85,
+          62,
+          48
+        ],
+        "opponent_round_scores": [
+          11,
+          0,
+          9
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 92,
+        "seed": 441,
+        "rounds": 9,
+        "steps": 1253,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 42,
+        "focus_round_score": 0,
+        "opponent_cumulative_scores": [
+          38,
+          65,
+          78
+        ],
+        "opponent_round_scores": [
+          8,
+          5,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 93,
+        "seed": 442,
+        "rounds": 10,
+        "steps": 1172,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 38,
+        "focus_round_score": 17,
+        "opponent_cumulative_scores": [
+          75,
+          31,
+          31
+        ],
+        "opponent_round_scores": [
+          6,
+          9,
+          13
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 94,
+        "seed": 443,
+        "rounds": 8,
+        "steps": 962,
+        "rejected_actions": 0,
+        "focus_cumulative_score": -2,
+        "focus_round_score": 3,
+        "opponent_cumulative_scores": [
+          83,
+          25,
+          34
+        ],
+        "opponent_round_scores": [
+          12,
+          -9,
+          -8
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 95,
+        "seed": 444,
+        "rounds": 11,
+        "steps": 1268,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 36,
+        "focus_round_score": 2,
+        "opponent_cumulative_scores": [
+          77,
+          57,
+          17
+        ],
+        "opponent_round_scores": [
+          3,
+          12,
+          6
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 96,
+        "seed": 445,
+        "rounds": 16,
+        "steps": 1919,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 70,
+        "focus_round_score": 3,
+        "opponent_cumulative_scores": [
+          60,
+          79,
+          39
+        ],
+        "opponent_round_scores": [
+          17,
+          8,
+          10
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 97,
+        "seed": 446,
+        "rounds": 11,
+        "steps": 1244,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 35,
+        "focus_round_score": -6,
+        "opponent_cumulative_scores": [
+          46,
+          81,
+          34
+        ],
+        "opponent_round_scores": [
+          6,
+          11,
+          -5
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 98,
+        "seed": 447,
+        "rounds": 14,
+        "steps": 1938,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 71,
+        "focus_round_score": 2,
+        "opponent_cumulative_scores": [
+          80,
+          50,
+          74
+        ],
+        "opponent_round_scores": [
+          15,
+          18,
+          6
+        ],
+        "sole_win": false,
+        "tie": false
+      },
+      {
+        "index": 99,
+        "seed": 448,
+        "rounds": 11,
+        "steps": 1619,
+        "rejected_actions": 0,
+        "focus_cumulative_score": 76,
+        "focus_round_score": 8,
+        "opponent_cumulative_scores": [
+          67,
+          84,
+          81
+        ],
+        "opponent_round_scores": [
+          3,
+          11,
+          18
+        ],
+        "sole_win": false,
+        "tie": false
+      }
+    ]
+  },
+  "gate": {
+    "name": "gate1",
+    "opponent": "simple",
+    "required_games": 100,
+    "required_win_rate": 0.5,
+    "win_rate_inclusive": true,
+    "games": 100,
+    "sole_wins": 46,
+    "win_rate": 0.46,
+    "avg_ml_score": 65.83,
+    "avg_opponent_score": 51.44,
+    "games_met": true,
+    "wins_met": false,
+    "score_advantage": true,
+    "passed": false
+  },
+  "gate_passed": false,
+  "gate_overridden": true
+}

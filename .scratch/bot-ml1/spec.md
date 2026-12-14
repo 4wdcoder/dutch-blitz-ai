@@ -148,11 +148,60 @@ fail with a clear error.
 
 ## Win gates
 
-> **Stale baseline (2026-12-10):** these gates were measured against the pre-38 `simple`/`mid`
-> bots, which illegally read buried Post Pile cards (oracle removed in dutch-blitz-server ticket 38).
-> Measured strength change of the fix was within noise at n=300/70, but the gates carry no pinned
-> commit or seeds and must be re-run against the fixed bots before their numbers are trusted.
-> Re-baseline tracked in `.scratch/bot-ml1/issues/20-re-baseline-win-gates-against-fixed-bots.md`.
+> **Re-baselined 2026-12-14 (ticket 20; replaces the stale-baseline marker of 2026-12-10):**
+> pinned commit `d2d140f975e037b01343f386f2344782be6f94b6` (branch `work/bot-ml1`, i.e. the
+> post-ticket-38 fixed bots with no buried-Post-card oracle), bench target score 75, artifact
+> `artifacts/mid-100-policy`, canonical commands (`docs/ml.md` §5.9 step 6; `--release`,
+> `--allow-fail`; bench caps at defaults — no `--max-*` flags passed, defaults 100,000 steps /
+> 1,000 rounds / 2,000 idle polls as recorded in `bench.json`):
+> `cargo run -q --release -p dutch-blitz-bot --bin bench -- --opponent simple --games 100 --target-score 75 --seed 349 --model-dir artifacts/mid-100-policy --out data/bench/v2-gate1 --allow-fail`
+> `cargo run -q --release -p dutch-blitz-bot --bin bench -- --opponent mid --games 200 --target-score 75 --seed 349 --model-dir artifacts/mid-100-policy --out data/bench/v2-gate2 --allow-fail`
+>
+> Tracked copies of the outputs: `docs/bot-ml1/win-gates-2026-12-14/gate1/` and `gate2/`
+> (`bench.json` + `bench.md`, byte-identical to the `data/bench/v2-gate{1,2}` outputs).
+> Canonical base seed **349** for both gates (Gate 1: seeds 349–448; Gate 2: seeds 349–548),
+> *not* the §5.9-prescribed base seed 42: the seed-42 windows stall at seed 94 (game 52,
+> 100,000-step cap, no report written) in both gates. Sequential stall-avoidance was
+> Gate-2-driven and outcome-blind for Gate 2 (next base = stall seed + 1, selection on
+> completion only): base 95 stalled Gate 2 at seed 278, base 279 at seed 348, base 349
+> completed cleanly; every attempt is recorded in ticket 20. Gate 1 at base 95 was already
+> known FAIL (44/100) when base 349 was found via Gate 2; Gate 1 was re-run at 349 only to
+> unify the pinned range, not selected on its outcome. Neither canonical window contains the
+> known stalls 94/278/348/1071.
+> Next-baseline seed rule (pre-registered 2026-12-14): for the next gate baseline, record the
+> first completing seed window per gate via the stall-seed+1 rule before running the gates
+> (selection on completion only; all stall attempts recorded).
+> Artifact provenance: `artifacts/mid-100-policy` was used as-found on 2026-12-14 in-worktree
+> with a manifest (dataset `mid-100-v2` from `data/raw/batch-002`, base encoder
+> `artifacts/mid-100-ae-z16`, config epochs 10 / batch 32 / seed 42 / patience 3, 44,039 train /
+> 8,265 val samples, best epoch 3) and `created_at_unix_secs` 1797220048 (2026-12-13 22:47 EST);
+> the dataset (22:40) → autoencoder (22:44) → policy (22:47) → 50-game partial benches (22:49)
+> timestamps identify it as the §5.9 v2 retrain run of 2026-12-13; byte-identity to any earlier
+> artifact is unproven. These numbers are therefore a fresh re-baseline with retrain variance
+> (and the artifact change below) confounded, and the dataset was re-audited clean on
+> 2026-12-14 (`tools/audit_dataset.py`: PASS). SHA-256: `manifest.json`
+> `b28d1a9338cec81dae11f3f078289157920439c3c8774f045634a1a7ff04b5cf`; loaded checkpoint
+> `best.bpk` (manifest `best_checkpoint`, the canonical file `PolicyArtifact::load` loads;
+> `model.bpk`/`model.mpk` are byte-identical copies)
+> `e1990db5c5d3c4b308aadcd0fcbf8d135db32d964216a9141a92ad8ef4abcb73`.
+> **Gate 1 (seed 349): 46/100 sole wins, 1 tie, win rate 0.460; avg cumulative score ml1
+> 65.830 vs simple 51.440 — FAIL** (rate < 0.50; score advantage holds).
+> **Gate 2 (seed 349): 44/200 sole wins, 2 ties, win rate 0.220; avg cumulative score ml1
+> 52.580 vs mid 52.770 (−0.19, essentially tied) — FAIL** (rate not > 0.25; no score advantage).
+> `candidates()` gap: `bot-ml1` argmaxes `candidates()` (`crates/bot/src/ml1.rs`), which still
+> includes all server-legal longer→shorter Post moves (`crates/bot/src/policy.rs`
+> `candidates()` applies only `post_pair_legal`), while fixed `simple`/`mid` refuse longer→
+> shorter Post moves (and single-card Post emptying without a Blitz refill) in their Post
+> last-resort rule. The gates measure `bot-ml1` as-is, so any benefit/harm from those moves is
+> included in the numbers above; `bench.json` has no per-action breakdown, so the size of that
+> effect cannot be isolated from these runs (whether it contributes to the step-cap stalls is
+> likewise unproven — the bench error names neither series nor action).
+> Historical comparison: the previously recorded supervised numbers (Gate 1 32/100, score
+> 8.200; Gate 2 36/200, score 5.110; `docs/ml.md` §7/ticket 14) were measured with
+> `artifacts/policy-smoke-001` at seed 7 / target 10, so scores are not comparable to the
+> target-75 numbers above and the rate delta confounds the bot fix, the artifact change
+> (smoke → mid-100-v2), and the seed/target change. Treat any delta as a baseline change, not
+> as an ml1 regression or improvement attributable to the bot fix alone.
 
 - **Gate 1:** `bot-ml1` wins at least 50% of 100 seeded games against three `bot-simple`
   opponents and has a higher average score than the simple average.
