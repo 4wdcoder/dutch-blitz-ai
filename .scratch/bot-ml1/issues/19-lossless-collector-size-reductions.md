@@ -369,3 +369,11 @@ dispositions.
 - Deep-clone elimination in decode/collector conversion (item 5 adjudication).
 - Per-file format provenance mapping (aggregate set only for now, per adjudication 2).
 - `RawRecord::from_json_str` v0-only footgun: document or remove if trivial, else carried.
+
+## Delivery
+
+Commit `7d8c9717673523b8ac0cb19b786fd3e65b9700b3` on `work/bot-ml1` — "Make lossless collector size reductions (ticket 19)".
+
+Demo summary (approved 2026-12-13): raw format v1 (per-game seat header, [seat,color,number] tuples, omitted duplicate observation_after with step-adjacent backfill) behind collector `--format v0|v1` (default v1); all readers (builder/policy/replay/Python audit) decode transparently with one pinned edge contract; golden v1 fixture tripwire across Rust/Python/server; dataset provenance numeric `raw_format_versions` (v0 manifest bytes preserved). Seed-428 measurements: 0 same-round exceptions, Part A -47.9%, A-C 6.40x uncompressed, Rust zstd-10 921,411 B (420x). Workspace 481 passed; seed-94 completes on v1+zstd. Review findings dispositioned above; shared-crate/clone/per-file-provenance items carried.
+
+Status: ready-for-demo

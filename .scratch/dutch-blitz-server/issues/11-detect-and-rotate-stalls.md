@@ -277,3 +277,11 @@ dispositions.
 - A policy endlessly taking accepted Post moves can still starve rotation by design (Post = progress);
   collector watchdog errors instead of hanging — accepted fallback.
 - Duplicate-`zstd` dep edge and other ticket-18 nits live on the sister branch; untouched here.
+
+## Delivery
+
+Commit `133f572f4096d6282cf24d37ac116a79f4f992aa` on `work/dutch-blitz-server` — "Detect stalls by progress and rotate wood (ticket 11)".
+
+Demo summary (accepted 2026-12-13): progress-based stall detection (`progress_epoch`, exhaustive `is_round_advancing()`, `mark_progress`/`reset_progress`) replaces legality gate + churn-invalidated epoch; latched cycle length, tick-based empty-wood handling, stall-end target-score `Finished` via shared `end_round_after_scoring`; default grace raised to 30s (collector 1s explicit unchanged); collector split watchdog (accepted-step + idle caps). Seed-94 all-simple now completes (180,679 records/61.0s, `game_end finished=true`; counts vary by wall-clock). Workspace fmt/clippy/test green. Review findings dispositioned above; AC3 restated activity-only. Convergence onto `work/bot-ml1` (rebase + `collect.rs` conflict + seed-94 re-run) follows as branch hygiene, not part of this commit.
+
+Status: ready-for-demo

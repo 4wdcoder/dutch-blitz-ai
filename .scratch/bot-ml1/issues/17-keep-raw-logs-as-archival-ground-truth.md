@@ -316,7 +316,7 @@ researcher: requirement fitness). Aggregated, severity-ranked, with disposition.
 
 ## Delivery
 
-Commit on `work/bot-ml1` — "Keep raw logs as archival ground truth (ticket 17)".
+Commit `35519b34a7e943177a90d40ac8a12fe314663f52` on `work/bot-ml1` — "Keep raw logs as archival ground truth (ticket 17)".
 
 Demo summary (accepted 2026-12-12, AC3 restatement + incident resolution ratified by user): two-layer
 data flow documented (docs/ml.md §4.2 canonical; DESIGN.md §8 + spec §Data flow pointers); always-running

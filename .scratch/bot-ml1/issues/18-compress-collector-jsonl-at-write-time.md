@@ -310,3 +310,11 @@ fit-with-caveats. Aggregated below with dispositions.
   for integration tests; leave unless trivially removable with tests green.
 - `.scratch/web-monitor-replay/spec.md` tail-read wording is scratch history; update only if treated
   as living docs.
+
+## Delivery
+
+Commit `6c8aae0b7dab033c695d0453c53c4502e14fc881` on `work/bot-ml1` — "Compress collector JSONL at write time (ticket 18)".
+
+Demo summary (accepted 2026-12-13): collector writes zstd level-10 `.jsonl.zst` with manifest compression + game summaries; builder/policy/replay/audit read plain+zstd transparently (mixed runs, twin dedupe, bounded ML readers, decompressed replay cap, summary-first listing with legacy fallbacks); 261.8x measured on seed-428 temp copy (387 MB -> 1.48 MB), archival corpus untouched; round-trip shards byte-identical (manifest source_files extension provenance excepted); workspace fmt/clippy/test green (439 passed). Review findings dispositioned in `## Review findings`; ticket-19 exposure notes carried there.
+
+Status: ready-for-demo

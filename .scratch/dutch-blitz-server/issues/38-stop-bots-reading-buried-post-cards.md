@@ -358,3 +358,17 @@ shape; researcher: requirement fitness). Aggregated and severity-ranked; disposi
 - Wire view still serializes full Post stacks — issue 39's scope (still `needs-triage`); the
   structural guard (view type cannot express buried cards) belongs to issue 39 option 1. For now the
   invariance tests are the runtime guard.
+
+## Delivery
+
+Commit `1b5cee8` on `work/dutch-blitz-server` — "Stop bots reading buried Post Pile cards (ticket 38)".
+
+Demo summary (accepted 2026-12-12): oracle removed from every `crates/bot` decision path;
+visible-information Post-to-Post rule (`target_len >= source_len`, single-card source needs visible
+Blitz top); `checked_add` underflow fix; `mid` sort key `(empty_pile_first, index)`; shared
+`last_resort_move` + `post_pair_legal`; invariance/length/refill/underflow/Blitz tests (67 passed,
+3 ignored); fmt/clippy green. Review findings all dispositioned (AC7 restated, AC3 corrected, AC9
+split to bot-ml1 ticket 20, round-1 fixes applied, `#region Shared` added per user review comment).
+Carried: pre-existing stall → ticket 11 Comments; nice-to-haves noted in `## Review findings`.
+
+Status: ready-for-demo
