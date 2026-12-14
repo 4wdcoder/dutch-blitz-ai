@@ -2768,6 +2768,7 @@ dependencies = [
  "clap",
  "dutch-blitz-core",
  "dutch-blitz-protocol",
+ "dutch-blitz-server",
  "futures-util",
  "http-body-util",
  "serde",

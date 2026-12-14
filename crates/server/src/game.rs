@@ -685,8 +685,11 @@ impl GameSlot {
     ///
     /// Intended for integration tests that need to exercise the
     /// finished-game lifecycle without playing a full game. Not part of the
-    /// normal game flow. Only available in debug builds.
-    #[cfg(debug_assertions)]
+    /// normal game flow. Only available with `cfg(test)` or the `test-util`
+    /// feature (enabled via dev-dependencies), not in default production
+    /// builds. Cargo unifies features within an invocation that includes
+    /// test targets, so build deploy artifacts from prod-only targets.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn finish_for_testing(&self) {
         let mut state = self.lock_write();
         // Mirror replay load's hygiene: a finished game must not leave a
@@ -1507,9 +1510,10 @@ impl GameSlot {
     /// Returns the IDs of the hidden (below-top) Blitz cards for every player.
     ///
     /// Debug/test-only: lets hidden-information safety tests assert that these
-    /// IDs never appear in the serialized public view. Compiled out of release
-    /// builds so hidden card identities stay private in production.
-    #[cfg(debug_assertions)]
+    /// IDs never appear in the serialized public view. Compiled out of default
+    /// release builds so hidden card identities stay private in production;
+    /// available in debug builds, `cfg(test)`, or with the `test-util` feature.
+    #[cfg(any(test, feature = "test-util", debug_assertions))]
     pub fn hidden_blitz_card_ids(&self) -> Vec<String> {
         self.lock_read()
             .hidden

@@ -40,7 +40,9 @@ path = "src/bin/bench-compare.rs"
 [dev-dependencies]
 axum = { workspace = true }
 zstd = { workspace = true }
-dutch-blitz-server = { path = "../server" }
+# `test-util` enables `GameSlot::finish_for_testing` for ml1.rs, including
+# in release-profile `cargo check --all-targets` runs.
+dutch-blitz-server = { path = "../server", features = ["test-util"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["full"] }
 
