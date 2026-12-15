@@ -14,7 +14,7 @@ use uuid::Uuid;
 fn app_with_seed(seed: u64) -> Arc<Router> {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(seed),
         5_000,
         1_000,
@@ -509,7 +509,7 @@ async fn invalid_play_is_a_silent_noop_and_records_no_activity() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(6),
         5_000,
         1_000,

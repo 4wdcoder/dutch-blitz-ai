@@ -11,7 +11,7 @@ use uuid::Uuid;
 fn test_config() -> ServerConfig {
     ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         None,
         30_000,
         1_000,
@@ -310,7 +310,7 @@ async fn create_game_uses_configured_default_seed_when_request_omits_seed() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid bind"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(4242),
         30_000,
         1_000,

@@ -13,7 +13,7 @@ use uuid::Uuid;
 fn app_with_seed(seed: u64) -> Router {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(seed),
         5_000,
         1_000,
@@ -288,7 +288,7 @@ async fn no_hidden_card_data_in_action_response() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(6),
         5_000,
         1_000,

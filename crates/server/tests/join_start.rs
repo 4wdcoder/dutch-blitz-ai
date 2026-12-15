@@ -15,7 +15,7 @@ use uuid::Uuid;
 fn app_with_timeout(start_timeout_ms: u64) -> Router {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         None,
         start_timeout_ms,
         1_000,
@@ -443,7 +443,7 @@ async fn public_views_expose_no_tokens_or_card_data_after_join_and_start() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         None,
         5_000,
         1_000,
@@ -544,7 +544,7 @@ async fn join_requires_a_name_field() {
 fn app_with_players(players: u8, start_timeout_ms: u64) -> Router {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         None,
         start_timeout_ms,
         1_000,
@@ -661,7 +661,7 @@ async fn lobby_join_does_not_select_explicit_game() {
 fn app_with_players_and_registry(players: u8) -> (Router, GameRegistry) {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         None,
         30_000,
         1_000,

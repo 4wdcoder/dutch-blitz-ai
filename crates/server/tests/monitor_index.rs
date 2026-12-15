@@ -10,7 +10,7 @@ use tower::ServiceExt;
 fn app() -> Router {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         None,
         30_000,
         1_000,
@@ -23,7 +23,7 @@ fn app() -> Router {
 fn app_with_registry(registry: GameRegistry) -> Router {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid bind address"),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         None,
         30_000,
         1_000,

@@ -961,10 +961,12 @@ surface (replay JSON, replay SSE, live SSE, or viewer HTML). Replay candidates d
 
 ## 8. Training Logs
 
-**Status: NOT implemented.** The server emits structured `tracing` JSON to stdout only. `DBZ_LOG_DIR`
-is created on startup but no JSONL files are written yet, and self-play `trajectories.jsonl`
-playback is not implemented. The collector format under `data/raw/<run>/<seed>-<index>.jsonl[.zst]`
-(see §7.3) is implemented and is the only replay source today.
+**Status: implemented, opt-in (issue #2).** The server emits structured `tracing` JSON to stdout
+always; additionally, when started with `--log-dir <dir>` (`DBZ_LOG_DIR`), it records every hosted
+game in collector format (see §7.3) under that directory — one replay-catalog-readable run per
+server process — with hidden-state snapshots in a per-game sidecar file. With no `--log-dir`
+(the default) nothing is written and no directory is created. Self-play `trajectories.jsonl`
+playback is still not implemented.
 
 **Two-layer data flow (ticket 17, implemented):** `data/raw/<run>/*.jsonl` / `*.jsonl.zst` (ticket 18) is the archival,
 lossless layer and `data/dataset/<id>/*.jsonl` is derived from it through `build-dataset`;
@@ -977,15 +979,23 @@ and the full-corpus guard (`crates/ml/tests/rebuild_smoke.rs`, where `data/` exi
 through the production `build_dataset` path and byte-compare, so encoder or record-format
 drift fails in tests rather than at load time.
 
-### 8.1 File layout (future, not implemented)
+### 8.1 File layout (implemented, opt-in)
 
 ```text
-logs/{game_id}/game.jsonl
+<log-dir>/server-<pid>-<start-ms>/
+  manifest.json                      (rewritten as each game finishes)
+  <seed>-<index>.jsonl.zst           collector transition/game_end records (v0, zstd level 10)
+  <seed>-<index>.snapshots.jsonl.zst game_created/player_joined + hidden snapshots
 ```
 
-One JSON object per line. The logger runs in a separate task fed by `mpsc`; the game actor never blocks on disk I/O. Flush on round end, game end, and graceful shutdown.
+One JSON object per line, zstd-compressed like collector output. The logger runs on a separate thread fed by a bounded `mpsc` channel with try-send, so the game loop never blocks on disk I/O and logging fails open on IO errors. In-progress game files (`.tmp` suffixes) are removed when the logger exits at graceful shutdown, so no temp files are left behind; finished games are renamed into place and recorded in the manifest, so a replay root pointed at `<log-dir>` immediately lists and streams them. Runs rotate after 1000 finished games to stay within catalog caps. When `--log-dir` is set without `--replay-root`, the replay root defaults to the log directory so logged games are served back in the monitor immediately; setting both to different directories warns at startup (the explicit replay root wins).
 
 ### 8.2 Record types
+
+Implemented split (issue #2): `game_created`/`player_joined`/`round_start`/`round_end` (with full
+hidden-state snapshots) go to the `.snapshots.jsonl` sidecar, while `action` (as collector
+`transition`) and `game_end` go to the replayable main file — preserving its no-hidden-ids
+invariant. The record sketches below describe content, not the final file split.
 
 **`game_created`** — config, master seed, timestamps.
 
@@ -1037,12 +1047,9 @@ Silently ignored rule-invalid actions are not logged. The training log therefore
 
 **`game_end`** — winners, final scores, full hidden-state snapshot, public view.
 
-### 8.3 Replay (future: server-side logs only, not implemented)
+### 8.3 Replay
 
-The replay tool described here (round-start snapshot plus action log) is future work that depends on
-the unimplemented server-side `logs/{game_id}/` JSONL logging. The implemented replay source is the
-collector format in §7.3 (`data/raw/<run>/<seed>-<index>.jsonl[.zst]`). Self-play `trajectories.jsonl`
-playback is not implemented.
+Server-logged games (§8.1) are in the collector format (§7.3), so the existing replay catalog and monitor replay already serve them when the replay root points at the log directory; the round-start snapshot plus action log reconstruction described below remains future work for the sidecar snapshots. Self-play `trajectories.jsonl` playback is not implemented.
 
 A replay tool/test can:
 

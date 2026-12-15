@@ -36,6 +36,7 @@ zstd.workspace = true
 # Self dev-dependency: enables `test-util` helpers for this crate's own
 # integration tests (the lib is built without `cfg(test)` for those).
 dutch-blitz-server = { path = ".", features = ["test-util"] }
+zstd.workspace = true
 http-body-util.workspace = true
 serde_json.workspace = true
 # `test-util` enables the paused clock (`tokio::time::pause`/`advance`) used

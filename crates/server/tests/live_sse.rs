@@ -20,7 +20,7 @@ use uuid::Uuid;
 fn app_with_seed(seed: u64) -> (Router, GameRegistry) {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid bind address"),
-        PathBuf::from("logs"),
+        Some(PathBuf::from("logs")),
         Some(seed),
         30_000,
         1_000,
@@ -528,7 +528,7 @@ async fn graceful_shutdown_closes_live_stream_and_serve_exits() {
 
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid bind address"),
-        PathBuf::from("logs"),
+        Some(PathBuf::from("logs")),
         Some(7),
         30_000,
         1_000,

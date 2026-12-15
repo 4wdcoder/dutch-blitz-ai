@@ -232,7 +232,7 @@ async fn ml1_bot_plays_a_round_using_the_artifact() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().unwrap(),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(1234),
         30_000,
         1_000,

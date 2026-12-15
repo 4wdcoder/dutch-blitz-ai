@@ -11,12 +11,13 @@ use dutch_blitz_core::GameConfig;
 use dutch_blitz_protocol::PublicGameView;
 use uuid::Uuid;
 
-use crate::game::GameSlot;
+use crate::{game::GameSlot, game_log::GameLogger};
 
 /// Thread-safe registry of games created in this process.
 #[derive(Clone)]
 pub struct GameRegistry {
     games: Arc<RwLock<HashMap<Uuid, Arc<GameSlot>>>>,
+    logger: Option<GameLogger>,
 }
 
 impl GameRegistry {
@@ -24,7 +25,16 @@ impl GameRegistry {
     pub fn new() -> Self {
         Self {
             games: Arc::new(RwLock::new(HashMap::new())),
+            logger: None,
         }
+    }
+
+    /// Returns a copy with game logging attached to every slot created
+    /// from now on.
+    #[must_use]
+    pub fn with_game_logger(mut self, logger: GameLogger) -> Self {
+        self.logger = Some(logger);
+        self
     }
 
     /// Stores a newly created game and returns its snapshot.
@@ -34,6 +44,16 @@ impl GameRegistry {
             stall_grace.unwrap_or(crate::game::DEFAULT_STALL_GRACE),
         ));
         slot.set_self_ref(Arc::clone(&slot));
+        if let Some(logger) = &self.logger {
+            slot.set_game_logger(Some(logger.clone()));
+            slot.log_event(crate::game_log::GameLogEvent::GameCreated {
+                game_id: slot.game_id(),
+                seed: config.seed().unwrap_or(0),
+                players: config.player_count().get(),
+                target_score: config.target_score(),
+                post_refill: config.post_refill(),
+            });
+        }
         let snapshot = slot.snapshot();
 
         // Recover the map from a poisoned lock: values are inserted whole, so the

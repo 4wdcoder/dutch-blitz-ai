@@ -54,7 +54,7 @@ fn fixture_root() -> PathBuf {
 fn app_with_root(root: &std::path::Path) -> Router {
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid bind address"),
-        PathBuf::from("logs"),
+        Some(PathBuf::from("logs")),
         None,
         30_000,
         1_000,

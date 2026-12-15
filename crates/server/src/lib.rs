@@ -5,6 +5,7 @@ pub mod app;
 pub mod config;
 pub mod error;
 pub mod game;
+pub mod game_log;
 pub mod handlers;
 pub mod live;
 pub mod registry;
@@ -23,6 +24,7 @@ pub use crate::{
         ActionError, ActionOutcome, ActionRecord, ActivityEvent, GameSlot, JoinError, StartError,
         StartOutcome,
     },
+    game_log::GameLogger,
     registry::{GameRegistry, StoredGame},
     replay::{GameListing, ReplayCatalog, ReplayData, ReplayFrame, RunListing},
 };
@@ -35,9 +37,10 @@ pub struct Cli {
     #[arg(long, env = "DBZ_BIND", default_value = "127.0.0.1:8080")]
     pub bind: std::net::SocketAddr,
 
-    /// Directory reserved for JSONL training logs.
-    #[arg(long, env = "DBZ_LOG_DIR", default_value = "logs")]
-    pub log_dir: std::path::PathBuf,
+    /// Directory for replay-format game logs. Omit to disable game
+    /// logging (the default: nothing is written).
+    #[arg(long, env = "DBZ_LOG_DIR")]
+    pub log_dir: Option<std::path::PathBuf>,
 
     /// Default RNG seed used when a create request omits one.
     #[arg(long, env = "DBZ_SEED")]
@@ -61,9 +64,12 @@ pub struct Cli {
     #[arg(long, env = "DBZ_PLAYERS", default_value_t = 4)]
     pub players: u8,
 
-    /// Root directory containing collector replay runs.
-    #[arg(long, env = "DBZ_REPLAY_ROOT", default_value = "data/raw")]
-    pub replay_root: std::path::PathBuf,
+    /// Root directory containing collector replay runs. Defaults to the
+    /// `--log-dir` when logging is enabled, otherwise `data/raw`. Setting
+    /// both to different directories warns at startup: logged games then
+    /// do not appear in replay.
+    #[arg(long, env = "DBZ_REPLAY_ROOT")]
+    pub replay_root: Option<std::path::PathBuf>,
 
     /// Who refills an emptied Post Pile from the Blitz top: the player
     /// (`manual`, the default) or the server automatically (`automatic`,
@@ -94,6 +100,12 @@ impl TryFrom<Cli> for ServerConfig {
     type Error = ConfigError;
 
     fn try_from(cli: Cli) -> Result<Self, Self::Error> {
+        let (replay_root, warning) =
+            crate::config::resolve_replay_root(cli.log_dir.as_deref(), cli.replay_root.clone());
+        if let Some(warning) = warning {
+            // Console warning before tracing is initialized in `main`.
+            eprintln!("{warning}");
+        }
         ServerConfig::from_parts(
             cli.bind,
             cli.log_dir,
@@ -104,7 +116,7 @@ impl TryFrom<Cli> for ServerConfig {
         )
         .map(|config| {
             config
-                .with_replay_root(cli.replay_root)
+                .with_replay_root(replay_root)
                 .with_post_refill(cli.post_refill.into())
         })
     }

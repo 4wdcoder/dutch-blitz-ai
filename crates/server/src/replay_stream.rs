@@ -223,7 +223,7 @@ mod tests {
 
         let config = ServerConfig::from_parts(
             "127.0.0.1:0".parse().expect("valid bind address"),
-            std::path::PathBuf::from("logs"),
+            Some(std::path::PathBuf::from("logs")),
             None,
             30_000,
             1_000,

@@ -15,7 +15,7 @@ async fn two_simple_bots_complete_a_round() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().unwrap(),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(1234),
         30_000,
         1_000,
@@ -153,7 +153,7 @@ async fn two_simple_bots_continue_into_a_second_round() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().unwrap(),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(1234),
         30_000,
         1_000,
@@ -307,7 +307,7 @@ async fn mid_and_simple_bots_complete_a_round() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().unwrap(),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(1234),
         30_000,
         1_000,
@@ -444,7 +444,7 @@ async fn pointy_and_simple_bots_complete_a_round() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().unwrap(),
-        std::path::PathBuf::from("logs"),
+        Some(std::path::PathBuf::from("logs")),
         Some(1234),
         30_000,
         1_000,

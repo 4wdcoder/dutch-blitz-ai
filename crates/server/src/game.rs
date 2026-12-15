@@ -24,7 +24,11 @@ use thiserror::Error;
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
-use crate::{activity::describe_action_by_player_id, registry::StoredGame};
+use crate::{
+    activity::describe_action_by_player_id,
+    game_log::{candidates_for, GameLogEvent, GameLogger},
+    registry::StoredGame,
+};
 
 /// Errors returned when joining a game.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -269,6 +273,10 @@ pub struct GameSlot {
     state: RwLock<GameState>,
     start_tx: watch::Sender<StartSignal>,
     activity_tx: broadcast::Sender<ActivityEvent>,
+    /// Optional game logger (issue #2), attached by the registry when the
+    /// server was started with `--log-dir`. `None` (the default) disables
+    /// logging with zero overhead beyond one lock check per emit point.
+    logger: std::sync::Mutex<Option<GameLogger>>,
     join_id_cache: std::sync::Mutex<std::collections::HashMap<String, (String, JoinOutcome)>>,
 }
 
@@ -325,6 +333,7 @@ impl GameSlot {
             }),
             start_tx,
             activity_tx,
+            logger: std::sync::Mutex::new(None),
         }
     }
 
@@ -347,6 +356,55 @@ impl GameSlot {
     /// Returns the configured stall grace period.
     pub const fn stall_grace(&self) -> Duration {
         self.stall_grace
+    }
+
+    /// Attaches (or detaches) the game logger. Called by the registry when
+    /// the server runs with `--log-dir`.
+    pub(crate) fn set_game_logger(&self, logger: Option<GameLogger>) {
+        *self.logger.lock().unwrap_or_else(|p| p.into_inner()) = logger;
+    }
+
+    /// Queues a log event if logging is enabled; never blocks (the logger
+    /// channel is try-send) and never fails gameplay.
+    pub(crate) fn log_event(&self, event: GameLogEvent) {
+        if let Some(logger) = self.game_logger() {
+            logger.emit(event);
+        }
+    }
+
+    fn game_logger(&self) -> Option<GameLogger> {
+        self.logger
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Emits a collector-format transition for an applied action, if
+    /// logging is enabled. Candidates are computed from the before view.
+    fn log_transition(
+        &self,
+        seat: u8,
+        round: u32,
+        player_id: Uuid,
+        before: &Arc<PublicGameView>,
+        chosen: &GameAction,
+        after: &Arc<PublicGameView>,
+    ) {
+        if self.game_logger().is_none() {
+            return;
+        }
+        self.log_event(GameLogEvent::Transition {
+            game_id: self.game_id,
+            seed: self.config.seed().unwrap_or(0),
+            round,
+            player_id: player_id.to_string(),
+            seat,
+            policy: "server".to_owned(),
+            observation_before: Arc::clone(before),
+            candidates: candidates_for(&player_id.to_string(), before),
+            chosen: chosen.clone(),
+            observation_after: Arc::clone(after),
+        });
     }
 
     /// Schedules a stall-rotation check for the current progress epoch.
@@ -598,6 +656,23 @@ impl GameSlot {
                 }),
                 "game_end"
             );
+
+            if let Some(hidden) = state.hidden.clone() {
+                self.log_event(GameLogEvent::RoundEnd {
+                    game_id: self.game_id,
+                    round: state.round,
+                    hidden,
+                    public_view: Arc::clone(&state.view),
+                });
+            }
+            self.log_event(GameLogEvent::GameEnd {
+                game_id: self.game_id,
+                seed: self.config.seed().unwrap_or(0),
+                finished: true,
+                scores: state.view.scores.clone(),
+                winners: state.winners.iter().map(|id| id.to_string()).collect(),
+                blitzer: state.blitzer.map(|id| id.to_string()),
+            });
         } else {
             state.phase = GamePhase::RoundOver;
             state.winners = Vec::new();
@@ -652,6 +727,15 @@ impl GameSlot {
                 }),
                 "round_end"
             );
+
+            if let Some(hidden) = state.hidden.clone() {
+                self.log_event(GameLogEvent::RoundEnd {
+                    game_id: self.game_id,
+                    round: state.round,
+                    hidden,
+                    public_view: Arc::clone(&state.view),
+                });
+            }
         }
     }
 
@@ -701,6 +785,22 @@ impl GameSlot {
         state.phase = GamePhase::Finished;
         state.state_version += 1;
         state.view = build_view(self.game_id, &self.config, &state);
+        if let Some(hidden) = state.hidden.clone() {
+            self.log_event(GameLogEvent::RoundEnd {
+                game_id: self.game_id,
+                round: state.round,
+                hidden,
+                public_view: Arc::clone(&state.view),
+            });
+        }
+        self.log_event(GameLogEvent::GameEnd {
+            game_id: self.game_id,
+            seed: self.config.seed().unwrap_or(0),
+            finished: true,
+            scores: state.view.scores.clone(),
+            winners: state.winners.iter().map(|id| id.to_string()).collect(),
+            blitzer: state.blitzer.map(|id| id.to_string()),
+        });
     }
 
     /// Returns an immutable snapshot of the game.
@@ -768,6 +868,20 @@ impl GameSlot {
             state.activity.pop_front();
         }
         let _ = self.activity_tx.send(event);
+
+        let seat = state
+            .players
+            .iter()
+            .find(|player| player.player_id == player_id)
+            .map_or(0, |player| player.seat);
+        self.log_transition(
+            seat,
+            state.round,
+            player_id,
+            &before_view,
+            &action,
+            &after_view,
+        );
 
         let record = ActionRecord {
             ts: rfc3339_now(),
@@ -1327,6 +1441,20 @@ impl GameSlot {
         }
         let _ = self.activity_tx.send(event);
 
+        let seat = state
+            .players
+            .iter()
+            .find(|player| player.player_id == player_id)
+            .map_or(0, |player| player.seat);
+        self.log_transition(
+            seat,
+            state.round,
+            player_id,
+            &before_view,
+            &action,
+            &after_view,
+        );
+
         // Action record (public observations only).
         let record = ActionRecord {
             ts: rfc3339_now(),
@@ -1584,6 +1712,7 @@ impl GameSlot {
         let player_id = Uuid::new_v4();
         let token = Uuid::new_v4();
         let deck_design = DeckDesign::for_seat(seat).unwrap_or(DeckDesign::Pump);
+        let logged_name = name.clone();
         state.players.push(PlayerRecord {
             player_id,
             name,
@@ -1600,6 +1729,14 @@ impl GameSlot {
             let _ = self.start_tx.send(StartSignal::Pending);
         }
         state.view = build_view(self.game_id, &self.config, &state);
+
+        self.log_event(GameLogEvent::PlayerJoined {
+            game_id: self.game_id,
+            player_id,
+            name: logged_name,
+            seat,
+            deck_design,
+        });
 
         Ok(JoinOutcome {
             player_id,
@@ -1705,6 +1842,16 @@ impl GameSlot {
                     }),
                     "round_start"
                 );
+
+                if let Some(hidden) = state.hidden.clone() {
+                    self.log_event(GameLogEvent::RoundStart {
+                        game_id: self.game_id,
+                        round: state.round,
+                        seed,
+                        hidden,
+                        public_view: Arc::clone(&state.view),
+                    });
+                }
 
                 let release = StartRelease {
                     view: Arc::clone(&state.view),
