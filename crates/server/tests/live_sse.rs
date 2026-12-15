@@ -517,3 +517,102 @@ async fn submitted_action_appears_as_public_activity() {
     );
     assert_no_hidden_material(&raw, &hidden_ids);
 }
+
+/// Issue #1 regression: with a monitoring client connected to the live
+/// events stream, firing the shutdown signal must end the stream and let
+/// the serve future complete — before the fix, graceful shutdown waited
+/// forever on the endless SSE response.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn graceful_shutdown_closes_live_stream_and_serve_exits() {
+    use tokio::net::TcpStream;
+
+    let config = ServerConfig::from_parts(
+        "127.0.0.1:0".parse().expect("valid bind address"),
+        PathBuf::from("logs"),
+        Some(7),
+        30_000,
+        1_000,
+        4,
+    )
+    .expect("valid config");
+    let state = AppState::new(config, GameRegistry::new());
+    let router = build_app(state.clone());
+    let game_id = create_game(&router, 7).await;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test listener");
+    let addr = listener.local_addr().expect("listener address");
+    let serve_state = state.clone();
+    let serve_task = tokio::spawn(async move {
+        axum::serve(listener, build_app(serve_state.clone()))
+            .with_graceful_shutdown(async move {
+                let mut rx = serve_state.shutdown_receiver();
+                let _ = rx.changed().await;
+            })
+            .await
+    });
+
+    let stream = TcpStream::connect(addr).await.expect("connect");
+    let request = format!(
+        "GET /v1/games/{game_id}/events HTTP/1.1\r\nHost: {addr}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n"
+    );
+    let mut written = 0;
+    while written < request.len() {
+        stream.writable().await.expect("stream writable");
+        match stream.try_write(&request.as_bytes()[written..]) {
+            Ok(n) => written += n,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("write events request: {error}"),
+        }
+    }
+
+    // Read (via readable/try_read, avoiding an io-util feature) until the
+    // snapshot frame proves the stream is established.
+    let mut received = Vec::new();
+    let mut buf = [0u8; 1024];
+    let read_until_snapshot = async {
+        while !String::from_utf8_lossy(&received).contains("event: snapshot") {
+            stream.readable().await.expect("stream readable");
+            match stream.try_read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => received.extend_from_slice(&buf[..n]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("read snapshot: {error}"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), read_until_snapshot)
+        .await
+        .expect("snapshot should arrive before shutdown");
+    assert!(
+        String::from_utf8_lossy(&received).contains("event: snapshot"),
+        "stream established before shutdown"
+    );
+
+    state.trigger_shutdown();
+
+    // The server ends the SSE stream and closes the connection: reads
+    // reach EOF promptly instead of hanging on keep-alives.
+    let read_to_eof = async {
+        loop {
+            stream.readable().await.expect("stream readable");
+            match stream.try_read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("read to EOF: {error}"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), read_to_eof)
+        .await
+        .expect("stream should EOF promptly after shutdown");
+
+    let serve_result = tokio::time::timeout(Duration::from_secs(5), serve_task)
+        .await
+        .expect("serve should exit promptly after shutdown");
+    serve_result
+        .expect("serve task should not panic")
+        .expect("serve should succeed");
+}

@@ -26,16 +26,42 @@ pub struct AppState {
     config: Arc<ServerConfig>,
     registry: GameRegistry,
     lobby: Arc<tokio::sync::Mutex<Option<uuid::Uuid>>>,
+    /// Shutdown signal for long-lived streams: `true` once graceful
+    /// shutdown begins. The kept-alive receiver guarantees `send` always
+    /// stores the value, so late subscribers still observe it via `borrow`.
+    shutdown_tx: Arc<tokio::sync::watch::Sender<bool>>,
+    _shutdown_keepalive: tokio::sync::watch::Receiver<bool>,
 }
 
 impl AppState {
     /// Returns state backed by the given configuration and registry.
     pub fn new(config: ServerConfig, registry: GameRegistry) -> Self {
+        let (shutdown_tx, shutdown_keepalive) = tokio::sync::watch::channel(false);
         Self {
             config: Arc::new(config),
             registry,
             lobby: Arc::new(tokio::sync::Mutex::new(None)),
+            shutdown_tx: Arc::new(shutdown_tx),
+            _shutdown_keepalive: shutdown_keepalive,
         }
+    }
+
+    /// Returns a receiver that fires when graceful shutdown begins.
+    ///
+    /// Long-lived SSE streams select on this so axum's graceful shutdown
+    /// can drain them instead of waiting forever on an endless stream.
+    pub fn shutdown_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    /// Signals that graceful shutdown has begun (idempotent).
+    pub fn trigger_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Whether graceful shutdown has begun.
+    pub fn is_shutdown(&self) -> bool {
+        *self.shutdown_tx.borrow()
     }
 
     /// Returns the server configuration.

@@ -44,7 +44,14 @@ pub async fn stream_events(
         ring,
     } = subscribe_then_read(slot.as_ref());
 
-    let stream = activity_stream(receiver, view, ring, after, move || slot.view());
+    let stream = activity_stream(
+        receiver,
+        view,
+        ring,
+        after,
+        move || slot.view(),
+        state.shutdown_receiver(),
+    );
     Ok(with_keep_alive(stream))
 }
 
@@ -93,6 +100,7 @@ fn activity_stream<F>(
     ring: Vec<ActivityEvent>,
     after: u64,
     view_now: F,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> impl Stream<Item = Result<Event, serde_json::Error>> + Send + 'static
 where
     F: Fn() -> Arc<PublicGameView> + Send + 'static,
@@ -121,21 +129,44 @@ where
         }
 
         loop {
-            match receiver.recv().await {
-                Ok(event) => {
+            // Already shutting down (e.g. the signal fired before this
+            // receiver subscribed, so `changed()` would never fire).
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            // Resolve the next input outside any `yield` so the select
+            // arms stay free of stream suspension points.
+            enum Next {
+                Event(ActivityEvent),
+                Lagged,
+                Closed,
+                Shutdown,
+            }
+            let next = tokio::select! {
+                result = receiver.recv() => match result {
+                    Ok(event) => Next::Event(event),
+                    Err(broadcast::error::RecvError::Lagged(_)) => Next::Lagged,
+                    Err(broadcast::error::RecvError::Closed) => Next::Closed,
+                },
+                _ = shutdown_rx.changed() => Next::Shutdown,
+            };
+            match next {
+                Next::Event(event) => {
                     if !should_emit(event.seq) {
                         continue;
                     }
                     let seq = event.seq;
                     yield activity_event(seq, event, view_now());
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
+                Next::Lagged => {
                     yield snapshot_event(view_now());
                 }
-                // Unreachable while the stream owns `Arc<GameSlot>` through
-                // the `view_now` closure: the broadcast sender cannot drop
-                // until this stream (and its handle to the game) is gone.
-                Err(broadcast::error::RecvError::Closed) => break,
+                // Closed is unreachable while the stream owns
+                // `Arc<GameSlot>` through the `view_now` closure (the
+                // sender cannot drop until this stream is gone); Shutdown
+                // is the normal exit: ending the stream lets axum's
+                // graceful shutdown drain this connection and return.
+                Next::Closed | Next::Shutdown => break,
             }
         }
     }
@@ -223,9 +254,15 @@ mod tests {
         let (tx, rx) = broadcast::channel(4);
         let view = Arc::new(PublicGameView::waiting("game-id", 7));
         let latest = Arc::clone(&view);
-        let stream = activity_stream(rx, Arc::clone(&view), vec![event(1)], 0, move || {
-            Arc::clone(&latest)
-        });
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let stream = activity_stream(
+            rx,
+            Arc::clone(&view),
+            vec![event(1)],
+            0,
+            move || Arc::clone(&latest),
+            shutdown_rx,
+        );
         let mut body = Sse::new(stream).into_response().into_body();
         tx.send(event(1)).expect("duplicate event sent");
         tx.send(event(2)).expect("new event sent");
@@ -246,9 +283,15 @@ mod tests {
         let (tx, rx) = broadcast::channel(2);
         let view = Arc::new(PublicGameView::waiting("game-id", 7));
         let latest = Arc::clone(&view);
-        let stream = activity_stream(rx, Arc::clone(&view), Vec::new(), 0, move || {
-            Arc::clone(&latest)
-        });
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let stream = activity_stream(
+            rx,
+            Arc::clone(&view),
+            Vec::new(),
+            0,
+            move || Arc::clone(&latest),
+            shutdown_rx,
+        );
         let mut body = Sse::new(stream).into_response().into_body();
 
         assert!(next_event(&mut body).await.starts_with("event: snapshot\n"));
@@ -267,5 +310,33 @@ mod tests {
         assert!(!recovered.contains("id:"));
         assert!(first_live.contains("id: 3\n"));
         assert!(second_live.contains("id: 4\n"));
+    }
+
+    /// Issue #1: firing the shutdown signal ends the stream even though
+    /// the broadcast sender is still alive — otherwise axum's graceful
+    /// shutdown waits forever on this connection.
+    #[tokio::test]
+    async fn shutdown_signal_ends_the_stream() {
+        // `_tx` stays alive for the whole test: the sender never closes.
+        let (_tx, rx) = broadcast::channel(4);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let view = Arc::new(PublicGameView::waiting("game-id", 7));
+        let latest = Arc::clone(&view);
+        let stream = activity_stream(
+            rx,
+            Arc::clone(&view),
+            Vec::new(),
+            0,
+            move || Arc::clone(&latest),
+            shutdown_rx,
+        );
+        let mut body = Sse::new(stream).into_response().into_body();
+
+        assert!(next_event(&mut body).await.starts_with("event: snapshot\n"));
+        shutdown_tx.send(true).expect("shutdown signal sent");
+        let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .expect("stream should end promptly after shutdown");
+        assert!(frame.is_none(), "stream ended, no further frames");
     }
 }

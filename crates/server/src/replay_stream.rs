@@ -69,7 +69,13 @@ pub async fn stream_replay(
 
     let frames = data.frames.into_iter().skip(after as usize);
 
-    let stream = paced_replay(snapshot, frames, frame_count, interval);
+    let stream = paced_replay(
+        snapshot,
+        frames,
+        frame_count,
+        interval,
+        state.shutdown_receiver(),
+    );
     Ok(with_keep_alive(stream).into_response())
 }
 
@@ -88,6 +94,7 @@ fn paced_replay<I>(
     frames: I,
     frame_count: u64,
     interval: Duration,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> impl Stream<Item = Result<Event, serde_json::Error>> + Send + 'static
 where
     I: Iterator<Item = ReplayFrame> + Send + 'static,
@@ -103,7 +110,17 @@ where
         }
 
         for frame in frames {
-            tokio::time::sleep(interval).await;
+            // End promptly on shutdown instead of pacing through every
+            // remaining frame (issue #1): a long replay must not hold
+            // axum's graceful shutdown open. The borrow check covers a
+            // signal fired before this receiver subscribed.
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = shutdown_rx.changed() => return,
+            }
             let emitted = frame.emitted_event();
             let view = frame.view.clone();
             match activity_event(frame.seq, emitted, view) {
@@ -244,7 +261,8 @@ mod tests {
         };
         let snapshot = Arc::new(PublicGameView::waiting("game", 1));
         let first = {
-            let stream = paced_replay(snapshot, iter, 0, Duration::from_millis(300));
+            let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+            let stream = paced_replay(snapshot, iter, 0, Duration::from_millis(300), shutdown_rx);
             pin_mut!(stream);
             let first = stream.next().await;
             first
@@ -254,5 +272,44 @@ mod tests {
             dropped.load(Ordering::SeqCst),
             "dropping the stream must drop the frame iterator"
         );
+    }
+
+    /// Issue #1: shutdown ends a paced replay promptly instead of letting
+    /// it hold graceful shutdown open for the whole frame schedule.
+    #[tokio::test]
+    async fn shutdown_signal_ends_a_paced_replay_promptly() {
+        let view = Arc::new(PublicGameView::waiting("game", 1));
+        let frame = ReplayFrame {
+            seq: 1,
+            event: crate::game::ActivityEvent {
+                seq: 1,
+                ts: "2026-11-24T12:00:00.000Z".to_owned(),
+                game_id: "game".to_owned(),
+                round: 1,
+                kind: "action".to_owned(),
+                state_version: 1,
+                player: None,
+                summary: "frame".to_owned(),
+                details: serde_json::json!({}),
+            },
+            view: Arc::clone(&view),
+            state_version: 1,
+        };
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let stream = paced_replay(
+            view,
+            std::iter::once(frame),
+            1,
+            Duration::from_secs(3600),
+            shutdown_rx,
+        );
+        pin_mut!(stream);
+        assert!(stream.next().await.is_some(), "snapshot yielded first");
+
+        shutdown_tx.send(true).expect("shutdown signal sent");
+        let next = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("replay should end promptly after shutdown");
+        assert!(next.is_none(), "no frame is emitted after shutdown");
     }
 }

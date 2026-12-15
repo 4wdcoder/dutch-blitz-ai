@@ -38,9 +38,16 @@ async fn main() -> Result<()> {
         "server starting"
     );
 
-    let app = build_app(AppState::new(config, GameRegistry::new()));
+    let state = AppState::new(config, GameRegistry::new());
+    let shutdown_state = state.clone();
+    let app = build_app(state);
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            // End long-lived SSE streams so graceful shutdown can drain
+            // this connection instead of waiting on it forever (issue #1).
+            shutdown_state.trigger_shutdown();
+        })
         .await
         .context("serve HTTP requests")?;
 
