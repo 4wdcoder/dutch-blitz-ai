@@ -1,6 +1,8 @@
 //! Bot policies and the shared observation type.
 
-use dutch_blitz_protocol::{ActionSource, GameAction, GamePhase, PublicCard, PublicGameView};
+use dutch_blitz_protocol::{
+    ActionSource, GameAction, GamePhase, PostRefill, PublicCard, PublicGameView,
+};
 
 // #region Shared - observation, candidates, and helpers shared by simple and mid.
 
@@ -31,13 +33,15 @@ pub struct Candidate {
 ///
 /// Returns an empty list unless the game is `InProgress`. Candidates are
 /// ordered: Dutch plays (Blitz, then Posts, then Wood), `deal_wood`,
-/// `recycle_hand`, then legal `move_to_post` moves.
+/// `recycle_hand`, Blitz → empty-Post fills (Manual refill mode only),
+/// then legal `move_to_post` moves onto non-empty Posts.
 ///
 /// WARNING: the included `move_to_post` candidates are round-advancing per
 /// the protocol classification (an accepted Post move counts as progress
 /// and suppresses stall rotation), so they can ping-pong/cycle; fixed
-/// `simple`/`mid` refuse longer→shorter and unrefilled single-card Post
-/// moves in `last_resort_move`, but this candidate list does not filter them.
+/// `simple`/`mid` refuse longer→shorter and single-card Post moves whose
+/// emptied pile could not be filled/refilled in `last_resort_move`, but
+/// this candidate list does not filter them.
 pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
     if view.phase != GamePhase::InProgress {
         return Vec::new();
@@ -89,6 +93,26 @@ pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
             action: GameAction::RecycleHand,
             label: "recycle_hand".to_string(),
         });
+    }
+
+    // Manual-mode Post fills: the Blitz top onto each empty Post. In
+    // Automatic mode empty Posts never persist during play and the server
+    // rejects empty targets, so no fill candidates are offered.
+    if view.post_refill == PostRefill::Manual {
+        if let Some(card) = &me.blitz_top {
+            for (i, pile) in me.post_piles.iter().enumerate() {
+                if pile.is_empty() {
+                    out.push(Candidate {
+                        action: GameAction::MoveToPost {
+                            source: ActionSource::Blitz,
+                            card_id: card.id.clone(),
+                            target_post: i as u8,
+                        },
+                        label: format!("fill_post blitz {} -> post {}", card.id, i),
+                    });
+                }
+            }
+        }
     }
 
     // Legal move_to_post moves (all, not just useful ones).
@@ -165,6 +189,30 @@ fn post_pair_legal(card: &PublicCard, target_top: &PublicCard) -> bool {
         && card.color.gender() != target_top.color.gender()
 }
 
+/// Fill the lowest-indexed empty Post Pile from the Blitz top (Manual mode).
+///
+/// This is the player-decision replacement for the server's automatic
+/// refill: it sheds a Blitz card and restores a playable slot, and it is
+/// deliberately a policy step — taken promptly by `simple`/`mid` in normal
+/// play, delayed by endgame farming policies. Returns `None` in Automatic
+/// mode (empty Posts never persist and the server rejects empty targets),
+/// when the Blitz pile is empty, or when no Post Pile is empty.
+fn fill_empty_post(
+    me: &dutch_blitz_protocol::PlayerView,
+    post_refill: PostRefill,
+) -> Option<GameAction> {
+    if post_refill != PostRefill::Manual {
+        return None;
+    }
+    let card = me.blitz_top.as_ref()?;
+    let target_post = me.post_piles.iter().position(|pile| pile.is_empty())? as u8;
+    Some(GameAction::MoveToPost {
+        source: ActionSource::Blitz,
+        card_id: card.id.clone(),
+        target_post,
+    })
+}
+
 /// Last-resort `move_to_post` decided from visible information only.
 ///
 /// Sources are tried in Blitz -> Posts -> Wood order, consulting only public
@@ -175,13 +223,17 @@ fn post_pair_legal(card: &PublicCard, target_top: &PublicCard) -> bool {
 ///   callers return `RecycleHand` whenever `wood_count > 0`, so this helper is
 ///   only reached with an empty Wood pile and therefore no `wood_top`.
 /// - A `Post -> Post` source additionally obeys the Post rule: a single-card
-///   source only moves when the visible Blitz top can refill the emptied pile,
-///   and a longer source is never split onto a shorter target. Taking a Post
-///   top onto a target at least as long as the source strictly increases
-///   `Σ len²`, so Post tops can never cycle forever. That matters because an
-///   accepted Post move counts as progress on the server — it suppresses the
-///   scheduled stall rotation — and a ping-pong loop would hang the round
-///   instead of letting `try_rotate` end it.
+///   source only moves when the visible Blitz top can refill the emptied pile
+///   (Automatic mode) or fill it on a later step (Manual mode) — the gate is
+///   Blitz availability either way — and a longer source is never split onto
+///   a shorter target. Taking a Post top onto a target at least as long as
+///   the source strictly increases `Σ len²`, so Post tops can never cycle
+///   forever (an empty target can only shrink `Σ len²`, which is why this
+///   helper never targets one; fills are the explicit `fill_empty_post`
+///   step). That matters because an accepted Post move counts as progress
+///   on the server — it suppresses the scheduled stall rotation — and a
+///   ping-pong loop would hang the round instead of letting `try_rotate`
+///   end it.
 ///
 /// No card hidden under a Post top is ever read: a buried card is face down
 /// for every player (`RULES.MD` "Replacing Empty Post Piles").
@@ -202,8 +254,9 @@ fn last_resort_move(me: &dutch_blitz_protocol::PlayerView) -> Option<GameAction>
 
     for (source, card) in &sources {
         // Source-level Post rule, decided once per source: emptying a
-        // single-card Post refills it from the visible Blitz top; with an
-        // empty Blitz the pile would only lose a playable slot, so refuse.
+        // single-card Post refills it from the visible Blitz top (Automatic)
+        // or leaves it empty to be filled from that same top (Manual); with
+        // no Blitz top the pile would only lose a playable slot, so refuse.
         let post_source = match source {
             ActionSource::Post { index } => {
                 // ISSUE-39 DEPENDENCY: this depth only means something while
@@ -295,17 +348,23 @@ pub mod simple {
             }
         }
 
-        // 2. Deal wood if hand non-empty.
+        // 2. Fill an empty Post from Blitz (Manual mode): restoring the
+        //    playable slot the automatic refill used to provide for free.
+        if let Some(action) = fill_empty_post(me, view.post_refill) {
+            return Some(action);
+        }
+
+        // 3. Deal wood if hand non-empty.
         if me.hand_count > 0 {
             return Some(GameAction::DealWood);
         }
 
-        // 3. Recycle hand if wood non-empty.
+        // 4. Recycle hand if wood non-empty.
         if me.wood_count > 0 {
             return Some(GameAction::RecycleHand);
         }
 
-        // 4. Last resort: move_to_post when the deal/recycle cycle is exhausted.
+        // 5. Last resort: move_to_post when the deal/recycle cycle is exhausted.
         last_resort_move(me)
     }
 
@@ -353,7 +412,10 @@ pub mod mid {
         let me = view.players.iter().find(|p| p.player_id == obs.you)?;
         let dutch = &view.dutch_piles;
 
-        // 1. Dutch plays: blitz first, then posts (empty-pile, then index), then wood.
+        // 1. Dutch plays: blitz first, then posts, then wood. Post order is
+        //    empty-pile-first in Automatic mode (emptying sheds a Blitz card
+        //    via the refill) and plain index in Manual mode (emptying sheds
+        //    nothing, so the preference has no effect to buy).
         if let Some(card) = &me.blitz_top {
             if let Some(action) = dutch_play(card, &ActionSource::Blitz, dutch) {
                 return Some(action);
@@ -369,10 +431,16 @@ pub mod mid {
                 }
             }
         }
-        // Sort: empty pile first (emptying a Post sheds a visible Blitz card),
-        // then index. The buried cards under the tops are never consulted.
+        // Sort: Automatic mode prefers the play that empties a pile (its
+        // refill sheds a visible Blitz card); Manual mode is index-only.
+        // The buried cards under the tops are never consulted either way.
+        let automatic = view.post_refill == PostRefill::Automatic;
         post_plays.sort_by_key(|(i, _)| {
-            let empty = if me.post_piles[*i].len() == 1 { 0 } else { 1 };
+            let empty = if automatic && me.post_piles[*i].len() == 1 {
+                0
+            } else {
+                1
+            };
             (empty, *i)
         });
         if let Some((_, action)) = post_plays.into_iter().next() {
@@ -384,7 +452,13 @@ pub mod mid {
             }
         }
 
-        // 2. Blitz offloads: shed a -2 Blitz card before dealing.
+        // 2. Fill an empty Post from Blitz (Manual mode): shed a -2 Blitz
+        //    card and restore the playable slot, before any other offload.
+        if let Some(action) = fill_empty_post(me, view.post_refill) {
+            return Some(action);
+        }
+
+        // 3. Blitz offloads: shed a -2 Blitz card before dealing.
         // a. blitz -> post (direct reduction + reveal).
         if let Some(card) = &me.blitz_top {
             for (target_post, target_pile) in me.post_piles.iter().enumerate() {
@@ -405,8 +479,10 @@ pub mod mid {
                 });
             }
         }
-        // b. post -> post emptying the source (triggers Blitz refill), only
-        //    worthwhile when there is a Blitz card to shed.
+        // b. post -> post emptying the source (Automatic: the refill sheds
+        //    at once; Manual: step 2 fills the emptied slot next tick, and
+        //    that fill is what sheds), only worthwhile when there is a
+        //    Blitz card to shed.
         if me.blitz_top.is_some() {
             for (i, pile) in me.post_piles.iter().enumerate() {
                 if pile.len() != 1 {
@@ -438,15 +514,15 @@ pub mod mid {
                 }
             }
         }
-        // 3. Deal wood if hand non-empty.
+        // 4. Deal wood if hand non-empty.
         if me.hand_count > 0 {
             return Some(GameAction::DealWood);
         }
-        // 4. Recycle hand if wood non-empty.
+        // 5. Recycle hand if wood non-empty.
         if me.wood_count > 0 {
             return Some(GameAction::RecycleHand);
         }
-        // 5. Last-resort move, decided from visible information only.
+        // 6. Last-resort move, decided from visible information only.
         if let Some(action) = last_resort_move(me) {
             return Some(action);
         }
@@ -529,6 +605,9 @@ mod tests {
 
     fn base_view() -> PublicGameView {
         let mut view = PublicGameView::waiting("g-1", 75);
+        // Legacy tests pin the Automatic refill rules they were written
+        // under; Manual-mode tests flip this explicitly.
+        view.post_refill = PostRefill::Automatic;
         view.phase = GamePhase::InProgress;
         view.round = 1;
         view.state_version = 1;
@@ -1267,6 +1346,141 @@ mod tests {
             policy.choose(&obs),
             Some(GameAction::PlayToDutch { .. })
         ));
+    }
+
+    /// Manual mode: an empty Post is filled from Blitz after Dutch plays
+    /// and before dealing (the player-decision refill step).
+    #[test]
+    fn manual_simple_fills_empty_post_before_dealing() {
+        let mut view = base_view();
+        view.post_refill = PostRefill::Manual;
+        let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
+        view.players = vec![player_with(
+            blitz_top,
+            5,
+            None,
+            0,
+            3,
+            vec![vec![], vec![card("p1:yellow:6", CardColor::Yellow, 6)]],
+        )];
+        let obs = obs_for(view);
+        assert_eq!(
+            simple::choose(&obs),
+            Some(GameAction::MoveToPost {
+                source: ActionSource::Blitz,
+                card_id: "p1:blue:5".to_string(),
+                target_post: 0,
+            }),
+            "simple fills the empty Post instead of dealing while one is empty"
+        );
+        assert_eq!(
+            mid::choose(&obs),
+            simple::choose(&obs),
+            "mid fills before its offloads and dealing too"
+        );
+    }
+
+    /// Manual mode: a Dutch-playable Blitz top is still played before any
+    /// fill, exactly as the Dutch-first step dictates.
+    #[test]
+    fn manual_dutch_play_precedes_fill() {
+        let mut view = base_view();
+        view.post_refill = PostRefill::Manual;
+        let blitz_top = Some(card("p1:blue:1", CardColor::Blue, 1));
+        view.players = vec![player_with(blitz_top, 5, None, 0, 3, vec![vec![]])];
+        let obs = obs_for(view);
+        assert!(matches!(
+            simple::choose(&obs),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Blitz,
+                ..
+            })
+        ));
+    }
+
+    /// Automatic mode never offers (or takes) a fill: the candidate the
+    /// Manual server accepts onto an empty Post is absent entirely.
+    #[test]
+    fn automatic_mode_has_no_fill_candidate() {
+        let mut view = base_view();
+        let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
+        view.players = vec![player_with(
+            blitz_top,
+            5,
+            None,
+            0,
+            0,
+            vec![vec![], vec![card("p1:yellow:6", CardColor::Yellow, 6)]],
+        )];
+        let automatic = candidates("p1", &view);
+        assert!(
+            !automatic.iter().any(|c| matches!(
+                &c.action,
+                GameAction::MoveToPost {
+                    source: ActionSource::Blitz,
+                    target_post: 0,
+                    ..
+                }
+            )),
+            "Automatic views offer no Blitz fill onto the empty Post"
+        );
+
+        view.post_refill = PostRefill::Manual;
+        let manual = candidates("p1", &view);
+        assert!(
+            manual.iter().any(|c| matches!(
+                &c.action,
+                GameAction::MoveToPost {
+                    source: ActionSource::Blitz,
+                    target_post: 0,
+                    ..
+                }
+            )),
+            "Manual views offer the Blitz fill onto the empty Post"
+        );
+    }
+
+    /// Post-play ordering follows the refill mode: Automatic prefers the
+    /// emptying play (its refill sheds Blitz); Manual is index-only.
+    #[test]
+    fn mid_post_order_depends_on_refill_mode() {
+        let build = |post_refill: PostRefill| {
+            let mut view = base_view();
+            view.post_refill = post_refill;
+            view.dutch_piles.blue = vec![dutch_pile(Some(1)), dutch_pile(Some(3))];
+            let len2_top = card("p1:blue:2", CardColor::Blue, 2);
+            let buried = card("p1:green:3", CardColor::Green, 3);
+            let len1_top = card("p1:blue:4", CardColor::Blue, 4);
+            view.players = vec![player_with(
+                None,
+                0,
+                None,
+                0,
+                0,
+                vec![vec![buried, len2_top], vec![len1_top]],
+            )];
+            obs_for(view)
+        };
+
+        let source_index =
+            |obs: &Observation, choose: fn(&Observation) -> Option<GameAction>| match choose(obs) {
+                Some(GameAction::PlayToDutch {
+                    source: ActionSource::Post { index },
+                    ..
+                }) => index,
+                other => panic!("expected a Post Dutch play, got {other:?}"),
+            };
+
+        assert_eq!(
+            source_index(&build(PostRefill::Automatic), mid::choose),
+            1,
+            "Automatic prefers the emptying Post (refill sheds Blitz)"
+        );
+        assert_eq!(
+            source_index(&build(PostRefill::Manual), mid::choose),
+            0,
+            "Manual ordering is plain index: emptying sheds nothing"
+        );
     }
 }
 

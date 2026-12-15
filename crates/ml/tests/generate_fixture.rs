@@ -129,6 +129,7 @@ fn view(
         phase,
         round,
         target_score: 75,
+        post_refill: dutch_blitz_protocol::PostRefill::Manual,
         state_version,
         started_at: started_at.map(str::to_owned),
         scores,

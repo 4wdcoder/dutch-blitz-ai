@@ -2754,6 +2754,7 @@ dependencies = [
 name = "dutch-blitz-protocol"
 version = "0.1.0"
 dependencies = [
+ "dutch-blitz-core",
  "serde",
  "serde_json",
 ]

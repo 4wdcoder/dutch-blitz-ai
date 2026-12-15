@@ -462,6 +462,19 @@ mod tests {
         }
     }
 
+    /// A Manual-mode Blitz → empty-Post fill is an ordinary `MoveToPost`
+    /// on the wire, so it encodes through the same target-post slots as a
+    /// stack onto a non-empty Post (ticket 40).
+    #[test]
+    fn blitz_fill_of_empty_post_encodes_as_move_to_post() {
+        let fill = move_to_post(ActionSource::Blitz, "p1:blue:5", 0);
+        let row = encode_candidate(&fill);
+        assert_eq!(row[CARD_PRESENT_OFFSET], 1.0);
+        assert_eq!(row[SOURCE_TYPE_OFFSET + 2], 1.0, "blitz source");
+        assert_eq!(row[TARGET_POST_OFFSET + 1], 1.0, "target post 0");
+        assert_eq!(ActionType::from(&fill), ActionType::MoveToPost);
+    }
+
     #[test]
     fn malformed_card_id_is_deterministic() {
         let weird = play(ActionSource::Blitz, "no-faces", CardColor::Blue);

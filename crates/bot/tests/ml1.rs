@@ -46,6 +46,7 @@ fn make_view(seed: u64) -> PublicGameView {
         phase: GamePhase::InProgress,
         round: (seed % 7) as u32 + 1,
         target_score: 75,
+        post_refill: dutch_blitz_protocol::PostRefill::Manual,
         state_version: seed + 1,
         started_at: None,
         scores: vec![],

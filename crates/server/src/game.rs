@@ -14,7 +14,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use dutch_blitz_core::{deal_round, GameConfig, HiddenGameState};
+use dutch_blitz_core::{deal_round, GameConfig, HiddenGameState, PostRefill};
 use dutch_blitz_protocol::{
     ActionSource, CardColor, DeckDesign, DutchPilesView, GameAction, GamePhase, PlayerScoreView,
     PlayerView, PublicCard, PublicGameView,
@@ -285,10 +285,11 @@ impl GameSlot {
     /// [`GameSlot::set_self_ref`] so background stall tasks can reach it.
     pub fn new_with_stall_grace(config: GameConfig, stall_grace: Duration) -> Self {
         let game_id = Uuid::new_v4();
-        let view = Arc::new(PublicGameView::waiting(
-            game_id.to_string(),
-            config.target_score(),
-        ));
+        // `waiting()` defaults to Manual; report this slot's configured mode
+        // from the first view on.
+        let mut waiting_view = PublicGameView::waiting(game_id.to_string(), config.target_score());
+        waiting_view.post_refill = config.post_refill();
+        let view = Arc::new(waiting_view);
         let (start_tx, _receiver) = watch::channel(StartSignal::Pending);
         let (activity_tx, _) = broadcast::channel(1024);
 
@@ -1097,7 +1098,21 @@ impl GameSlot {
                 } else {
                     let target_pile = &hidden.players[player_index].post_piles[target_idx];
                     if target_pile.is_empty() {
-                        // invalid
+                        // An empty target is only legal as a player-decision
+                        // fill: the Blitz top onto the empty pile, in Manual
+                        // mode. In Automatic mode empty piles never persist
+                        // during play, and Wood/Post sources never fill.
+                        if self.config.post_refill() == PostRefill::Manual
+                            && matches!(move_source, ActionSource::Blitz)
+                        {
+                            if let Some(top) = hidden.players[player_index].blitz.last().cloned() {
+                                if top.id == card_id {
+                                    is_valid = true;
+                                    played_card = Some(top);
+                                    move_target_index = Some(target_idx);
+                                }
+                            }
+                        }
                     } else {
                         if let Some(target_top) = target_pile.last().cloned() {
                             // accessible top from source
@@ -1178,8 +1193,12 @@ impl GameSlot {
                         let idx = *index as usize;
                         let player_state = &mut hidden.players[player_index];
                         player_state.post_piles[idx].pop();
-                        // Refill the now-empty source Post Pile from the Blitz top.
-                        if player_state.post_piles[idx].is_empty() && !player_state.blitz.is_empty()
+                        // Automatic mode only: refill a now-empty source Post
+                        // Pile from the Blitz top. In Manual mode the pile
+                        // stays empty until the player fills it.
+                        if self.config.post_refill() == PostRefill::Automatic
+                            && player_state.post_piles[idx].is_empty()
+                            && !player_state.blitz.is_empty()
                         {
                             if let Some(refill) = player_state.blitz.pop() {
                                 player_state.post_piles[idx].push(refill);
@@ -1202,7 +1221,11 @@ impl GameSlot {
             if let Some(idx) = source_post_index {
                 let player_state = &mut hidden.players[player_index];
                 player_state.post_piles[idx].pop();
-                if player_state.post_piles[idx].is_empty() && !player_state.blitz.is_empty() {
+                // Automatic mode only (see the MoveToPost refill above).
+                if self.config.post_refill() == PostRefill::Automatic
+                    && player_state.post_piles[idx].is_empty()
+                    && !player_state.blitz.is_empty()
+                {
                     if let Some(refill) = player_state.blitz.pop() {
                         player_state.post_piles[idx].push(refill);
                     }
@@ -1832,6 +1855,7 @@ fn build_view(game_id: Uuid, config: &GameConfig, state: &GameState) -> Arc<Publ
         phase: state.phase,
         round: state.round,
         target_score: config.target_score(),
+        post_refill: config.post_refill(),
         state_version: state.state_version,
         started_at: state.started_at.clone(),
         scores,
@@ -2058,7 +2082,18 @@ mod tests {
         second_name: &str,
         grace: Duration,
     ) -> (Arc<GameSlot>, Uuid, Uuid) {
-        let slot = Arc::new(GameSlot::new_with_stall_grace(config(2), grace));
+        start_two_with_config(config(2), first_name, second_name, grace).await
+    }
+
+    /// Starts a two-player game from an explicit config (used to pin the
+    /// legacy Automatic refill mode in refill-asserting tests).
+    async fn start_two_with_config(
+        game_config: GameConfig,
+        first_name: &str,
+        second_name: &str,
+        grace: Duration,
+    ) -> (Arc<GameSlot>, Uuid, Uuid) {
+        let slot = Arc::new(GameSlot::new_with_stall_grace(game_config, grace));
         slot.set_self_ref(Arc::clone(&slot));
         let first = join(&slot, first_name);
         let second = join(&slot, second_name);
@@ -2425,7 +2460,15 @@ mod tests {
 
     #[tokio::test]
     async fn play_to_dutch_from_post_reports_the_public_refill() {
-        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        // Legacy Automatic refill behaviour, pinned explicitly; Manual is
+        // the default (see `manual_post_play_leaves_pile_empty`).
+        let (slot, alice_id, _) = start_two_with_config(
+            config(2).with_post_refill(PostRefill::Automatic),
+            "Alice",
+            "Bob",
+            Duration::from_secs(60),
+        )
+        .await;
         set_hidden(&slot, alice_id, |player, dutch_piles| {
             player.post_piles = vec![
                 vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 1)],
@@ -2463,6 +2506,218 @@ mod tests {
                 "dutch_top": 1,
                 "refilled": true,
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_post_play_leaves_pile_empty_and_blitz_untouched() {
+        // Default config is Manual: emptying a Post by playing it to Dutch
+        // neither refills nor ends the round.
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, dutch_piles| {
+            player.post_piles = vec![
+                vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 1)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 8),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 9),
+            ];
+            *dutch_piles = Vec::new();
+        });
+
+        slot.apply_action(
+            alice_id,
+            "manual-play-post-1".to_owned(),
+            GameAction::PlayToDutch {
+                source: ActionSource::Post { index: 0 },
+                card_id: "p1:blue:1".to_owned(),
+                target_color: CardColor::Blue,
+            },
+        )
+        .expect("post play should succeed");
+
+        let view = slot.view();
+        let alice = view
+            .players
+            .iter()
+            .find(|player| player.player_id == alice_id.to_string())
+            .expect("alice in view");
+        assert!(alice.post_piles[0].is_empty(), "emptied pile stays empty");
+        assert_eq!(alice.blitz_count, 2, "blitz pile is untouched");
+        assert_eq!(view.phase, GamePhase::InProgress);
+        let event = last_activity(&slot);
+        assert_eq!(event.details["refilled"], serde_json::json!(false));
+    }
+
+    #[tokio::test]
+    async fn manual_post_to_post_emptying_leaves_source_empty() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, _| {
+            player.post_piles = vec![
+                vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 4)],
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 5)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 8),
+                hidden_card("p1", dutch_blitz_core::Color::Red, 9),
+            ];
+        });
+
+        slot.apply_action(
+            alice_id,
+            "manual-move-post-1".to_owned(),
+            GameAction::MoveToPost {
+                source: ActionSource::Post { index: 0 },
+                card_id: "p1:blue:4".to_owned(),
+                target_post: 1,
+            },
+        )
+        .expect("post move should succeed");
+
+        let view = slot.view();
+        let alice = view
+            .players
+            .iter()
+            .find(|player| player.player_id == alice_id.to_string())
+            .expect("alice in view");
+        assert!(alice.post_piles[0].is_empty(), "source pile stays empty");
+        assert_eq!(alice.blitz_count, 2, "blitz pile is untouched");
+        assert_eq!(
+            alice.post_piles[1].last().expect("target top").id,
+            "p1:blue:4"
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_blitz_move_fills_empty_post() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, _| {
+            player.post_piles = vec![
+                Vec::new(),
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 5)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            player.blitz = vec![
+                hidden_card("p1", dutch_blitz_core::Color::Red, 8),
+                hidden_card("p1", dutch_blitz_core::Color::Blue, 4),
+            ];
+        });
+        let version_before = slot.view().state_version;
+
+        slot.apply_action(
+            alice_id,
+            "manual-fill-1".to_owned(),
+            GameAction::MoveToPost {
+                source: ActionSource::Blitz,
+                card_id: "p1:blue:4".to_owned(),
+                target_post: 0,
+            },
+        )
+        .expect("fill should succeed");
+
+        let view = slot.view();
+        assert!(
+            view.state_version > version_before,
+            "fill advances the game"
+        );
+        let alice = view
+            .players
+            .iter()
+            .find(|player| player.player_id == alice_id.to_string())
+            .expect("alice in view");
+        assert_eq!(
+            alice.post_piles[0].last().expect("filled top").id,
+            "p1:blue:4"
+        );
+        assert_eq!(alice.blitz_count, 1);
+        assert_eq!(view.phase, GamePhase::InProgress);
+    }
+
+    #[tokio::test]
+    async fn manual_wood_and_post_moves_to_empty_post_are_noops() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, _| {
+            player.post_piles = vec![
+                Vec::new(),
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 5)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            player.blitz = vec![hidden_card("p1", dutch_blitz_core::Color::Red, 9)];
+            player.wood = vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 4)];
+            player.hand = Vec::new();
+        });
+        let version_before = slot.view().state_version;
+
+        for (action_id, action) in [
+            (
+                "manual-wood-to-empty".to_owned(),
+                GameAction::MoveToPost {
+                    source: ActionSource::Wood,
+                    card_id: "p1:blue:4".to_owned(),
+                    target_post: 0,
+                },
+            ),
+            (
+                "manual-post-to-empty".to_owned(),
+                GameAction::MoveToPost {
+                    source: ActionSource::Post { index: 1 },
+                    card_id: "p1:yellow:5".to_owned(),
+                    target_post: 0,
+                },
+            ),
+        ] {
+            slot.apply_action(alice_id, action_id, action)
+                .expect("invalid move is a silent no-op");
+            assert_eq!(
+                slot.view().state_version,
+                version_before,
+                "only a Blitz source may fill an empty Post"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_fill_with_last_blitz_card_ends_the_round() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, _| {
+            player.post_piles = vec![Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            player.blitz = vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 4)];
+        });
+
+        slot.apply_action(
+            alice_id,
+            "manual-fill-last".to_owned(),
+            GameAction::MoveToPost {
+                source: ActionSource::Blitz,
+                card_id: "p1:blue:4".to_owned(),
+                target_post: 0,
+            },
+        )
+        .expect("final fill should succeed");
+
+        let view = slot.view();
+        assert_eq!(view.phase, GamePhase::RoundOver);
+        assert_eq!(view.blitzer.as_deref(), Some(alice_id.to_string().as_str()));
+        let alice = view
+            .players
+            .iter()
+            .find(|player| player.player_id == alice_id.to_string())
+            .expect("alice in view");
+        assert_eq!(alice.blitz_count, 0);
+        assert_eq!(
+            alice.post_piles[0].last().expect("filled top").id,
+            "p1:blue:4"
         );
     }
 

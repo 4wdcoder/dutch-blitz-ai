@@ -258,8 +258,9 @@ plus 2 bots means `--players 4`).
 cargo run -p dutch-blitz-bot --bin bot-simple -- \
   --server http://127.0.0.1:8080 --name Bot1 --apm 30 --jitter-pct 50
 
-# Mid-heuristic bot: offloads Blitz cards to post piles before dealing and
-# prefers Dutch plays that empty a post pile (triggering a Blitz refill).
+# Mid-heuristic bot: fills empty post piles from Blitz and offloads Blitz
+# cards to post piles before dealing (in Automatic refill mode it also
+# prefers Dutch plays that empty a post pile, triggering a Blitz refill).
 cargo run -p dutch-blitz-bot --bin bot-mid -- \
   --server http://127.0.0.1:8080 --name Bot2 --apm 30 --jitter-pct 50
 
@@ -285,14 +286,17 @@ or after `--rounds N` completed rounds when it is set. Use the same `--rounds` v
 every bot in a game. `--rounds` defaults to 0, which means play until the game finishes.
 
 The simple policy scans accessible cards in the order Blitz top, Post Piles 0..N,
-Wood top. When no Dutch play exists it deals wood (if the hand is non-empty),
-recycles the hand (if wood remains), and only as a last resort moves a card to a
-Post Pile when that exposes a card playable to a Dutch Pile.
+Wood top. When no Dutch play exists it fills an empty Post Pile from Blitz
+(if any), deals wood (if the hand is non-empty), recycles the hand (if wood
+remains), and only as a last resort moves a card to a Post Pile when that
+exposes a card playable to a Dutch Pile.
 
 The mid policy adds blitz offloads (shedding a Blitz card onto a post pile before
-dealing) and a post-empty preference (preferring Dutch plays that empty a post
-pile to trigger a Blitz refill, and chaining plays whose exposed card is itself
-playable).
+dealing) and, in the server's Automatic refill mode, a post-empty preference
+(preferring Dutch plays that empty a post pile to trigger a Blitz refill, and
+chaining plays whose exposed card is itself playable). Under the default
+Manual refill mode — where refilling an empty Post is the player's own move —
+both bots fill empty Posts from Blitz promptly.
 
 ## Checks
 

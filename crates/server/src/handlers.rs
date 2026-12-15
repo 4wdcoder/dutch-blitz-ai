@@ -52,6 +52,7 @@ pub async fn create_game(
         validated.target_score(),
         Some(seed),
     )
+    .map(|config| config.with_post_refill(state.config().post_refill()))
     .map_err(|error| ApiError::bad_request(error.to_string()))?;
 
     let record = state
@@ -185,6 +186,7 @@ pub async fn join_lobby(
 fn create_implicit_lobby(state: &AppState) -> Result<uuid::Uuid, ApiError> {
     let seed = state.config().default_seed().unwrap_or_else(generated_seed);
     let config = GameConfig::new(state.config().players(), DEFAULT_TARGET_SCORE, Some(seed))
+        .map(|config| config.with_post_refill(state.config().post_refill()))
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
 
     let record = state

@@ -13,6 +13,7 @@ fn make_view(game_id: &str, state_version: u64) -> PublicGameView {
         phase: GamePhase::Waiting,
         round: 0,
         target_score: 75,
+        post_refill: dutch_blitz_protocol::PostRefill::Manual,
         state_version,
         started_at: None,
         scores: vec![],

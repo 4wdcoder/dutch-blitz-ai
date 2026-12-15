@@ -6,6 +6,12 @@
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Who refills emptied Post Piles from the owner's Blitz top.
+///
+/// Re-exported from `dutch-blitz-core`, which owns the single definition
+/// shared by game configuration and this wire view.
+pub use dutch_blitz_core::PostRefill;
+
 /// Request body for `POST /v1/games`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreateGameRequest {
@@ -142,6 +148,12 @@ pub struct PublicGameView {
     pub round: u32,
     /// Winning score.
     pub target_score: u32,
+    /// Who refills emptied Post Piles: the player (Manual, the default)
+    /// or the server automatically (Automatic opt-out). Clients branch
+    /// on this before playing a single-card Post, whose effect on the
+    /// Blitz pile depends on the mode.
+    #[serde(default)]
+    pub post_refill: PostRefill,
     /// Monotonic public state version.
     pub state_version: u64,
     /// Time the current round started, when applicable.
@@ -182,6 +194,7 @@ impl PublicGameView {
             phase: GamePhase::Waiting,
             round: 0,
             target_score,
+            post_refill: PostRefill::Manual,
             state_version: 0,
             started_at: None,
             scores: Vec::new(),
@@ -504,6 +517,7 @@ mod tests {
 
         let value = serde_json::to_value(&view).expect("waiting view should serialize");
         assert_eq!(value["phase"], "waiting");
+        assert_eq!(value["post_refill"], "manual");
         assert!(value["players"]
             .as_array()
             .expect("players array")

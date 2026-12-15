@@ -117,11 +117,11 @@ Only the lowest visible card of a Post Pile may later be moved to a Dutch Pile.
 
 ## Replacing Empty Post Piles
 
-Whenever you successfully play the exposed card from one of your Post Piles, you immediately reveal a replacement.
+When you successfully play the exposed card from one of your Post Piles and that pile still has cards underneath, the next card is simply exposed. When playing the card leaves the Post Pile empty, nothing happens automatically: the pile stays empty until you choose to fill it.
 
-The replacement always comes from the top of your Blitz Pile.
+To fill an empty Post Pile, move the top card of your Blitz Pile face up into it. Only a Blitz card may fill an empty Post Pile — other cards may only be placed on a Post Pile that already has a top card to build on.
 
-This rule is important because it continually exposes new Blitz cards, giving you more opportunities to eliminate your Blitz Pile before the round ends.
+Choosing when to fill is part of the game. Filling promptly exposes new Blitz cards and gives you more opportunities to eliminate your Blitz Pile before the round ends; delaying keeps your Blitz Pile intact while you play cards from your other piles, at the cost of one fewer playable Post Pile. (This server defaults to that player-decision refill; it can be configured to replace the card automatically instead.)
 
 Maintaining all three Post Piles throughout the game keeps new cards entering play and creates additional options for future moves.
 
@@ -161,11 +161,11 @@ Because every player shares these piles, another player may play the next card b
 
 ## Refilling the Post Piles
 
-Whenever you play the exposed card from one of your three Post Piles, immediately replace it with the top card from your Blitz Pile.
+When you play the exposed card from one of your three Post Piles and the pile becomes empty, you may fill it by revealing the next card from the top of your Blitz Pile and placing it face up in the now-empty Post Pile. Refilling is your decision, not an automatic replacement.
 
-For example, suppose one of your Post Piles contains a Yellow 5 that can be played to a Dutch Pile. As soon as you move that Yellow 5, reveal the next card from the top of your Blitz Pile and place it face up in the now-empty Post Pile.
+For example, suppose one of your Post Piles contains a Yellow 5 that can be played to a Dutch Pile. As soon as you move that Yellow 5, the pile is empty. Fill it whenever you choose by placing the top Blitz card there — usually right away, so the new card enters play immediately.
 
-This often creates chain reactions where several Blitz cards become playable one after another.
+Filling promptly often creates chain reactions where several Blitz cards become playable one after another.
 
 Remember that Blitz cards are never replaced once they are played. Every revealed card brings you one step closer to emptying the pile and ending the round.
 
@@ -217,6 +217,8 @@ You may move cards:
 - From the Blitz Pile to a Post Pile.
 - From the Wood Pile to a Post Pile.
 - From one Post Pile to another.
+
+An empty Post Pile may only be filled from the Blitz Pile; Wood and Post cards may only be placed on a Post Pile that already has a top card.
 
 However, every Post Pile must always follow these rules:
 - Cards are placed in descending numerical order.

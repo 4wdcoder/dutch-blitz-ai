@@ -79,12 +79,32 @@ impl TargetScore {
     }
 }
 
+/// Who refills an emptied Post Pile from the owner's Blitz top.
+///
+/// `Manual` (the default) makes refill a player decision: an emptied Post
+/// Pile stays empty until the owner fills it by moving the Blitz top onto
+/// it. `Automatic` restores the server-enforced refill the moment a Post
+/// Pile becomes empty, for legacy comparisons against games and training
+/// data recorded under those rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostRefill {
+    /// The player fills an empty Post Pile from their Blitz top when they
+    /// choose; the server never refills on its own.
+    #[default]
+    Manual,
+    /// The server refills an emptied Post Pile from the Blitz top
+    /// immediately, as part of the action that emptied it.
+    Automatic,
+}
+
 /// Validated configuration for a game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameConfig {
     player_count: PlayerCount,
     target_score: TargetScore,
     seed: Option<u64>,
+    post_refill: PostRefill,
 }
 
 impl GameConfig {
@@ -103,7 +123,18 @@ impl GameConfig {
             player_count: PlayerCount::try_from(player_count)?,
             target_score: TargetScore::try_from(target_score)?,
             seed,
+            post_refill: PostRefill::Manual,
         })
+    }
+
+    /// Returns a copy with the Post refill mode replaced.
+    ///
+    /// [`GameConfig::new`] defaults to [`PostRefill::Manual`]; opt into
+    /// [`PostRefill::Automatic`] for legacy rule comparisons.
+    #[must_use]
+    pub const fn with_post_refill(mut self, post_refill: PostRefill) -> Self {
+        self.post_refill = post_refill;
+        self
     }
 
     /// Returns the validated player count.
@@ -129,6 +160,11 @@ impl GameConfig {
     /// Returns the stored RNG seed, when one was supplied or generated.
     pub const fn seed(&self) -> Option<u64> {
         self.seed
+    }
+
+    /// Returns who refills emptied Post Piles in this game.
+    pub const fn post_refill(&self) -> PostRefill {
+        self.post_refill
     }
 }
 
@@ -162,6 +198,23 @@ mod tests {
         let config = GameConfig::new(4, 90, Some(7)).expect("valid config with seed");
 
         assert_eq!(config.redeal_threshold(), 30);
+    }
+
+    #[test]
+    fn config_defaults_to_manual_post_refill() {
+        let config = GameConfig::new(2, 75, None).expect("valid two-player config");
+
+        assert_eq!(config.post_refill(), PostRefill::Manual);
+        assert_eq!(PostRefill::default(), PostRefill::Manual);
+    }
+
+    #[test]
+    fn config_builder_opts_into_automatic_post_refill() {
+        let config = GameConfig::new(2, 75, None)
+            .expect("valid two-player config")
+            .with_post_refill(PostRefill::Automatic);
+
+        assert_eq!(config.post_refill(), PostRefill::Automatic);
     }
 
     #[test]

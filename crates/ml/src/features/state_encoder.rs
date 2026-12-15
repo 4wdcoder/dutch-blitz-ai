@@ -268,6 +268,7 @@ mod tests {
             phase: GamePhase::InProgress,
             round: 2,
             target_score: 75,
+            post_refill: dutch_blitz_protocol::PostRefill::Manual,
             state_version: 1,
             started_at: None,
             scores: vec![

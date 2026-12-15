@@ -39,7 +39,7 @@ These decisions resolve conflicts or ambiguities in `RULES.MD`. They are binding
 | Players | 2–4 players. |
 | 2-player setup | 2 players use 5 Post Piles each. 3–4 players use 3 Post Piles each. |
 | Redeal | After dealing, sum Post Piles 0, 1, and 2 plus the face-up Blitz top. If the sum is greater than 30, reshuffle and redeal that player's deck. Repeat until the sum is ≤30. For 2-player games, Post Piles 3 and 4 are ignored by this check. |
-| Post refill | A Post Pile is refilled from the owner's Blitz top **only when that Post Pile becomes empty**. If a Post Pile still has cards underneath, playing its top card simply exposes the next card; no Blitz refill occurs. |
+| Post refill | Player decision by default (**Manual**): when a Post Pile becomes empty it stays empty until the owner fills it by moving the Blitz top onto it (the only legal move onto an empty Post). **Automatic** opt-out (`--post-refill automatic`): the server refills the pile from the Blitz top immediately when it empties. If a Post Pile still has cards underneath, playing its top card simply exposes the next card in either mode. |
 | Post-to-Post moves | One card only. A descending/alternating sequence cannot be moved as a unit. |
 | Post ownership | A player may only use their own Post Piles as a source or target. Post Piles are personal. |
 | Wood dealing | A player may deal the next group of 3 cards, or the final 1–2 cards, whenever their hand is non-empty, even if a legal play exists. |
@@ -60,7 +60,7 @@ These decisions resolve conflicts or ambiguities in `RULES.MD`. They are binding
 
 1. `RULES.MD` says the Blitz Pile is 10 cards face down, but also says the top card may be played directly. The server uses 9 hidden cards plus 1 public top card, matching the official game.
 2. `RULES.MD` specifies 3 Post Piles for every player count. The server uses the official 2-player variant of 5 Post Piles.
-3. `RULES.MD` says "whenever you play the exposed card from a Post Pile, immediately replace it." The server follows the "now-empty Post Pile" example and official behavior: refill only when the source Post Pile becomes empty. This preserves valid Post sequences.
+3. `RULES.MD` says "whenever you play the exposed card from a Post Pile, immediately replace it." The server instead defaults to **Manual** refill (ticket 40): an emptied Post Pile stays empty until the owner fills it from the Blitz top, making refill timing a player decision. `--post-refill automatic` restores the immediate server refill (only when the source Post Pile becomes empty, preserving valid Post sequences) for legacy comparisons.
 4. The scoring bullet containing `-1` is a sign typo. The server uses `+1` per Dutch Pile card.
 5. "Completed Dutch Pile" is not required for scoring. Every card in every Dutch Pile scores, including an incomplete pile.
 6. The `Dutch!` pause/resume rule is not modeled. The server validates every move, so an illegal move never commits.
@@ -196,7 +196,7 @@ It increments on every committed mutation that changes public state:
 
 - player joins;
 - barrier start and deal;
-- applied actions, including automatic refills and reveals;
+- applied actions, including Post fills/refills and reveals;
 - server-forced stall rotations;
 - round transitions and scoring;
 - game finish.
@@ -360,7 +360,7 @@ Legal when:
 Effect:
 
 1. Remove the card from the source. If the card is a 1, append a new Dutch Pile of its color; otherwise append it to the first same-color pile whose top is one lower.
-2. If the source was a Post Pile and is now empty, move the top Blitz card face up into that Post Pile. If the source still has cards, do not refill; the next card is exposed.
+2. If the source was a Post Pile and is now empty, it stays empty in Manual mode (the owner may fill it later with a `move_to_post` from Blitz); in Automatic mode the server moves the top Blitz card face up into it. If the source still has cards, the next card is exposed.
 3. If the source was the Blitz Pile, the next Blitz card becomes visible.
 4. If the source was the Wood Pile, the next Wood card becomes visible.
 5. If the player's Blitz count is now 0, the round ends immediately and that player is the blitzer.
@@ -383,15 +383,15 @@ Legal when:
 - phase is `in_progress` and the player belongs to the game;
 - `card_id` matches the accessible top card of the source;
 - `target_post` is a valid index for this game's Post Pile count;
-- the target Post Pile is non-empty during active play;
+- the target Post Pile is non-empty during active play, unless the source is the Blitz Pile and the mode is Manual (a fill of an empty Post);
 - the source is not the same Post Pile as the target;
-- the card is exactly one lower than the target top;
-- the card's gender is opposite the target top's gender.
+- the card is exactly one lower than the target top (no sequence constraint for a fill onto an empty Post);
+- the card's gender is opposite the target top's gender (fills have no target top).
 
 Effect:
 
 1. Remove the card from the source and append it to the target Post Pile.
-2. If the source was a Post Pile and is now empty, refill it from the Blitz top face up. If the source still has cards, no refill.
+2. If the source was a Post Pile and is now empty, it stays empty in Manual mode; in Automatic mode the server refills it from the Blitz top face up. If the source still has cards, no refill.
 3. If the source was the Blitz Pile, reveal the next Blitz card.
 4. If the source was the Wood Pile, reveal the next Wood card.
 5. If the player's Blitz count is now 0, the round ends immediately and that player is the blitzer.
@@ -432,7 +432,7 @@ There is no player-facing `rotate_wood` action.
 
 ### 5.7 Round end
 
-A round ends immediately when any player's Blitz Pile count reaches 0 after the full effect of an action, including a Post refill. The player who caused it is the blitzer.
+A round ends immediately when any player's Blitz Pile count reaches 0 after the full effect of an action, including a Post fill (Manual) or refill (Automatic). The player who caused it is the blitzer.
 
 - All later action requests return `409 round_over` with the current view.
 - No further state mutation occurs after round end.
@@ -832,9 +832,10 @@ the game moving. The model call site is the single `model_decision` function in
 needed to drive the game from a neural network.
 
 In addition to `SimplePolicy`, a `MidPolicy` is provided (`crates/bot/src/bin/bot-mid`):
-it offloads Blitz cards to post piles before dealing and prefers Dutch plays that
-empty a post pile (triggering a Blitz refill), with chaining and post-empty
-ordering. Both policies share the same runner and lobby/start flow.
+it fills empty post piles from Blitz and offloads Blitz cards to post piles before
+dealing; in Automatic refill mode it also prefers Dutch plays that empty a post
+pile (triggering a Blitz refill). Both policies share the same runner and
+lobby/start flow.
 
 The runner repeats the start barrier and play loop round after round: when a
 round ends it re-registers for the next barrier and plays again, exiting 0 only
@@ -1021,7 +1022,7 @@ One JSON object per line. The logger runs in a separate task fed by `mpsc`; the 
 }
 ```
 
-`observation_before` and `observation_after` contain only public information. They never contain hidden hands, hidden Blitz cards, or hidden Wood cards. Automatic effects such as Post refills and Blitz reveals appear in `observation_after` because they become public.
+`observation_before` and `observation_after` contain only public information. They never contain hidden hands, hidden Blitz cards, or hidden Wood cards. Effects such as Post fills/refills and Blitz reveals appear in `observation_after` because they become public.
 
 Silently ignored rule-invalid actions are not logged. The training log therefore has no negative examples by default.
 
@@ -1157,10 +1158,10 @@ A `TestGameBuilder` in `core` provides a concise Rust API and validates card con
 - Alternating gender is required.
 - Only the top card can be moved.
 - One-card moves only; sequences cannot be moved.
-- Refill happens only when the source Post Pile empties.
+- Manual mode (default): an emptied Post Pile stays empty until its owner fills it from the Blitz top; Automatic mode refills it immediately when it empties, and only then.
 - Multi-card Post play exposes the next card without refill.
-- Refill chain can empty Blitz and end the round.
-- Target Post Pile must be non-empty and must not be the source pile.
+- A fill (or Automatic refill) chain can empty Blitz and end the round.
+- Target Post Pile must be non-empty and must not be the source pile, except a Manual-mode Blitz fill onto an empty Post.
 - Only the player's own Post Piles can be used.
 
 **Wood**
@@ -1206,7 +1207,7 @@ A `TestGameBuilder` in `core` provides a concise Rust API and validates card con
 
 - Every card ID is unique.
 - Each player owns exactly 40 cards across Post, Blitz, Wood, hand, and Dutch Piles.
-- During active play, every Post Pile is non-empty.
+- Each player always has the configured number of Post Piles; in Manual mode a pile may be empty during active play until its owner fills it from Blitz (in Automatic mode piles are refilled the moment they empty, so none persist empty).
 - Each Dutch Pile is ordered 1..10 and locks at 10; multiple piles of the same color may coexist.
 - Blitz and Wood counts never go negative.
 - Hidden cards never appear in public views, activity events, or action logs.
@@ -1249,7 +1250,7 @@ These are the remaining interpretations used by this design. They should be conf
 6. **Public view at round end:** Hidden cards are never revealed publicly, even at round end. Only the training snapshot has them.
 7. **Test client:** Print-only; it joins, starts, polls, and prints. It does not act.
 8. **Deal Wood:** Allowed anytime with hand cards, even if a play exists.
-9. **Post refill:** Only when a Post Pile becomes empty.
+9. **Post refill:** Manual by default (ticket 40) — the owner fills an empty Post Pile from Blitz when they choose; Automatic server refill on emptying is an opt-out (`--post-refill automatic`).
 10. **Stall rotation:** Server-forced; no player-facing `rotate_wood` action.
 11. **Names:** Display-only and not required to be unique.
 12. **Redeal scope:** Per player, not a shared redeal of every player's deck.

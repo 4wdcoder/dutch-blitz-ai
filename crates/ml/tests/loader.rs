@@ -66,6 +66,7 @@ fn encoded_sample(game_id: &str, state_version: u64) -> (Sample, EncodedState) {
         phase: GamePhase::InProgress,
         round: (state_version % 5) as u32,
         target_score: 75,
+        post_refill: dutch_blitz_protocol::PostRefill::Manual,
         state_version,
         started_at: None,
         scores: vec![],

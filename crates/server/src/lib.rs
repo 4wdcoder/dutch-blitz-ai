@@ -64,6 +64,30 @@ pub struct Cli {
     /// Root directory containing collector replay runs.
     #[arg(long, env = "DBZ_REPLAY_ROOT", default_value = "data/raw")]
     pub replay_root: std::path::PathBuf,
+
+    /// Who refills an emptied Post Pile from the Blitz top: the player
+    /// (`manual`, the default) or the server automatically (`automatic`,
+    /// the legacy rule opt-out).
+    #[arg(long, env = "DBZ_POST_REFILL", value_enum, default_value_t = PostRefillArg::Manual)]
+    pub post_refill: PostRefillArg,
+}
+
+/// CLI spelling of the core Post refill mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum PostRefillArg {
+    /// The player fills empty Post Piles from their Blitz top.
+    Manual,
+    /// The server refills emptied Post Piles immediately.
+    Automatic,
+}
+
+impl From<PostRefillArg> for dutch_blitz_core::PostRefill {
+    fn from(value: PostRefillArg) -> Self {
+        match value {
+            PostRefillArg::Manual => Self::Manual,
+            PostRefillArg::Automatic => Self::Automatic,
+        }
+    }
 }
 
 impl TryFrom<Cli> for ServerConfig {
@@ -78,7 +102,11 @@ impl TryFrom<Cli> for ServerConfig {
             cli.stall_grace_ms,
             cli.players,
         )
-        .map(|config| config.with_replay_root(cli.replay_root))
+        .map(|config| {
+            config
+                .with_replay_root(cli.replay_root)
+                .with_post_refill(cli.post_refill.into())
+        })
     }
 }
 

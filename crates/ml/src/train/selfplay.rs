@@ -46,7 +46,9 @@ use burn::module::{Module, ModuleVisitor, Param};
 use burn::optim::{AdamConfig, GradientsParams, ModuleOptimizer};
 use burn::tensor::{Tensor, TensorData};
 use dutch_blitz_core::GameConfig;
-use dutch_blitz_protocol::{ActionSource, GameAction, GamePhase, PublicCard, PublicGameView};
+use dutch_blitz_protocol::{
+    ActionSource, GameAction, GamePhase, PostRefill, PublicCard, PublicGameView,
+};
 use dutch_blitz_server::{GameSlot, JoinError, StartError};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -549,7 +551,8 @@ pub struct SelfPlayReport {
 
 /// Enumerate legal actions from a public view in the same order as the bot's
 /// `policy::candidates` helper: Dutch plays (Blitz, Posts, Wood), `deal_wood`,
-/// `recycle_hand`, then legal `move_to_post` moves. Keeping the order identical
+/// `recycle_hand`, Blitz → empty-Post fills (Manual mode only), then legal
+/// `move_to_post` moves onto non-empty Posts. Keeping the order identical
 /// means the artifact's candidate encoder sees the same layout at train and
 /// inference time. This function only reads public fields.
 pub fn legal_actions(you: &str, view: &PublicGameView) -> Vec<GameAction> {
@@ -589,6 +592,21 @@ pub fn legal_actions(you: &str, view: &PublicGameView) -> Vec<GameAction> {
     }
     if me.wood_count > 0 && me.hand_count == 0 {
         out.push(GameAction::RecycleHand);
+    }
+
+    // Manual-mode Post fills, mirroring `policy::candidates`.
+    if view.post_refill == PostRefill::Manual {
+        if let Some(card) = &me.blitz_top {
+            for (index, pile) in me.post_piles.iter().enumerate() {
+                if pile.is_empty() {
+                    out.push(GameAction::MoveToPost {
+                        source: ActionSource::Blitz,
+                        card_id: card.id.clone(),
+                        target_post: index as u8,
+                    });
+                }
+            }
+        }
     }
 
     let mut sources: Vec<(ActionSource, &PublicCard)> = Vec::new();
@@ -1236,7 +1254,8 @@ pub async fn train_selfplay(config: &SelfPlayConfig) -> Result<SelfPlayReport, S
 mod tests {
     use super::*;
     use dutch_blitz_protocol::{
-        DeckDesign, DutchPileView, DutchPilesView, GamePhase, PlayerScoreView, PlayerView,
+        CardColor, DeckDesign, DutchPileView, DutchPilesView, GamePhase, PlayerScoreView,
+        PlayerView, PublicCard,
     };
 
     fn view(round_score: i32, finished_piles: usize) -> PublicGameView {
@@ -1253,6 +1272,7 @@ mod tests {
             phase: GamePhase::Finished,
             round: 3,
             target_score: 100,
+            post_refill: PostRefill::Manual,
             state_version: 3,
             started_at: None,
             scores: vec![PlayerScoreView {
@@ -1387,6 +1407,52 @@ mod tests {
         view.phase = GamePhase::InProgress;
         view.players[0].hand_count = 2;
         assert_eq!(legal_actions("p0", &view), vec![GameAction::DealWood]);
+    }
+
+    #[test]
+    fn legal_actions_offer_blitz_fill_only_in_manual_mode() {
+        let mut view = view(0, 0);
+        view.phase = GamePhase::InProgress;
+        view.players[0].blitz_count = 1;
+        view.players[0].blitz_top = Some(PublicCard {
+            id: "p0:blue:5".to_owned(),
+            owner: "p0".to_owned(),
+            color: CardColor::Blue,
+            number: 5,
+        });
+        view.players[0].post_piles = vec![
+            Vec::new(),
+            vec![PublicCard {
+                id: "p0:yellow:6".to_owned(),
+                owner: "p0".to_owned(),
+                color: CardColor::Yellow,
+                number: 6,
+            }],
+            Vec::new(),
+        ];
+        let fill = GameAction::MoveToPost {
+            source: ActionSource::Blitz,
+            card_id: "p0:blue:5".to_owned(),
+            target_post: 0,
+        };
+        // Manual (the helper view's mode): fills onto both empty Posts,
+        // plus the ordinary Blitz → Post stack onto the non-empty pile.
+        let manual = legal_actions("p0", &view);
+        assert!(manual.contains(&fill));
+        assert!(manual.contains(&GameAction::MoveToPost {
+            source: ActionSource::Blitz,
+            card_id: "p0:blue:5".to_owned(),
+            target_post: 2,
+        }));
+
+        view.post_refill = PostRefill::Automatic;
+        let automatic = legal_actions("p0", &view);
+        assert!(!automatic.contains(&fill), "no fills in Automatic mode");
+        assert!(!automatic.contains(&GameAction::MoveToPost {
+            source: ActionSource::Blitz,
+            card_id: "p0:blue:5".to_owned(),
+            target_post: 2,
+        }));
     }
 
     #[test]

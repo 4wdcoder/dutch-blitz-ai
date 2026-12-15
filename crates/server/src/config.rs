@@ -2,6 +2,7 @@
 
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
+use dutch_blitz_core::PostRefill;
 use thiserror::Error;
 
 /// Errors produced while validating runtime configuration.
@@ -37,6 +38,7 @@ pub struct ServerConfig {
     stall_grace: Duration,
     players: u8,
     replay_root: PathBuf,
+    post_refill: PostRefill,
 }
 
 impl ServerConfig {
@@ -75,6 +77,7 @@ impl ServerConfig {
             stall_grace: Duration::from_millis(stall_grace_ms),
             players,
             replay_root: PathBuf::from("data/raw"),
+            post_refill: PostRefill::Manual,
         })
     }
 
@@ -117,6 +120,18 @@ impl ServerConfig {
     /// Returns the root directory containing collector replay runs.
     pub fn replay_root(&self) -> &std::path::Path {
         &self.replay_root
+    }
+
+    /// Returns a copy with the Post refill mode replaced.
+    #[must_use]
+    pub fn with_post_refill(mut self, post_refill: PostRefill) -> Self {
+        self.post_refill = post_refill;
+        self
+    }
+
+    /// Returns who refills emptied Post Piles in games this server creates.
+    pub const fn post_refill(&self) -> PostRefill {
+        self.post_refill
     }
 }
 
@@ -199,6 +214,29 @@ mod tests {
         let config = config_from_args(&[]).expect("valid default config");
 
         assert_eq!(config.replay_root(), std::path::Path::new("data/raw"));
+    }
+
+    #[test]
+    fn post_refill_defaults_to_manual() {
+        let config = config_from_args(&[]).expect("valid default config");
+
+        assert_eq!(config.post_refill(), PostRefill::Manual);
+    }
+
+    #[test]
+    fn post_refill_accepts_automatic_opt_out() {
+        let config =
+            config_from_args(&["--post-refill", "automatic"]).expect("valid automatic config");
+
+        assert_eq!(config.post_refill(), PostRefill::Automatic);
+    }
+
+    #[test]
+    fn post_refill_rejects_unknown_mode() {
+        let error = config_from_args(&["--post-refill", "sometimes"])
+            .expect_err("unknown refill mode should be rejected");
+
+        assert!(matches!(error, ConfigError::CommandLine { .. }));
     }
 
     #[test]
