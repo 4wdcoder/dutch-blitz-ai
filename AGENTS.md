@@ -2,11 +2,11 @@
 
 ### Issue tracker
 
-Issues live as local markdown files under `.scratch/<feature>/issues/`. See `docs/agents/issue-tracker.md`.
+Issues and specs are tracked as GitHub Issues (via the `gh` CLI); `.scratch/` is a frozen historical archive. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-This repo uses the default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`. See `docs/agents/triage-labels.md`.
+This repo uses GitHub labels for triage: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `ready-for-demo`, and `wontfix`. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
