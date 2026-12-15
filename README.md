@@ -36,7 +36,7 @@ Deferred: JSONL file logging, four-player load test, property/fuzz tests.
 | `crates/protocol` | JSON request/response DTOs shared by server and clients |
 | `crates/server` | Axum HTTP server, in-memory registry, runtime configuration, tracing |
 | `crates/test-client` | Print-only CLI client that joins the server-configured lobby, starts it, and polls public state |
-| `crates/bot` | Automated bot clients (`bot-simple`, `bot-mid`, `bot-template`, `bot-ml1`) for training and play-testing |
+| `crates/bot` | Automated bot clients (`bot-simple`, `bot-mid`, `bot-pointy`, `bot-ml1`) for training and play-testing |
 | `crates/ml` | Burn feature encoders, datasets, autoencoder/policy training, evaluation, and artifacts for `bot-ml1` |
 
 ## Run
@@ -264,17 +264,18 @@ cargo run -p dutch-blitz-bot --bin bot-simple -- \
 cargo run -p dutch-blitz-bot --bin bot-mid -- \
   --server http://127.0.0.1:8080 --name Bot2 --apm 30 --jitter-pct 50
 
-# Template bot: identical behaviour, but the policy is a no-op that falls back to
-# the simple policy. Replace `model_decision` in crates/bot/src/policy.rs with a
-# real inference call to drive the game from a model.
-cargo run -p dutch-blitz-bot --bin bot-template -- \
-  --server http://127.0.0.1:8080 --name Bot3 --apm 30
+# Pointy bot: the mid bot plus endgame farming — once its Blitz pile is down
+# to --pointy-threshold cards (default 5) and every opponent still has more,
+# it plays Wood/Post cards to the Dutch piles instead of shedding Blitz cards.
+cargo run -p dutch-blitz-bot --bin bot-pointy -- \
+  --server http://127.0.0.1:8080 --name Bot3 --apm 30 --pointy-threshold 5
 ```
 
 Shared flags: `--server`, `--name` (required), `--join-id`, `--poll-ms` (default
 250), `--apm` (default 30, 0 = as fast as possible), `--jitter-pct` (default 50),
 `--seed` (deterministic jitter), `--rounds` (default 0 = play until the game finishes),
-`--verbosity` (default normal).
+`--verbosity` (default normal). `bot-pointy` additionally accepts
+`--pointy-threshold <1..=9>` (default 5).
 
 In `debug` mode each step prints the current board, the chosen action, the resulting board, and a
 one-line server summary (`SERVER: applied state_version=N` / `SERVER: no-op state_version=N` / `SERVER: error <code>`, with expected lifecycle states rendered as `SERVER: round_over` and `SERVER: game_finished`). `--verbosity {quiet,normal,debug}` (default `normal`)

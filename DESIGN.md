@@ -826,16 +826,21 @@ pub trait Policy {
 `Observation` carries the acting player's id, the public view, and a
 client-computed list of candidate actions. The runner calls `policy.choose`
 once per step and falls back to the simple sequential policy when it returns
-`None`, so a model that is not yet wired in (the `NoopPolicy` default) keeps
-the game moving. The model call site is the single `model_decision` function in
-`crates/bot/src/policy.rs`; replacing its body with inference is the only change
-needed to drive the game from a neural network.
+`None`, so a policy that cannot decide keeps the game moving. The Burn-backed
+`bot-ml1` builds on the same hook: it scores the candidate actions with a
+trained model and falls back to the configured heuristic policy (`mid` by
+default) when the model cannot decide.
 
 In addition to `SimplePolicy`, a `MidPolicy` is provided (`crates/bot/src/bin/bot-mid`):
 it fills empty post piles from Blitz and offloads Blitz cards to post piles before
 dealing; in Automatic refill mode it also prefers Dutch plays that empty a post
-pile (triggering a Blitz refill). Both policies share the same runner and
-lobby/start flow.
+pile (triggering a Blitz refill). A `PointyPolicy` (`crates/bot/src/bin/bot-pointy`,
+`--pointy-threshold`, default 5) layers on `mid`: outside the endgame it plays
+exactly `mid`, but once its Blitz pile is down to the threshold and every
+opponent still has more Blitz cards, it never sheds a Blitz card — it farms
+Wood/Post Dutch plays (hunting through the Wood pile as needed) until the
+hunt runs out and the `mid` fallback resumes. All policies share the same
+runner and lobby/start flow.
 
 The runner repeats the start barrier and play loop round after round: when a
 round ends it re-registers for the next barrier and plays again, exiting 0 only

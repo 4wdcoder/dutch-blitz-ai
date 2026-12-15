@@ -2,7 +2,9 @@
 //!
 //! The simple bot joins the server-configured lobby, runs the start barrier,
 //! and plays rounds using the simple sequential policy, submitting actions and
-//! polling until the round ends. The template bot exposes a `Policy` hook.
+//! polling until the round ends. The `mid` and `pointy` bots layer their
+//! heuristics on the same `Policy` hook, and `bot-ml1` adds model scoring
+//! with a heuristic fallback.
 
 pub mod api;
 pub mod bench;

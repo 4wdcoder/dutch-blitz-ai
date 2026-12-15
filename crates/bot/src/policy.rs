@@ -160,19 +160,6 @@ pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
     out
 }
 
-/// Model decision hook. Replace this body with real inference.
-///
-/// Example:
-/// ```ignore
-/// let features = encode(obs);
-/// let action_index = model.predict(&features);
-/// return decode(action_index, &obs.candidates);
-/// ```
-pub fn model_decision(obs: &Observation) -> Option<GameAction> {
-    let _ = obs;
-    None
-}
-
 /// A policy chooses the next action (or `None` to wait/poll).
 pub trait Policy {
     /// Returns the next action to submit, if any.
@@ -548,15 +535,172 @@ pub mod mid {
 
 // #endregion
 
-// #region NoopPolicy - A no-op policy used as the default for the template bot.
+// #region PointyPolicy - Endgame point-farming variant of mid (bot-pointy ticket 01).
 
-/// A no-op policy used as the default for the template bot.
-#[derive(Debug, Clone, Copy)]
-pub struct NoopPolicy;
+/// Error produced when a [`PointyPolicy`] threshold is outside `1..=9`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PointyThresholdError {
+    /// The threshold was zero or greater than nine.
+    #[error("pointy threshold must be between 1 and 9; got {value}")]
+    Invalid {
+        /// The rejected threshold value.
+        value: u8,
+    },
+}
 
-impl Policy for NoopPolicy {
+/// Endgame point-farming variant of [`MidPolicy`]: identical to `mid`
+/// outside the endgame (see [`pointy::is_endgame`]), and inside it never
+/// sheds a Blitz card — Wood/Post Dutch plays first, then hunting through
+/// the Wood pile, then the unchanged `mid` fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointyPolicy {
+    /// Endgame Blitz-count threshold, validated to `1..=9` by [`Self::try_new`].
+    threshold: u8,
+}
+
+impl PointyPolicy {
+    /// Creates a policy with the given endgame threshold.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PointyThresholdError`] when `threshold` is outside `1..=9`;
+    /// out-of-range values are rejected, never clamped.
+    pub fn try_new(threshold: u8) -> Result<Self, PointyThresholdError> {
+        if (pointy::MIN_THRESHOLD..=pointy::MAX_THRESHOLD).contains(&threshold) {
+            Ok(Self { threshold })
+        } else {
+            Err(PointyThresholdError::Invalid { value: threshold })
+        }
+    }
+
+    /// Returns the endgame Blitz-count threshold this policy was built with.
+    #[must_use]
+    pub const fn threshold(&self) -> u8 {
+        self.threshold
+    }
+}
+
+impl Default for PointyPolicy {
+    fn default() -> Self {
+        Self {
+            threshold: pointy::DEFAULT_THRESHOLD,
+        }
+    }
+}
+
+impl Policy for PointyPolicy {
     fn choose(&mut self, obs: &Observation) -> Option<GameAction> {
-        model_decision(obs)
+        pointy::choose(obs, self.threshold)
+    }
+}
+
+/// Pointy policy module: `mid` plus endgame point farming.
+pub mod pointy {
+    use super::*;
+
+    /// Default endgame threshold: farm once at most this many Blitz cards remain.
+    pub const DEFAULT_THRESHOLD: u8 = 5;
+    /// Smallest accepted threshold.
+    pub const MIN_THRESHOLD: u8 = 1;
+    /// Largest accepted threshold.
+    pub const MAX_THRESHOLD: u8 = 9;
+
+    /// Is the acting player in the pointy endgame for `threshold`?
+    ///
+    /// All of: the acting player is found, `1 <= blitz_count <= threshold`,
+    /// and there is at least one opponent with **every** opponent's
+    /// `blitz_count` strictly greater. A tie for lowest (or any opponent
+    /// at/below) is not endgame, so plain `mid` resumes.
+    pub fn is_endgame(view: &PublicGameView, you: &str, threshold: u8) -> bool {
+        let Some(me) = view.players.iter().find(|p| p.player_id == you) else {
+            return false;
+        };
+        if me.blitz_count == 0 || me.blitz_count > usize::from(threshold) {
+            return false;
+        }
+        // Single pass over the opponents (at most three in a real game):
+        // `None` (solo view) is not endgame — `all` alone would be
+        // vacuously true — and the check short-circuits at the first
+        // opponent not strictly above me.
+        let mut opponents = view.players.iter().filter(|p| p.player_id != you);
+        match opponents.next() {
+            Some(first) => {
+                first.blitz_count > me.blitz_count
+                    && opponents.all(|p| p.blitz_count > me.blitz_count)
+            }
+            None => false,
+        }
+    }
+
+    /// Chooses the next action for the pointy bot.
+    ///
+    /// Outside the endgame this is exactly [`super::mid::choose`]. Inside
+    /// it, Blitz cards are never shed, in this order:
+    ///
+    /// 1. Wood → Dutch, if the Wood top is Dutch-playable.
+    /// 2. Post → Dutch by index. In Manual refill mode any pile length
+    ///    farms (emptying leaves the pile empty, Blitz untouched); in
+    ///    Automatic mode single-card piles are excluded, because playing
+    ///    one triggers a Blitz refill. Filling an empty Post from Blitz
+    ///    is itself shedding and is reached only via the fallback.
+    /// 3. Hunt: `DealWood` if the hand is non-empty, else `RecycleHand`
+    ///    if the Wood pile is non-empty. Returning `Some` here (rather
+    ///    than `None`) matters: the runner's simple-policy fallback on
+    ///    `None` would shed Blitz instead.
+    /// 4. Fallback: [`super::mid::choose`] unchanged.
+    ///
+    /// `threshold` must be in `1..=9` ([`PointyPolicy::try_new`] enforces
+    /// this for the binary path).
+    pub fn choose(obs: &Observation, threshold: u8) -> Option<GameAction> {
+        debug_assert!(
+            (MIN_THRESHOLD..=MAX_THRESHOLD).contains(&threshold),
+            "pointy threshold must be within 1..=9; use PointyPolicy::try_new"
+        );
+        let view = &obs.view;
+        if view.phase != GamePhase::InProgress {
+            return None;
+        }
+        if !is_endgame(view, &obs.you, threshold) {
+            return mid::choose(obs);
+        }
+        let me = view.players.iter().find(|p| p.player_id == obs.you)?;
+        let dutch = &view.dutch_piles;
+
+        // 1. Farm the Wood top before anything that sheds Blitz.
+        if let Some(card) = &me.wood_top {
+            if let Some(action) = mid::dutch_play(card, &ActionSource::Wood, dutch) {
+                return Some(action);
+            }
+        }
+
+        // 2. Farm Post tops by index (mode-aware; see above). The buried
+        //    cards under the tops are never consulted.
+        for (i, pile) in me.post_piles.iter().enumerate() {
+            if pile.is_empty() {
+                continue;
+            }
+            if view.post_refill == PostRefill::Automatic && pile.len() == 1 {
+                continue;
+            }
+            if let Some(card) = pile.last() {
+                let source = ActionSource::Post { index: i as u8 };
+                if let Some(action) = mid::dutch_play(card, &source, dutch) {
+                    return Some(action);
+                }
+            }
+        }
+
+        // 3. Hunt through the Wood pile for a farmed card.
+        if me.hand_count > 0 {
+            return Some(GameAction::DealWood);
+        }
+        if me.wood_count > 0 {
+            return Some(GameAction::RecycleHand);
+        }
+
+        // 4. Nothing to farm and nowhere to hunt: plain mid, shedding and
+        //    all (fills, offloads, emptying plays) in mid's order.
+        mid::choose(obs)
     }
 }
 
@@ -1051,19 +1195,6 @@ mod tests {
     }
 
     #[test]
-    fn noop_policy_returns_none_by_default() {
-        let view = base_view();
-        let cands = candidates("p1", &view);
-        let obs = Observation {
-            you: "p1".to_string(),
-            view,
-            candidates: cands,
-        };
-        let mut policy = NoopPolicy;
-        assert!(policy.choose(&obs).is_none());
-    }
-
-    #[test]
     fn candidates_empty_outside_in_progress() {
         let mut view = base_view();
         view.phase = GamePhase::Waiting;
@@ -1480,6 +1611,343 @@ mod tests {
             source_index(&build(PostRefill::Manual), mid::choose),
             0,
             "Manual ordering is plain index: emptying sheds nothing"
+        );
+    }
+
+    fn opponent_with(id: &str, blitz_count: usize) -> PlayerView {
+        PlayerView {
+            player_id: id.to_string(),
+            name: id.to_string(),
+            seat: 1,
+            deck_design: DeckDesign::Carriage,
+            post_piles: vec![vec![]; 3],
+            blitz_count,
+            blitz_top: None,
+            wood_count: 0,
+            wood_top: None,
+            hand_count: 0,
+        }
+    }
+
+    /// Farm scene: my Blitz top (blue 2), Wood top (red 1) and single-card
+    /// Post top (yellow 3) are all Dutch-playable; I have 3 Blitz cards and
+    /// both opponents are strictly above me.
+    fn farm_view(post_refill: PostRefill) -> PublicGameView {
+        let mut view = base_view();
+        view.post_refill = post_refill;
+        view.dutch_piles.blue = vec![dutch_pile(Some(1))];
+        view.dutch_piles.yellow = vec![dutch_pile(Some(2))];
+        view.players = vec![
+            player_with(
+                Some(card("p1:blue:2", CardColor::Blue, 2)),
+                3,
+                Some(card("p1:red:1", CardColor::Red, 1)),
+                4,
+                0,
+                vec![vec![card("p1:yellow:3", CardColor::Yellow, 3)]],
+            ),
+            opponent_with("p2", 5),
+            opponent_with("p3", 7),
+        ];
+        view
+    }
+
+    #[test]
+    fn pointy_is_mid_above_threshold() {
+        let mut view = farm_view(PostRefill::Manual);
+        view.players[0].blitz_count = 6;
+        let obs = obs_for(view);
+        assert_eq!(pointy::choose(&obs, 5), mid::choose(&obs));
+        assert!(matches!(
+            pointy::choose(&obs, 5),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Blitz,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn pointy_endgame_active_at_threshold() {
+        let view = farm_view(PostRefill::Manual);
+        assert!(pointy::is_endgame(&view, "p1", 3), "blitz_count == N farms");
+        assert!(
+            !pointy::is_endgame(&view, "p1", 2),
+            "blitz_count == N + 1 does not"
+        );
+        let obs = obs_for(view);
+        assert!(matches!(
+            pointy::choose(&obs, 3),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Wood,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn pointy_tie_or_lower_opponent_reverts_to_mid() {
+        for opponent_count in [3usize, 2] {
+            let mut view = farm_view(PostRefill::Manual);
+            view.players[1].blitz_count = opponent_count;
+            assert!(!pointy::is_endgame(&view, "p1", 5));
+            let obs = obs_for(view);
+            assert_eq!(
+                pointy::choose(&obs, 5),
+                mid::choose(&obs),
+                "opponent at {opponent_count} turns pointy mode off"
+            );
+        }
+        // The tied opponent need not be the first one checked: with the
+        // first opponent strictly above, a later tie still fails `all`.
+        let mut view = farm_view(PostRefill::Manual);
+        view.players[2].blitz_count = 3;
+        assert!(!pointy::is_endgame(&view, "p1", 5));
+        let obs = obs_for(view);
+        assert_eq!(pointy::choose(&obs, 5), mid::choose(&obs));
+    }
+
+    #[test]
+    fn pointy_single_player_falls_back_to_mid() {
+        let mut view = farm_view(PostRefill::Manual);
+        view.players.truncate(1);
+        assert!(!pointy::is_endgame(&view, "p1", 5));
+        let obs = obs_for(view);
+        assert_eq!(pointy::choose(&obs, 5), mid::choose(&obs));
+    }
+
+    #[test]
+    fn pointy_farms_wood_before_blitz_and_single_post() {
+        let obs = obs_for(farm_view(PostRefill::Manual));
+        assert_eq!(
+            pointy::choose(&obs, 5),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Wood,
+                card_id: "p1:red:1".to_string(),
+                target_color: CardColor::Red,
+            })
+        );
+    }
+
+    #[test]
+    fn pointy_manual_single_card_post_farms_before_blitz() {
+        let mut view = farm_view(PostRefill::Manual);
+        view.players[0].wood_top = None;
+        view.players[0].wood_count = 0;
+        let obs = obs_for(view);
+        assert_eq!(
+            pointy::choose(&obs, 5),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Post { index: 0 },
+                card_id: "p1:yellow:3".to_string(),
+                target_color: CardColor::Yellow,
+            })
+        );
+    }
+
+    #[test]
+    fn pointy_automatic_post_farm_excludes_single_card() {
+        let mut view = base_view(); // Automatic (pinned by base_view)
+        view.dutch_piles.blue = vec![dutch_pile(Some(1))];
+        view.dutch_piles.green = vec![dutch_pile(Some(1))];
+        view.dutch_piles.yellow = vec![dutch_pile(Some(2))];
+        view.players = vec![
+            player_with(
+                Some(card("p1:green:2", CardColor::Green, 2)),
+                3,
+                None,
+                0,
+                0,
+                vec![
+                    vec![card("p1:yellow:3", CardColor::Yellow, 3)],
+                    vec![
+                        card("p1:green:4", CardColor::Green, 4),
+                        card("p1:blue:2", CardColor::Blue, 2),
+                    ],
+                ],
+            ),
+            opponent_with("p2", 5),
+        ];
+        let obs = obs_for(view);
+        assert!(
+            pointy::is_endgame(&obs.view, "p1", 5),
+            "scene is in the endgame under Automatic too"
+        );
+        assert_eq!(
+            pointy::choose(&obs, 5),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Post { index: 1 },
+                card_id: "p1:blue:2".to_string(),
+                target_color: CardColor::Blue,
+            }),
+            "Automatic farm skips the single-card Post (refill would shed) for the length>1 Post"
+        );
+    }
+
+    #[test]
+    fn pointy_hunts_before_shedding() {
+        let build = |hand_count: usize| {
+            let mut view = base_view();
+            view.post_refill = PostRefill::Manual;
+            view.dutch_piles.blue = vec![dutch_pile(Some(1))];
+            view.players = vec![
+                player_with(
+                    Some(card("p1:blue:2", CardColor::Blue, 2)),
+                    3,
+                    Some(card("p1:red:9", CardColor::Red, 9)),
+                    5,
+                    hand_count,
+                    vec![vec![], vec![card("p1:yellow:9", CardColor::Yellow, 9)]],
+                ),
+                opponent_with("p2", 5),
+            ];
+            obs_for(view)
+        };
+        assert_eq!(
+            pointy::choose(&build(3), 5),
+            Some(GameAction::DealWood),
+            "hunt deals before any Blitz-shedding fill/offload/play"
+        );
+        assert_eq!(
+            pointy::choose(&build(0), 5),
+            Some(GameAction::RecycleHand),
+            "hunt recycles before shedding when the hand is empty"
+        );
+    }
+
+    #[test]
+    fn pointy_falls_back_to_mid_when_hunt_exhausted() {
+        // Manual: no farmable card, no hunt available -> mid plays Blitz.
+        let mut view = farm_view(PostRefill::Manual);
+        view.players[0].wood_top = None;
+        view.players[0].wood_count = 0;
+        view.players[0].post_piles = vec![vec![card("p1:yellow:9", CardColor::Yellow, 9)]];
+        let obs = obs_for(view.clone());
+        assert_eq!(pointy::choose(&obs, 5), mid::choose(&obs));
+        assert!(matches!(
+            pointy::choose(&obs, 5),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Blitz,
+                ..
+            })
+        ));
+
+        // Automatic: the lone single-card Post play is reached only via
+        // the mid fallback (the farm step excludes it).
+        let mut view = base_view();
+        view.dutch_piles.blue = vec![dutch_pile(Some(1))];
+        view.dutch_piles.yellow = vec![dutch_pile(Some(2))];
+        view.players = vec![
+            player_with(
+                Some(card("p1:blue:9", CardColor::Blue, 9)),
+                3,
+                None,
+                0,
+                0,
+                vec![vec![card("p1:yellow:3", CardColor::Yellow, 3)]],
+            ),
+            opponent_with("p2", 5),
+        ];
+        let obs = obs_for(view);
+        assert_eq!(
+            pointy::choose(&obs, 5),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Post { index: 0 },
+                card_id: "p1:yellow:3".to_string(),
+                target_color: CardColor::Yellow,
+            })
+        );
+    }
+
+    #[test]
+    fn pointy_threshold_parameter_moves_gate() {
+        let mut view = farm_view(PostRefill::Manual);
+        view.players[0].blitz_count = 2;
+        let obs = obs_for(view);
+        assert_eq!(
+            pointy::choose(&obs, 1),
+            mid::choose(&obs),
+            "blitz_count 2 is above N = 1: plain mid"
+        );
+        // blitz_count 2 is within N = 5: farm the Wood top.
+        assert!(matches!(
+            pointy::choose(&obs, 5),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Wood,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn pointy_farm_action_invariant_to_buried_cards() {
+        let build = |buried0: PublicCard, buried1: PublicCard| {
+            let mut view = base_view();
+            view.post_refill = PostRefill::Manual;
+            view.dutch_piles.blue = vec![dutch_pile(Some(1))];
+            view.dutch_piles.yellow = vec![dutch_pile(Some(2))];
+            let top0 = card("p1:blue:2", CardColor::Blue, 2);
+            let top1 = card("p1:yellow:3", CardColor::Yellow, 3);
+            view.players = vec![
+                player_with(
+                    None,
+                    3,
+                    None,
+                    0,
+                    0,
+                    vec![vec![buried0, top0], vec![buried1, top1]],
+                ),
+                opponent_with("p2", 5),
+            ];
+            obs_for(view)
+        };
+        let top0 = card("p1:blue:2", CardColor::Blue, 2);
+        let top1 = card("p1:yellow:3", CardColor::Yellow, 3);
+        // One buried card is Dutch-playable in each view, flipped between
+        // views; farming by index must not notice.
+        let a = build(
+            buried_for(&top0, CardColor::Green),
+            buried_for(&top1, CardColor::Yellow),
+        );
+        let b = build(
+            buried_for(&top0, CardColor::Yellow),
+            buried_for(&top1, CardColor::Green),
+        );
+        assert_eq!(pointy::choose(&a, 5), pointy::choose(&b, 5));
+        assert_eq!(
+            pointy::choose(&a, 5),
+            Some(GameAction::PlayToDutch {
+                source: ActionSource::Post { index: 0 },
+                card_id: "p1:blue:2".to_string(),
+                target_color: CardColor::Blue,
+            })
+        );
+    }
+
+    #[test]
+    fn pointy_policy_validates_threshold_and_delegates() {
+        assert_eq!(
+            PointyPolicy::try_new(0),
+            Err(PointyThresholdError::Invalid { value: 0 })
+        );
+        assert_eq!(
+            PointyPolicy::try_new(10),
+            Err(PointyThresholdError::Invalid { value: 10 })
+        );
+        assert_eq!(PointyPolicy::try_new(1).expect("1 is valid").threshold(), 1);
+        assert_eq!(PointyPolicy::try_new(9).expect("9 is valid").threshold(), 9);
+        assert_eq!(
+            PointyPolicy::default().threshold(),
+            pointy::DEFAULT_THRESHOLD
+        );
+        assert_eq!(pointy::DEFAULT_THRESHOLD, 5);
+
+        let obs = obs_for(farm_view(PostRefill::Manual));
+        let mut policy = PointyPolicy::try_new(5).expect("5 is valid");
+        assert_eq!(
+            policy.choose(&obs),
+            pointy::choose(&obs, 5),
+            "PointyPolicy delegates to pointy::choose"
         );
     }
 }
