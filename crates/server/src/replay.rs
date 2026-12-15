@@ -766,10 +766,6 @@ fn parse_game_file_with_limit(
     })?;
 
     let records = parse_records(&text)?;
-    let terminal_blitzer = records.iter().rev().find_map(|record| match record {
-        ReplayRecord::GameEnd(end) => end.blitzer.clone(),
-        _ => None,
-    });
 
     let mut snapshot: Option<Arc<PublicGameView>> = None;
     let mut last_view: Option<Arc<PublicGameView>> = None;
@@ -841,13 +837,15 @@ fn parse_game_file_with_limit(
 
                 if after.phase == GamePhase::RoundOver {
                     let seq = frame_seq(&frames);
-                    // The terminal record is authoritative; the after-view is
-                    // a best-effort hint, and the acting player is only a
-                    // fallback for collectors that record neither.
-                    let blitzer = terminal_blitzer
-                        .clone()
-                        .or_else(|| after.blitzer.clone())
-                        .unwrap_or_else(|| transition.player_id.clone());
+                    // The frame's public view is the sole authority for the
+                    // blitzer: details mirror `after.blitzer` exactly (a
+                    // blitz names the player, a stall records null). The
+                    // terminal `game_end` record's blitzer must NOT be
+                    // substituted here — it belongs to the final round only,
+                    // and the acting player is not necessarily a blitzer.
+                    // Under-recorded final rounds still surface their
+                    // blitzer on the `game_ended` frame's view.
+                    let blitzer = after.blitzer.clone();
                     let event = ActivityEvent {
                         seq,
                         ts: rfc3339_now(),
@@ -2088,6 +2086,7 @@ mod tests {
         assert_eq!(round_end.event.kind, "round_ended");
         assert_eq!(round_end.event.summary, "Round ended");
         assert_eq!(round_end.event.details["blitzer"], "p2");
+        assert_eq!(round_end.view.blitzer.as_deref(), Some("p2"));
         assert_eq!(round_end.state_version, 8);
         assert_eq!(
             round_end.view.phase,
@@ -2110,6 +2109,8 @@ mod tests {
         assert_eq!(last.event.kind, "game_ended");
         assert_eq!(last.event.details["winners"], json!(["Twin"]));
         assert_eq!(last.view.phase, dutch_blitz_protocol::GamePhase::Finished);
+        assert_eq!(last.view.winners, vec!["p2".to_owned()]);
+        assert_eq!(last.view.blitzer.as_deref(), Some("p2"));
     }
 
     #[test]
@@ -2146,7 +2147,7 @@ mod tests {
     }
 
     #[test]
-    fn round_ended_prefers_the_terminal_blitzer() {
+    fn round_ended_ignores_terminal_blitzer_when_view_has_none() {
         let root = TempRoot::new();
         let mut round_over = transition(true, "round_over", 2, 4);
         round_over["observation_after"]["blitzer"] = Value::Null;
@@ -2154,10 +2155,11 @@ mod tests {
 
         let data = parse_game_file(path).expect("replay should parse");
 
-        let round_end = data.frames[1].event.details["blitzer"]
-            .as_str()
-            .expect("terminal blitzer");
-        assert_eq!(round_end, "p2");
+        // The synthesized round_ended details mirror the frame view exactly:
+        // a round whose recorded view has no blitzer (e.g. a stall) carries
+        // null details even when the terminal record names a blitzer.
+        assert_eq!(data.frames[1].view.blitzer, None);
+        assert_eq!(data.frames[1].event.details["blitzer"], Value::Null);
         assert_eq!(
             data.frames
                 .last()
@@ -2170,7 +2172,7 @@ mod tests {
     }
 
     #[test]
-    fn round_ended_prefers_the_terminal_blitzer_when_values_conflict() {
+    fn round_ended_details_match_view_when_values_conflict() {
         let root = TempRoot::new();
         let mut round_over = transition(true, "round_over", 2, 4);
         round_over["observation_after"]["blitzer"] = json!("p1");
@@ -2178,11 +2180,11 @@ mod tests {
 
         let data = parse_game_file(path).expect("replay should parse");
 
-        assert_eq!(data.frames[1].event.details["blitzer"], "p2");
+        assert_eq!(data.frames[1].event.details["blitzer"], "p1");
     }
 
     #[test]
-    fn round_ended_falls_back_to_the_actor_without_a_terminal_blitzer() {
+    fn round_ended_has_null_blitzer_without_view_or_terminal_record() {
         let root = TempRoot::new();
         let mut round_over = transition(true, "round_over", 2, 4);
         round_over["observation_after"]["blitzer"] = Value::Null;
@@ -2192,7 +2194,10 @@ mod tests {
 
         let data = parse_game_file(path).expect("replay should parse");
 
-        assert_eq!(data.frames[1].event.details["blitzer"], "p2");
+        // No actor fallback: the acting player (p2) must not be reported as
+        // the blitzer of a round whose view records none.
+        assert_eq!(data.frames[1].view.blitzer, None);
+        assert_eq!(data.frames[1].event.details["blitzer"], Value::Null);
     }
 
     #[test]

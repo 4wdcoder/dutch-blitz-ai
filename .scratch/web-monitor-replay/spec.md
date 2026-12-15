@@ -120,7 +120,7 @@ pub fn describe_action(
 
 ## Pages
 
-- Header: game or run identifier, round, phase, per-player scores.
+- Header: game or run identifier, round, phase, per-player scores. _(Superseded by ticket 09: the header is now the static "Dutch Blitz Game Monitor" title; the SSE "updates the header" line above is likewise stale.)_
 - Body: scrolling activity list, newest at the bottom, auto-scroll in live mode.
 - Status: connecting/connected/disconnected/replay complete.
 - Replay controls: play/pause, speed 0.5×/1×/2×, restart. Hidden in live mode.

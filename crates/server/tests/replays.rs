@@ -281,6 +281,7 @@ async fn fixture_frames_cover_every_mapping() {
     );
     assert_eq!(data.frames[1].state_version, 2);
     assert_eq!(data.frames[3].event.details["blitzer"], "p2");
+    assert_eq!(data.frames[3].view.blitzer.as_deref(), Some("p2"));
     assert_eq!(data.frames[3].state_version, 3);
     let game_end = data.game_end.expect("game end");
     assert_eq!(game_end.details["winners"], serde_json::json!(["Twin"]));

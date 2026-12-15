@@ -1,5 +1,6 @@
 body { font-family: system-ui, sans-serif; margin: 0; padding: 1rem; }
-#header { font-weight: bold; margin-bottom: 1rem; }
+#header { font-weight: bold; margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
+.back-link { font-weight: normal; font-size: 0.9rem; }
 #status { margin-bottom: 1rem; }
 #layout { display: flex; gap: 1rem; align-items: flex-start; }
 #scorecard { flex: 1; min-width: 12rem; border: 1px solid #ddd; padding: 0.5rem; border-radius: 0.5rem; max-height: 80vh; overflow-y: auto; }
@@ -29,7 +30,8 @@ body { font-family: system-ui, sans-serif; margin: 0; padding: 1rem; }
 
 .scorecard-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 .scorecard-table th, .scorecard-table td { border: 1px solid #eee; padding: 0.2rem; text-align: center; }
-.current-round { margin-top: 0.5rem; font-size: 0.85rem; }
+.scorecard-winner { background: #bbf7d0; color: #14532d; font-weight: bold; }
+.player-panel hr.pile-rule { border: none; border-top: 1px solid #ddd; margin: 0.5rem 0; }
 #scorecard, #dutch-piles, .player-panel, #activity-panel {
   background: #fafafa;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);

@@ -912,7 +912,7 @@ Replay mapping (materialized in `spawn_blocking`, 128 MiB file cap; unknown reco
 - `state_version` is `observation_after.state_version` for accepted frames and
   `observation_before.state_version` for rejected frames.
 - Timestamps are synthetic emission time; collector records have no per-action timestamps.
-- Every frame stores the public view it leaves behind, used for the header and for resume.
+- Every frame stores the public view it leaves behind, used for rendering and for resume.
 
 Pacing and resume:
 
@@ -932,7 +932,9 @@ its mode from `location.pathname`. `/monitor` and `/monitor/` list active games 
 
 The page is a graphical board built only from public data:
 
-- Header: game or run identifier, round, phase, per-player scores.
+- Header: the static title "Dutch Blitz Game Monitor" (game, round, phase, and scores are shown
+  in the scorecard, player panels, and status line instead). The scorecard highlights each
+  completed round's blitzer cell and, once the game is Finished, the overall winner's Total cell.
 - Body: graphical board (shared Dutch piles, per-player panels with post piles, blitz count and
   top, wood count and top, hand count), plus a scrolling activity list (newest at bottom,
   auto-scroll in live mode).

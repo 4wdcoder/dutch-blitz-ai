@@ -186,6 +186,7 @@ async fn pages_have_required_dom_hooks() {
         let text = String::from_utf8(body).unwrap();
         for id in [
             "header",
+            "header-title",
             "status",
             "activity-list",
             "controls",
@@ -347,6 +348,160 @@ async fn viewer_assets_have_graphical_hooks_and_no_leaks() {
         "viewer assets leaked a card id"
     );
     assert!(!contains_uuid(&combined), "viewer assets leaked a UUID");
+}
+
+#[test]
+fn viewer_header_and_scorecard_winner_highlights() {
+    use dutch_blitz_server::web::{APP_CSS, VIEWER_HTML, VIEWER_JS};
+
+    // Ticket 09: the header and title read exactly "Dutch Blitz Game Monitor".
+    assert!(
+        VIEWER_HTML.contains("<title>Dutch Blitz Game Monitor</title>"),
+        "viewer.html title must be exactly Dutch Blitz Game Monitor"
+    );
+    assert!(
+        VIEWER_HTML.contains("<span id=\"header-title\">Dutch Blitz Game Monitor</span>"),
+        "viewer.html header title span must read exactly Dutch Blitz Game Monitor"
+    );
+    assert!(
+        VIEWER_HTML.contains("<header id=\"header\">"),
+        "viewer.html header element missing"
+    );
+    assert!(
+        VIEWER_HTML.contains("<a href=\"/monitor/\" class=\"back-link\">Back</a>"),
+        "viewer.html header must contain the Back link to /monitor/"
+    );
+    assert!(
+        !VIEWER_HTML.contains("Dutch Blitz Viewer"),
+        "viewer.html still has the old title"
+    );
+
+    // The old header render path (game id / round / phase / scores) is gone.
+    assert!(
+        !VIEWER_JS.contains("updateHeader"),
+        "viewer.js still renders the dynamic header"
+    );
+    assert!(
+        !VIEWER_JS.contains("view.game_id"),
+        "viewer.js header still renders game_id"
+    );
+    assert!(
+        !VIEWER_JS.contains("\" Round \""),
+        "viewer.js header still renders the round"
+    );
+
+    // Round winners: the blitzer is captured into the completed-round entry
+    // (`{scores, blitzer}` — no parallel map, no details fallback) when a
+    // round completes (blitz, stall, or the final game-ending round) and
+    // applied as the scorecard-winner class to the blitzer's cell only.
+    // Full expressions, not bare tokens, pin the gating logic.
+    for token in [
+        "scorecard-winner",
+        "view.blitzer",
+        "kind === \"round_ended\"",
+        "kind === \"round_stalled\"",
+        "kind === \"game_ended\"",
+        "blitzer === s.player_id",
+        "scores: view.scores.map",
+        "blitzer: blitzer",
+        "data.view.phase === \"round_over\" || data.view.phase === \"finished\"",
+    ] {
+        assert!(VIEWER_JS.contains(token), "viewer.js missing {token}");
+    }
+    assert!(
+        !VIEWER_JS.contains("roundBlitzer"),
+        "viewer.js still uses the parallel roundBlitzer map"
+    );
+    assert!(
+        !VIEWER_JS.contains("details.blitzer"),
+        "viewer.js still reads the blitzer from event details"
+    );
+
+    // Totals winners: highlighted only once the game is Finished, for every
+    // player_id in view.winners (all tied winners).
+    for token in [
+        "view.phase === \"finished\"",
+        "view.winners.indexOf(s.player_id) !== -1",
+    ] {
+        assert!(VIEWER_JS.contains(token), "viewer.js missing {token}");
+    }
+
+    // The highlight is a dedicated CSS class (no inline styles), green-ish
+    // with readable dark text, shared by round and totals cells.
+    assert!(
+        APP_CSS.contains(".scorecard-winner { background:"),
+        "app.css missing .scorecard-winner background"
+    );
+
+    // Pre-acceptance addendum: connected state moves into the header title
+    // span (status line cleared); other statuses keep the plain title.
+    for token in [
+        "var TITLE = \"Dutch Blitz Game Monitor\";",
+        "var isConnected = text === \"connected\";",
+        "isConnected ? TITLE + \" (Connected)\" : TITLE",
+        "statusEl.textContent = isConnected ? \"\" : text",
+        "getElementById(\"header-title\")",
+    ] {
+        assert!(VIEWER_JS.contains(token), "viewer.js missing {token}");
+    }
+
+    // The scorecard bottom summary (current-round div) is gone, element
+    // creation and CSS alike.
+    assert!(
+        !VIEWER_JS.contains("current-round"),
+        "viewer.js still renders the current-round summary"
+    );
+    assert!(
+        !APP_CSS.contains(".current-round"),
+        "app.css still styles the current-round summary"
+    );
+
+    // Player panels: an <hr class="pile-rule"> immediately before each
+    // section label (Post, Blitz, Wood + Hand) — three insertion sites in
+    // the shared panel builder used by joined and placeholder panels.
+    assert_eq!(
+        VIEWER_JS.matches("appendChild(pileRule())").count(),
+        3,
+        "viewer.js must insert a pile rule before each section label"
+    );
+    for token in ["createElement(\"hr\")", "\"pile-rule\""] {
+        assert!(VIEWER_JS.contains(token), "viewer.js missing {token}");
+    }
+    assert!(
+        APP_CSS.contains(".player-panel hr.pile-rule"),
+        "app.css missing .player-panel hr.pile-rule"
+    );
+    // The panel builder guards the score lookup for null placeholder ids.
+    assert!(
+        VIEWER_JS.contains("p && p.player_id != null ? findScore(view, p.player_id) : null"),
+        "viewer.js missing the explicit placeholder score guard"
+    );
+
+    // Waiting placeholders: the "waiting" phase only (serde snake_case
+    // name from GamePhase) pads panels to four; "ready" never pads — its
+    // roster is full at the configured count. The required count is not
+    // in PublicGameView, so 4 is the documented standard.
+    for token in [
+        "view.phase === \"waiting\"",
+        "for (var i = view.players.length; i < 4; i++)",
+        "Array.isArray(joined.post_piles) && joined.post_piles.length > 0",
+        "pileCount = joined.post_piles.length",
+        "buildPlayerPanel(view, {",
+        "Waiting…",
+    ] {
+        assert!(VIEWER_JS.contains(token), "viewer.js missing {token}");
+    }
+    assert!(
+        !VIEWER_JS.contains("=== \"ready\""),
+        "viewer.js still gates placeholders on the ready phase"
+    );
+
+    // Header layout: one contiguous flex rule (Back link upper right).
+    assert!(
+        APP_CSS.contains("#header { font-weight: bold; margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }"),
+        "app.css missing the contiguous #header flex rule"
+    );
+    assert!(APP_CSS.contains(".back-link"), "app.css missing .back-link");
 }
 
 fn contains_uuid(s: &str) -> bool {
