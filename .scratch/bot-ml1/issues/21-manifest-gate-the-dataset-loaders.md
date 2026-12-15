@@ -231,3 +231,11 @@ directory-entry gating + no-fabricated-defaults MET; loader-level schema refusal
   through train paths (3–4× re-reads; static-dir assumption).
 - Sample-count cross-checks in loaders (needs nested-vs-flat authority decision); game-id geometry.
 - `DatasetDir` validated-once type (artifact-format decision; defer).
+
+## Delivery
+
+Commit `d2d140f975e037b01343f386f2344782be6f94b6` on `work/bot-ml1` — "Manifest-gate the dataset loaders (ticket 21)".
+
+Demo summary (accepted 2026-12-14): directory loaders require parseable manifest.json; schema version/dimension/non-empty source_files validated in gate; dataset_identity fabricated-defaults fallback deleted, identity resolved before batchers; ungated lanes documented as escape hatches; fixture manifests derive from written shards. Whole scripts/check.sh green (rebuild_smoke skips locally, corpus absent — by design). Review findings dispositioned above; shared-loader refactor + count cross-checks carried.
+
+Status: ready-for-demo

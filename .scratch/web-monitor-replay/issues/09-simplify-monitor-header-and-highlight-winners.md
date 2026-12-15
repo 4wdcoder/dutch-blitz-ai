@@ -365,3 +365,11 @@ blocking findings; researcher: FIT accept-ready). Aggregated with dispositions.
 - Expose required player/post-pile counts in `PublicGameView` (kills phantom-seat trade-off) —
   disproportionate protocol change for this ticket; future option.
 - Seek/scrub truncation of folded round entries (unchanged from round-1 carried list).
+
+## Delivery
+
+Commit `dbbbdb29a9f46d600c2f7b0398bfe07e4b5809e9` on `work/web-monitor-replay` — "Simplify monitor header and highlight winners (ticket 09)".
+
+Demo summary (accepted 2026-12-14): header/title exactly "Dutch Blitz Game Monitor" with Back link upper-right and "(Connected)" in-header state (other statuses in status line); blitzer-only green round highlights + Finished-only totals winner highlights (server details.blitzer aligned to frame view, client fallback deleted); scorecard bottom summary removed; hr.pile-rule before Post/Blitz/Wood+Hand labels; waiting-only placeholders pad to four panels. Workspace fmt/clippy/test green, node --check OK. Review findings (two rounds) dispositioned above.
+
+Status: ready-for-demo

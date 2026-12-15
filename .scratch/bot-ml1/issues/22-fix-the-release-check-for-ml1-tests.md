@@ -198,3 +198,11 @@ on pin restore). Aggregated with dispositions.
   (adjudication 2). Pre-existing; release leak test currently runs 0 collect tests.
 - Note: `data/raw/` now holds other local corpora (e.g. `batch-002/`); ticket-17 pin guards only
   `smoke-001`.
+
+## Delivery
+
+Commit `d7a1380debd9397552b476cc28d34cf95c506186` on `work/bot-ml1` — "Fix the release check for the ml1 tests (ticket 22)".
+
+Demo summary (accepted 2026-12-14): empty `test-util` feature on dutch-blitz-server enabled only via dev-dependencies; `finish_for_testing` cfg(any(test, feature="test-util")), `hidden_blitz_card_ids` cfg(any(test, feature="test-util", debug_assertions)) for the collect debug shim; no caller/assertion changes; tracked SHA256SUMS pin restored from HEAD (corpus absent, pin test skips by design). Whole `scripts/check.sh` exit 0 end-to-end; release check, bot + workspace tests, fmt/clippy green. Review findings dispositioned above; collect-shim cfg(test) unification carried.
+
+Status: ready-for-demo

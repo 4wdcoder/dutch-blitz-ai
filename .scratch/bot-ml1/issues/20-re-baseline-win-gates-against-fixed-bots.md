@@ -236,3 +236,11 @@ reviewers. Aggregated with dispositions; all round-1 items are docs-only.
   future ticket; note datasets would need retraining if candidates() narrows).
 - `BenchmarkReport` self-description fields (artifact hash, fallback, grace, commit) — bundle with
   ticket 23.
+
+## Delivery
+
+Commit `c087f5de82db98233610cc76aeac39534e8fdbfd` on `work/bot-ml1` — "Re-baseline the win gates against the fixed bots (ticket 20)".
+
+Demo summary (accepted 2026-12-14): gates re-run vs fixed bots at canonical seed 349 (seed 42 aborts at stall seed 94 in bench; sequential stall-seed+1 shifting recorded): Gate 1 46/100 (0.460, 65.830 vs 51.440) FAIL, Gate 2 44/200 (0.220, 52.580 vs 52.770) FAIL. Spec pins commit d2d140f, date, literal commands, artifact SHA-256s; canonical bench outputs tracked under docs/bot-ml1/win-gates-2026-12-14/; candidates() hazard documented. Bench stall-recording follow-up filed as ticket 23.
+
+Status: ready-for-demo
