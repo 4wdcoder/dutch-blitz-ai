@@ -31,9 +31,9 @@ Usage
     python3 tools/plot_training.py \
         --run artifacts/smoke-001-z16:ae-z16 \
         --run artifacts/policy-smoke-001:policy \
-        --out docs/bot-ml1/training-curves.svg \
+        --out training/training-curves.svg \
         --csv /tmp/curves.csv \
-        --index docs/bot-ml1/run-index.csv
+        --index training/run-index.csv
 
 See ``tools/README.md`` for the full procedure. Like the dataset audit tool this
 is deliberately not wired into ``scripts/check.sh`` because it needs run data on

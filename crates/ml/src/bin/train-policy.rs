@@ -1,4 +1,5 @@
 use clap::Parser;
+use dutch_blitz_ml::dataset::policy::TeacherSelection;
 use dutch_blitz_ml::train::{train_policy, PolicyTrainConfig};
 use std::path::PathBuf;
 
@@ -63,6 +64,14 @@ struct Cli {
     /// Stop after this many non-improving epochs (0 disables early stopping).
     #[arg(long)]
     patience: Option<usize>,
+
+    /// Teacher seat policies whose recorded decisions become training samples.
+    #[arg(
+        long,
+        default_value_t = TeacherSelection::Mixed,
+        value_parser = clap::value_parser!(TeacherSelection)
+    )]
+    teacher: TeacherSelection,
 }
 
 fn main() {
@@ -79,6 +88,7 @@ fn main() {
         head_hidden: cli.head_hidden,
         freeze_encoder: cli.freeze_encoder,
         patience: cli.patience,
+        teacher: cli.teacher,
     };
 
     match train_policy(&config) {

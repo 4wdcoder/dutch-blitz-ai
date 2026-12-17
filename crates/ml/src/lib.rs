@@ -8,7 +8,7 @@ pub mod train;
 pub use dataset::loader::{Batch, Batcher, Sample, Shards, Split};
 pub use dataset::policy::{
     load_policy_dataset, PolicyDataset, PolicyFilterCounts, PolicySample, RawCandidate,
-    RawTransition,
+    RawTransition, TeacherSelection,
 };
 pub use features::candidate_encoder::{
     encode_candidate, encode_candidates, ActionType, CandidateEncoder, CANDIDATE_DIM,

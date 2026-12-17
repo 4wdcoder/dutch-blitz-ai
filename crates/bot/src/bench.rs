@@ -1500,7 +1500,7 @@ mod tests {
         use dutch_blitz_ml::dataset::store::{write_jsonl, DatasetManifest, MANIFEST_FILENAME};
         use dutch_blitz_ml::train::policy::{train_policy, PolicyTrainConfig};
         use dutch_blitz_ml::train::{train_autoencoder, TrainingConfig};
-        use dutch_blitz_ml::{RawCandidate, RawTransition, SelfPlayConfig};
+        use dutch_blitz_ml::{RawCandidate, RawTransition, SelfPlayConfig, TeacherSelection};
 
         let dataset = tmp.join("dataset");
         let raw = tmp.join("raw");
@@ -1594,6 +1594,7 @@ mod tests {
             head_hidden: vec![8],
             freeze_encoder: false,
             patience: None,
+            teacher: TeacherSelection::Mixed,
         })
         .unwrap();
         dutch_blitz_ml::train_selfplay(&SelfPlayConfig {

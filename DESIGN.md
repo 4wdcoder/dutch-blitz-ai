@@ -835,7 +835,7 @@ In addition to `SimplePolicy`, a `MidPolicy` is provided (`crates/bot/src/bin/bo
 it fills empty post piles from Blitz and offloads Blitz cards to post piles before
 dealing; in Automatic refill mode it also prefers Dutch plays that empty a post
 pile (triggering a Blitz refill). A `PointyPolicy` (`crates/bot/src/bin/bot-pointy`,
-`--pointy-threshold`, default 5) layers on `mid`: outside the endgame it plays
+`--pointy-threshold`, default 9) layers on `mid`: outside the endgame it plays
 exactly `mid`, but once its Blitz pile is down to the threshold and every
 opponent still has more Blitz cards, it never sheds a Blitz card — it farms
 Wood/Post Dutch plays (hunting through the Wood pile as needed) until the

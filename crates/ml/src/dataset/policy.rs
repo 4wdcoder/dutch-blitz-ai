@@ -2,8 +2,10 @@
 //!
 //! The policy is trained on recorded *decisions*, not on the compact
 //! autoencoder shards. A raw transition is kept only when the acting seat was
-//! configured as `mid` (the collector's `simple` fallback when `mid` returned
-//! `None` is therefore included), the action was accepted by the simulator,
+//! configured as one of the selected teacher policies (`TeacherSelection`;
+//! default `mid`+`pointy`) — the collector's `simple` fallback when the
+//! teacher returned `None` is therefore included — the action was accepted
+//! by the simulator,
 //! the candidate list is non-empty, and the chosen action is one of the
 //! recorded candidates. State features come from `observation_before`; the
 //! split comes from the game ids in the autoencoder dataset manifest, so a game
@@ -49,7 +51,7 @@ pub struct RawTransition {
     pub kind: String,
     /// Game id used to match the dataset manifest's game-level split.
     pub game_id: String,
-    /// Configured policy of the acting seat (`simple`, `mid`, or `random`).
+    /// Configured policy of the acting seat (`simple`, `mid`, `pointy`, or `random`).
     pub policy: String,
     /// Public view immediately before the action.
     pub observation_before: PublicGameView,
@@ -126,13 +128,70 @@ impl PolicyDataError {
     }
 }
 
+/// Which configured seat policies act as teachers for policy training.
+///
+/// `Mixed` (the default) keeps both `mid` and `pointy` decisions and preserves
+/// the pre-selection behavior. Serialized as `mid`, `pointy`, or `mid+pointy`
+/// in training configs and policy manifests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TeacherSelection {
+    /// Learn only from `mid` seats.
+    #[serde(rename = "mid")]
+    Mid,
+    /// Learn only from `pointy` seats.
+    #[serde(rename = "pointy")]
+    Pointy,
+    /// Learn from both `mid` and `pointy` seats.
+    #[serde(rename = "mid+pointy")]
+    #[default]
+    Mixed,
+}
+
+impl TeacherSelection {
+    /// Whether decisions recorded under `policy` are kept as training samples.
+    #[must_use]
+    pub fn includes(self, policy: &str) -> bool {
+        match self {
+            Self::Mid => matches!(policy, "mid"),
+            Self::Pointy => matches!(policy, "pointy"),
+            Self::Mixed => matches!(policy, "mid" | "pointy"),
+        }
+    }
+}
+
+impl std::fmt::Display for TeacherSelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Mid => "mid",
+            Self::Pointy => "pointy",
+            Self::Mixed => "mid+pointy",
+        })
+    }
+}
+
+impl std::str::FromStr for TeacherSelection {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "mid" => Ok(Self::Mid),
+            "pointy" => Ok(Self::Pointy),
+            "mid+pointy" | "mid,pointy" | "mixed" => Ok(Self::Mixed),
+            other => Err(format!(
+                "unknown teacher selection '{other}' (expected mid, pointy, or mid+pointy)"
+            )),
+        }
+    }
+}
+
 /// Counts that explain which raw transitions became training samples.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyFilterCounts {
     /// All transition records read from the raw files.
     pub raw_transitions: usize,
-    /// Rejected because the configured policy was not `mid`.
-    pub skipped_not_mid: usize,
+    /// Rejected because the configured policy was not a teacher (`mid`/`pointy`).
+    #[serde(default, alias = "skipped_not_mid")]
+    pub skipped_not_teacher: usize,
     /// Rejected because the simulator did not accept the action.
     pub skipped_not_accepted: usize,
     /// Rejected because the candidate list was empty.
@@ -290,11 +349,13 @@ fn raw_files(raw_dir: &Path) -> Result<Vec<std::path::PathBuf>, PolicyDataError>
 ///
 /// `raw_dir` holds the collector's per-game `*.jsonl`/`*.jsonl.zst` files; `dataset_dir`
 /// holds the autoencoder `manifest.json` whose train/val game ids define the
-/// split. Files and lines are processed in sorted order, so repeated calls
-/// produce identical datasets.
+/// split. Only decisions from seats configured as one of the `teacher`
+/// selection's policies are kept. Files and lines are processed in sorted
+/// order, so repeated calls produce identical datasets.
 pub fn load_policy_dataset(
     raw_dir: &Path,
     dataset_dir: &Path,
+    teacher: TeacherSelection,
 ) -> Result<PolicyDataset, PolicyDataError> {
     let (train_ids, val_ids) = split_game_ids(dataset_dir)?;
     let train_set: HashSet<&String> = train_ids.iter().collect();
@@ -358,8 +419,8 @@ pub fn load_policy_dataset(
                 continue;
             };
             dataset.counts.raw_transitions += 1;
-            if transition.policy != "mid" {
-                dataset.counts.skipped_not_mid += 1;
+            if !teacher.includes(&transition.policy) {
+                dataset.counts.skipped_not_teacher += 1;
                 continue;
             }
             if !transition.accepted {
@@ -489,6 +550,7 @@ mod tests {
         fs::create_dir_all(dataset).unwrap();
         let lines: Vec<String> = [
             transition("train-1", "mid", true, true),
+            transition("train-1", "pointy", true, true),
             transition("train-1", "mid", false, true),
             transition("train-1", "simple", true, true),
             transition("train-1", "mid", true, false),
@@ -564,13 +626,13 @@ mod tests {
         let dataset = tmp.path().join("dataset");
         write_setup(&raw, &dataset, false);
 
-        let loaded = load_policy_dataset(&raw, &dataset).unwrap();
-        assert_eq!(loaded.train.len(), 1);
+        let loaded = load_policy_dataset(&raw, &dataset, TeacherSelection::Mixed).unwrap();
+        assert_eq!(loaded.train.len(), 2);
         assert_eq!(loaded.val.len(), 1);
         assert_eq!(loaded.train[0].game_id, "train-1");
         assert_eq!(loaded.val[0].game_id, "val-1");
-        assert_eq!(loaded.counts.raw_transitions, 6);
-        assert_eq!(loaded.counts.skipped_not_mid, 1);
+        assert_eq!(loaded.counts.raw_transitions, 7);
+        assert_eq!(loaded.counts.skipped_not_teacher, 1);
         assert_eq!(loaded.counts.skipped_not_accepted, 1);
         assert_eq!(loaded.counts.skipped_chosen_not_in_candidates, 1);
         assert_eq!(loaded.counts.skipped_unknown_game, 1);
@@ -587,6 +649,60 @@ mod tests {
         assert_eq!(loaded.train[0].state.card_classes.len(), CARD_COUNT);
         assert_eq!(loaded.train[0].state.numeric.len(), numeric_target_len());
         assert_eq!(loaded.train[0].state.binary.len(), binary_target_len());
+    }
+
+    /// Issue #4: each teacher selection keeps only its own policies' decisions
+    /// (the shared fixture holds one kept mid, one kept pointy, one kept val
+    /// mid, plus simple/not-accepted/not-in-candidates/test-game records).
+    #[test]
+    fn teacher_selection_filters_each_teacher() {
+        let tmp = tempfile::tempdir().unwrap();
+        let raw = tmp.path().join("raw");
+        let dataset = tmp.path().join("dataset");
+        write_setup(&raw, &dataset, false);
+
+        let mid_only = load_policy_dataset(&raw, &dataset, TeacherSelection::Mid).unwrap();
+        assert_eq!(mid_only.train.len(), 1);
+        assert_eq!(mid_only.val.len(), 1);
+        assert_eq!(mid_only.counts.skipped_not_teacher, 2); // pointy + simple
+        assert_eq!(mid_only.counts.skipped_not_accepted, 1);
+        assert_eq!(mid_only.counts.skipped_chosen_not_in_candidates, 1);
+        assert_eq!(mid_only.counts.skipped_unknown_game, 1);
+
+        let pointy_only = load_policy_dataset(&raw, &dataset, TeacherSelection::Pointy).unwrap();
+        assert_eq!(pointy_only.train.len(), 1);
+        assert_eq!(pointy_only.val.len(), 0);
+        assert_eq!(pointy_only.counts.skipped_not_teacher, 6);
+        assert_eq!(pointy_only.counts.skipped_not_accepted, 0);
+    }
+
+    #[test]
+    fn teacher_selection_parses_and_serializes() {
+        for (text, expected) in [
+            ("mid", TeacherSelection::Mid),
+            ("pointy", TeacherSelection::Pointy),
+            ("mid+pointy", TeacherSelection::Mixed),
+            ("mid,pointy", TeacherSelection::Mixed),
+        ] {
+            assert_eq!(text.parse::<TeacherSelection>().unwrap(), expected);
+            assert_eq!(
+                expected.to_string(),
+                text.parse::<TeacherSelection>().unwrap().to_string()
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&TeacherSelection::Pointy).unwrap(),
+            "\"pointy\""
+        );
+        assert_eq!(
+            serde_json::from_str::<TeacherSelection>("\"mid+pointy\"").unwrap(),
+            TeacherSelection::Mixed
+        );
+        assert!("random".parse::<TeacherSelection>().is_err());
+        assert!(TeacherSelection::Mixed.includes("mid"));
+        assert!(TeacherSelection::Mixed.includes("pointy"));
+        assert!(!TeacherSelection::Mid.includes("pointy"));
+        assert!(!TeacherSelection::Pointy.includes("mid"));
     }
 
     /// Round-1 item 11: headerless v1 lines (compact views without the
@@ -640,7 +756,7 @@ mod tests {
         )
         .unwrap();
 
-        let err = load_policy_dataset(&raw, &dataset)
+        let err = load_policy_dataset(&raw, &dataset, TeacherSelection::Mixed)
             .expect_err("headerless v1 transition must error, not load empty");
         assert!(
             err.to_string().contains("transition"),
@@ -657,11 +773,24 @@ mod tests {
         let dataset = tmp.path().join("dataset");
         write_setup(&raw, &dataset, true);
 
-        let loaded = load_policy_dataset(&raw, &dataset).unwrap();
-        assert_eq!(loaded.train.len(), 1);
+        let loaded = load_policy_dataset(&raw, &dataset, TeacherSelection::Mixed).unwrap();
+        assert_eq!(loaded.train.len(), 2);
         assert_eq!(loaded.val.len(), 1);
         assert_eq!(loaded.train[0].game_id, "train-1");
-        assert_eq!(loaded.counts.raw_transitions, 6);
+        assert_eq!(loaded.counts.raw_transitions, 7);
         assert_eq!(loaded.counts.skipped_unknown_game, 1);
+    }
+
+    /// Manifests written before `pointy` became a teacher policy carry the
+    /// old `skipped_not_mid` key; it must still deserialize.
+    #[test]
+    fn filter_counts_accept_legacy_skipped_not_mid_key() {
+        let counts: PolicyFilterCounts = serde_json::from_str(
+            r#"{"raw_transitions":6,"skipped_not_mid":1,"skipped_not_accepted":1,
+                 "skipped_empty_candidates":0,"skipped_chosen_not_in_candidates":1,
+                 "skipped_unknown_game":1}"#,
+        )
+        .unwrap();
+        assert_eq!(counts.skipped_not_teacher, 1);
     }
 }

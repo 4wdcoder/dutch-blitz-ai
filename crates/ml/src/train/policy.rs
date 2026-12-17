@@ -2,8 +2,10 @@
 //!
 //! # Training
 //!
-//! [`train_policy`] reads the raw collector JSONL, keeps only accepted `mid`
-//! decisions whose chosen action is in the candidate list, and splits them by
+//! [`train_policy`] reads the raw collector JSONL, keeps only accepted
+//! decisions from the selected teacher policies (`PolicyTrainConfig::teacher`;
+//! default mixed `mid`+`pointy`) whose chosen action is in the candidate
+//! list, and splits them by
 //! the game ids of the ticket-10 autoencoder dataset. The ticket-10 artifact
 //! supplies the base encoder; the scoring head is trained with listwise
 //! softmax cross-entropy. Metrics, config, the base-encoder reference, and the
@@ -51,7 +53,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::dataset::loader::INPUT_DIM;
-use crate::dataset::policy::{load_policy_dataset, PolicyFilterCounts, PolicySample};
+use crate::dataset::policy::{
+    load_policy_dataset, PolicyFilterCounts, PolicySample, TeacherSelection,
+};
 use crate::dataset::store::DatasetManifest;
 use crate::dataset::store::MANIFEST_FILENAME;
 use crate::features::candidate_encoder::{
@@ -259,6 +263,11 @@ pub struct PolicyTrainConfig {
     pub freeze_encoder: bool,
     /// Stop after this many non-improving epochs; `Some(0)` disables it.
     pub patience: Option<usize>,
+    /// Teacher policies whose recorded decisions become training samples.
+    /// Defaults to mixed (`mid`+`pointy`) for manifests written before the
+    /// field existed.
+    #[serde(default)]
+    pub teacher: TeacherSelection,
 }
 
 impl Default for PolicyTrainConfig {
@@ -275,6 +284,7 @@ impl Default for PolicyTrainConfig {
             head_hidden: vec![64],
             freeze_encoder: false,
             patience: None,
+            teacher: TeacherSelection::Mixed,
         }
     }
 }
@@ -698,7 +708,7 @@ pub fn evaluate_policy(
 pub fn train_policy(config: &PolicyTrainConfig) -> Result<PolicyTrainReport, PolicyTrainError> {
     config.validate()?;
 
-    let dataset = load_policy_dataset(&config.raw, &config.dataset)?;
+    let dataset = load_policy_dataset(&config.raw, &config.dataset, config.teacher)?;
     if dataset.train.is_empty() {
         return Err(PolicyTrainError::InvalidConfig(
             "no kept decisions in the training split".to_owned(),
@@ -1242,6 +1252,36 @@ mod tests {
             valid.validate(),
             Err(PolicyTrainError::InvalidConfig(_))
         ));
+    }
+
+    /// Configs/manifests written before the `teacher` field existed must
+    /// still deserialize, defaulting to the mixed recipe they were trained
+    /// with.
+    #[test]
+    fn legacy_config_without_teacher_defaults_to_mixed() {
+        let legacy = serde_json::to_string(&serde_json::json!({
+            "raw": "raw",
+            "dataset": "dataset",
+            "base_encoder": "base",
+            "out": "out",
+            "epochs": 10,
+            "batch_size": 32,
+            "learning_rate": 0.001,
+            "seed": 42,
+            "head_hidden": [64],
+            "freeze_encoder": false,
+            "patience": null,
+        }))
+        .unwrap();
+        let config: PolicyTrainConfig = serde_json::from_str(&legacy).unwrap();
+        assert_eq!(config.teacher, TeacherSelection::Mixed);
+
+        let pointy = legacy.replace(
+            "\"patience\":null",
+            "\"patience\":null,\"teacher\":\"pointy\"",
+        );
+        let config: PolicyTrainConfig = serde_json::from_str(&pointy).unwrap();
+        assert_eq!(config.teacher, TeacherSelection::Pointy);
     }
 
     #[test]

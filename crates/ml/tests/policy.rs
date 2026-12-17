@@ -16,7 +16,7 @@ use dutch_blitz_ml::train::policy::{
     POLICY_LAST_CHECKPOINT, POLICY_MANIFEST_FILE,
 };
 use dutch_blitz_ml::train::{train_autoencoder, TrainingConfig};
-use dutch_blitz_ml::{RawCandidate, RawTransition, Sample, StateEncoder};
+use dutch_blitz_ml::{RawCandidate, RawTransition, Sample, StateEncoder, TeacherSelection};
 use dutch_blitz_protocol::{
     ActionSource, CardColor, DutchPileView, DutchPilesView, GameAction, GamePhase, PlayerView,
     PublicCard, PublicGameView,
@@ -264,6 +264,7 @@ fn config(dataset: &Path, raw: &Path, base: &Path, out: &Path) -> PolicyTrainCon
         head_hidden: vec![8],
         freeze_encoder: false,
         patience: None,
+        teacher: TeacherSelection::Mixed,
     }
 }
 
@@ -296,7 +297,8 @@ fn train_policy_end_to_end_artifact_and_inference() {
     assert!(!manifest.base_encoder.artifact_dir.as_os_str().is_empty());
     assert_eq!(manifest.train_samples, 3);
     assert_eq!(manifest.val_samples, 1);
-    assert_eq!(manifest.filter_counts.skipped_not_mid, 1);
+    assert_eq!(manifest.filter_counts.skipped_not_teacher, 1);
+    assert_eq!(manifest.config.teacher, TeacherSelection::Mixed);
     assert_eq!(manifest.filter_counts.skipped_not_accepted, 1);
     assert_eq!(manifest.filter_counts.skipped_unknown_game, 1);
     assert_eq!(manifest.filter_counts.skipped_chosen_not_in_candidates, 1);

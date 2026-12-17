@@ -8,6 +8,8 @@
 !/data/raw/*/
 /data/raw/*/*
 !/data/raw/*/SHA256SUMS
+# Training outputs/evidence (curves, ledgers, bench reports, run index).
+/training/
 /artifacts/
 /target/
 /logs/

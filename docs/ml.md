@@ -322,7 +322,7 @@ lets the runner's existing simple-policy last resort decide. Ties prefer the fir
 All commands below were checked against the binaries' `--help` output. They assume the repo
 root as the working directory, Rust 1.95+ (workspace MSRV) and Python 3 for the tools. No pip
 packages are needed. `data/` and `artifacts/` are gitignored; the tracked SVG, run index and
-benchmark comparison live under `docs/bot-ml1/`.
+benchmark comparison live under `training/`.
 
 Each step below is described in the same four terms, so you can tell exactly what is happening:
 
@@ -649,8 +649,9 @@ cargo run -q -p dutch-blitz-ml --bin train-policy -- \
 
 Flags: `--raw`, `--dataset`, `--base-encoder`, `-o/--out` (all required), `--epochs` (10),
 `--batch-size` (32), `--learning-rate` (0.001), `--seed` (42), `--head-hidden` (comma-separated
-widths, default `64`), `--freeze-encoder`, `--patience`. Training keeps accepted `mid` decisions
-whose chosen action is in the recorded candidate list and splits them by the autoencoder
+widths, default `64`), `--freeze-encoder`, `--patience`, `--teacher` (`mid|pointy|mid+pointy`,
+default `mid+pointy`; issue #4). Training keeps accepted decisions from the selected teacher
+policies whose chosen action is in the recorded candidate list and splits them by the autoencoder
 dataset's game IDs; best checkpoint is lowest validation NLL.
 
 **Reads:** the raw collector JSONL (for `candidates`, `chosen`, `accepted` and the acting
@@ -762,7 +763,7 @@ cargo run -q -p dutch-blitz-ml --bin train-selfplay -- \
 cargo run -q --release -p dutch-blitz-bot --bin bench-compare -- \
   --supervised artifacts/policy-smoke-001 --rl artifacts/policy-rl-001 \
   --games-simple 100 --games-mid 200 --target-score 10 --seed 7 \
-  --out docs/bot-ml1/bench-compare-spec
+  --out training/bench-compare-spec
 ```
 
 `train-selfplay` flags: `--source-artifact` and `-o/--out` (required; `--out` must be fresh),
@@ -777,7 +778,7 @@ cargo run -q --release -p dutch-blitz-bot --bin bench-compare -- \
 promotes an artifact.
 
 The recorded spec-count command used the exact flags above with target 10 and seed 7; its
-reports are tracked at `docs/bot-ml1/bench-compare-spec/`.
+reports are tracked at `training/bench-compare-spec/`.
 
 **Reads:** the supervised artifact given by `--source-artifact`. Self-play games are simulated
 in-process against three additional copies of the same policy; no server and no raw data are
@@ -805,9 +806,9 @@ lower average score, or a result below the minimum game count, is not a promotio
 python3 tools/plot_training.py \
   --run artifacts/smoke-001-z16:ae-z16 \
   --run artifacts/policy-smoke-001:policy \
-  --out docs/bot-ml1/training-curves.svg \
+  --out training/training-curves.svg \
   --csv /tmp/curves.csv \
-  --index docs/bot-ml1/run-index.csv
+  --index training/run-index.csv
 ```
 
 Flags: repeatable `--run DIR[:LABEL]` (required), `--out PATH.svg` (required), `--csv PATH`,
@@ -938,7 +939,7 @@ data. A 32-wide latent trained on the smoke corpus is not better than a 16-wide 
 ### 5.3 The recommended iteration loop
 
 1. **Freeze the comparison.** Choose a split seed and a benchmark seed and keep them for the
-   whole comparison. Record the run in `docs/bot-ml1/run-index.csv`.
+   whole comparison. Record the run in `training/run-index.csv`.
 2. **Collect a batch.** Use four players, a realistic target score, and a policy mix that
    contains `mid` (the policy imitates `mid` seats). Give the batch its own directory.
 3. **Build and audit.** Build the dataset with an explicit `--dataset-id`, then run the audit.
@@ -1002,7 +1003,7 @@ bot is strong; the curves tell you *why* it is not.
   Repeatedly checking the test split turns it into a second validation set.
 - Benchmark with the same seed for paired comparisons, then repeat the final choice on other
   seeds to estimate variance.
-- Record each run in `docs/bot-ml1/run-index.csv` with a descriptive label. `artifacts/` is
+- Record each run in `training/run-index.csv` with a descriptive label. `artifacts/` is
   gitignored; the index and plots are the record that survives cleanup.
 - Compare like with like: same target score, player count, opponent kind, and game count.
 
@@ -1075,13 +1076,15 @@ cargo run -q --release -p dutch-blitz-bot --bin bench -- \
   --model-dir artifacts/mid-100-policy --out data/bench/v2-gate2 --allow-fail
 # Canonical base currently 349 (ticket 20, 2026-12-14; see spec §Win gates and the §7
 # re-baseline row): seed 42 aborts at stall seed 94 in bench (100,000-step cap, no report).
+# Windows are artifact-specific (stalls are policy-dependent): the issue-#4 paired
+# mixed-vs-pointy window completed at base 587 (2026-12-15; see §7).
 
 # 7. record and inspect the curves
 python3 tools/plot_training.py \
   --run artifacts/mid-100-ae-z16:ae-v2 \
   --run artifacts/mid-100-policy:policy-v2 \
-  --out docs/bot-ml1/training-curves-v2.svg \
-  --index docs/bot-ml1/run-index.csv
+  --out training/training-curves-v2.svg \
+  --index training/run-index.csv
 ```
 
 Then follow §5.3 step 8: change one thing (for example, `--freeze-encoder`, latent 32, or a
@@ -1135,13 +1138,16 @@ the gate signal (for example in CI).
 | 06 — dataset build | 10,801 records / 65 games; repeat builds with same seed identical | Data pipeline is deterministic |
 | 09 — 50-epoch CPU run | 17,526 train + 3,824 val, best epoch 40, val total 1.267043, 61.92 s | Training loop completes at default scale |
 | 10 — autoencoder evaluation | 3,954 test samples, total 1.528563, card 1.016572, binary 0.433284, numeric 0.078707, card top-1 0.7325, binary acc 0.8221, numeric MAE 0.204005 | Reconstruction only; **not** playing strength |
-| 10 — latent width comparison (`docs/bot-ml1/latent-dim-comparison.md`) | z=8 validation total 3.8169 vs z=16 3.8199 vs z=32 3.8214 on a tiny deterministic synthetic dataset (seed 42, 3 epochs) | Reproducibility smoke check; differences are small and inconclusive, not a model-selection result |
+| 10 — latent width comparison (`training/latent-dim-comparison.md`) | z=8 validation total 3.8169 vs z=16 3.8199 vs z=32 3.8214 on a tiny deterministic synthetic dataset (seed 42, 3 epochs) | Reproducibility smoke check; differences are small and inconclusive, not a model-selection result |
 | 11 — supervised policy | 8,741 train / 1,906 val decisions; best val NLL 0.0725, top-1 0.976 vs random 0.717 | The policy imitates recorded `mid` decisions well on the smoke data |
 | 13 — benchmark | Spec-count gates **not executed** there; 2-game smoke (target 5, seed 7) gave 0/2 sole wins, ML avg −0.5 vs simple 7.333, gate1 FAIL (exit 1 without `--allow-fail`) | No evidence of gate-level strength; smoke result is negative |
 | 14 — self-play RL (spec-count) | Gate 1: supervised 32/100 (0.320, score 8.200) vs RL 30/100 (0.300, score 7.440). Gate 2: supervised 36/200 (0.180, score 5.110) vs RL 40/200 (0.200, score 4.580). Both gates fail; advisory verdict `NO` | **Negative result:** RL regressed Gate 1 and did not improve Gate 2's score; artifact **not promoted** |
 | 14 — smaller RL runs | 3 games / lr 1e-4: no measurable change; 10 games / lr 0.01: Gate 2 rate +0.200 and score +4.600, but both games counts below 100/200 | Inconclusive; recorded rather than hidden |
-| 16 — tracked artifacts | `docs/bot-ml1/run-index.csv` holds one autoencoder and one policy smoke run; `docs/bot-ml1/training-curves.svg` regenerated deterministically | Curves and index survive `artifacts/` cleanup |
-| 20 — win-gate re-baseline (2026-12-14) | Gate 1 (100 vs `simple`, seed 349, target 75, `artifacts/mid-100-policy`): 46/100 sole wins (0.460), avg 65.830 vs 51.440 — **FAIL**. Gate 2 (200 vs `mid`): 44/200 (0.220), 52.580 vs 52.770 (−0.19, essentially tied) — **FAIL**. Tracked evidence in `docs/bot-ml1/win-gates-2026-12-14/`; spec §Win gates pins commit `d2d140f975e037b01343f386f2344782be6f94b6` | **Re-baseline only:** delta vs the ticket-14 smoke numbers confounds the ticket-38 bot fix, the Dec-13 retrain instance of `mid-100-policy`, and the seed/target change (historical: `policy-smoke-001`, seed 7/target 10). The `candidates()` limitation in §6 Known limitations applies to these numbers |
+| 16 — tracked artifacts | `training/run-index.csv` holds one autoencoder and one policy smoke run; `training/training-curves.svg` regenerated deterministically | Curves and index survive `artifacts/` cleanup |
+| 20 — win-gate re-baseline (2026-12-14) | Gate 1 (100 vs `simple`, seed 349, target 75, `artifacts/mid-100-policy`): 46/100 sole wins (0.460), avg 65.830 vs 51.440 — **FAIL**. Gate 2 (200 vs `mid`): 44/200 (0.220), 52.580 vs 52.770 (−0.19, essentially tied) — **FAIL**. Tracked evidence in `training/win-gates-2026-12-14/`; spec §Win gates pins commit `d2d140f975e037b01343f386f2344782be6f94b6` | **Re-baseline only:** delta vs the ticket-14 smoke numbers confounds the ticket-38 bot fix, the Dec-13 retrain instance of `mid-100-policy`, and the seed/target change (historical: `policy-smoke-001`, seed 7/target 10). The `candidates()` limitation in §6 Known limitations applies to these numbers |
+| Large run (2026-12-15) | 500 games collected (`simple,mid,pointy,simple`, seeds 500–999); 499 used after excluding the churn-jam game `500-276` (37,744 steps, sole audit failure) → 596,393 samples. Autoencoder (`artifacts/large-500-ae-z16`, 50 epochs, best 49): test total 0.9961147, binary acc 0.9082. Mixed-teacher policy (`artifacts/large-500-policy`, 253,624 `mid`+`pointy` decisions): best val NLL 0.238865, accuracy 0.9417 vs random 0.6759 | Reconstruction improves with scale (test total 0.996 vs medium 1.173), but mixed-teacher imitation is worse than the mid-only medium run (0.0245 / 0.985): in pointy-endgame states (~13–14% of teacher decisions) `pointy` never sheds a Blitz card to post while `mid` does 13.1% of the time, and teacher identity is not a model input |
+| Issue #4 — pointy-only teacher experiment (2026-12-15) | `--teacher` selection added (default mixed). Pointy-only variant (`artifacts/large-500-policy-pointy`, 126,235 decisions, same data/encoder/hyperparameters): best val NLL 0.331317, accuracy 0.8467, `move_to_post` accuracy 0.209. Paired full canonical gates, final window base 587 (sequential stall-seed+1 shifting 349→422→438→498→587; stalls at seeds 421/437/497/586): mixed Gate 1 42/100 (0.420), avg 66.400 vs 55.457 — **FAIL**; Gate 2 37/200 (0.185), 49.100 vs 55.740 — **FAIL**. Pointy-only Gate 1 0/100, avg −2.430 vs 63.037; Gate 2 0/200, avg −24.505 vs 60.232 — **FAIL**. Calibration identical across variants (20/100, 41/200). Tracked evidence in `training/pointy-teacher-gates-2026-12-16/` | **Decision: keep mixed as the default teacher; pointy-only rejected.** Pointy's endgame predicate (own Blitz lowest and ≤5 at experiment time vs every opponent; the default threshold was later bumped to 9) is poorly represented by the latent, so the pointy-only policy farms in states where it is not ahead and holds Blitz cards to negative round scores. Neither variant passes a gate; mixed Gate 1 passed in intermediate windows (51–52/100 at bases 422/438), so Gate 1 remains near threshold and seed-window dependent |
+| Learning curve, cumulative 250-game increments (2026-12-15/16) | 1,000 games collected in 4 batches of 250 (`simple,mid,pointy,simple` at pointy threshold 9, seeds 1000–1999; 4 churn-jam games excluded per batch audit → 996 usable). Per iteration the AE (15 epochs) and mixed-teacher policy were retrained from scratch on cumulative data and benched at fixed base seed 587 (100 vs `simple` + 200 vs `mid` + calibration; no shifting needed). AE test total improves monotonically: 1.1586 (249g) → 1.0746 (498g) → 1.0105 (748g) → 0.9677 (996g). Policy val NLL is flat (0.2768 → 0.2803 → 0.2642 → 0.2776; accuracy ≈0.924–0.932) and bench strength is flat within noise: Gate 1 sole wins 41/36/36/38 per 100 (score diff +12.2/+8.5/+10.4/+8.3), Gate 2 38/38/34/34 per 200 (diff −5.7/−7.3/−6.9/−7.7); calibration constant (20/100, 41/200). Ledger `training/learning-curve-1000.csv`, graph `training/learning-curve-1000.svg` (`tools/record_learning_curve.py`, `tools/plot_learning_curve.py`); total wall 7,724 s | **Data scaling helps reconstruction, not playing strength, in this range:** 4× data improves AE test loss ~16% but imitation of the deterministic teachers is already saturated at 250 games (the mixed-teacher endgame conflict from issue #4 is irreducible label noise, not a data shortage), and bench strength tracks the `mid` ceiling. More games of the same teachers are not the lever; a stronger-than-mid teacher or a different objective is |
 
 ## 8. Graph interpretation guide
 
@@ -1446,11 +1452,12 @@ artifact.
 | `--head-hidden` | comma-separated widths | `64` | Scoring-head hidden layers |
 | `--freeze-encoder` | flag | off | Train only the head |
 | `--patience` | integer | omitted (off) | Stop after N non-improving epochs; `0` disables |
+| `--teacher` | `mid`/`pointy`/`mid+pointy` | `mid+pointy` | Seat policies whose decisions are kept (issue #4) |
 
 **Exit status:** 0 on success; 1 on error, including a base/dataset normalization mismatch.
 
-**Notes:** only accepted `mid` decisions whose chosen action is in the recorded candidate list
-are kept. Best checkpoint = lowest validation NLL.
+**Notes:** only accepted decisions from the selected teacher policies whose chosen action is in
+the recorded candidate list are kept. Best checkpoint = lowest validation NLL.
 
 ### 9.6 `train-selfplay` — experimental RL fine-tuning
 
@@ -1614,11 +1621,11 @@ dataset, then write a Markdown comparison table.
 
 **Reads:** no external data; the dataset is generated in a temporary directory from `--seed`.
 
-**Writes:** a Markdown file at `--out` (default `docs/bot-ml1/latent-dim-comparison.md`).
+**Writes:** a Markdown file at `--out` (default `training/latent-dim-comparison.md`).
 
 | Option | Value | Default | Meaning |
 |---|---|---|---|
-| `-o`, `--out` | path | `docs/bot-ml1/latent-dim-comparison.md` | Output Markdown |
+| `-o`, `--out` | path | `training/latent-dim-comparison.md` | Output Markdown |
 | `--seed` | integer | `42` | Dataset generation, weight init, and shuffle seed |
 | `--epochs` | integer | `3` | Epochs per latent width |
 | `--batch-size` | integer | `32` | Samples per optimizer step |
@@ -1690,6 +1697,6 @@ are expected and informational; a `FAIL` means do not train on the dataset.
 - Spec and tickets: `.scratch/bot-ml1/spec.md`, `.scratch/bot-ml1/issues/01..16-*.md`
 - Experiment plan: `docs/TRAINING_PLAN.md` (milestones 1–5)
 - Dataset audit and plotting procedures: `tools/README.md`
-- Latent-width table: `docs/bot-ml1/latent-dim-comparison.md`
-- Tracked runs/curves: `docs/bot-ml1/run-index.csv`, `docs/bot-ml1/training-curves.svg`
-- Benchmark comparison: `docs/bot-ml1/bench-compare-spec/comparison.{json,md}`
+- Latent-width table: `training/latent-dim-comparison.md`
+- Tracked runs/curves: `training/run-index.csv`, `training/training-curves.svg`
+- Benchmark comparison: `training/bench-compare-spec/comparison.{json,md}`

@@ -1,5 +1,5 @@
 //! Pointy bot: the `mid` policy plus endgame point farming. Once its Blitz
-//! pile is down to `--pointy-threshold` cards (default 5) and every opponent
+//! pile is down to `--pointy-threshold` cards (default 9) and every opponent
 //! still has more, it farms Wood/Post Dutch plays — and hunts through its
 //! Wood pile for more — instead of shedding Blitz cards; see
 //! `dutch_blitz_bot::policy::pointy`.
@@ -19,7 +19,7 @@ struct PointyCli {
     shared: Cli,
 
     /// Endgame threshold: farm points instead of shedding Blitz cards once
-    /// at most this many Blitz cards remain (1..=9, default 5).
+    /// at most this many Blitz cards remain (1..=9, default 9).
     #[arg(
         long,
         default_value_t = pointy::DEFAULT_THRESHOLD,

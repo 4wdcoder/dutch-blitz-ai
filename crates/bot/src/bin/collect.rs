@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
-use dutch_blitz_bot::policy::{self, Observation, Policy, RandomPolicy};
+use dutch_blitz_bot::policy::{self, Observation, PointyPolicy, Policy, RandomPolicy};
 use dutch_blitz_core::GameConfig;
 use dutch_blitz_ml::dataset::raw_io::encode_raw_records_v1;
 use dutch_blitz_ml::features::validation::{RawCandidate, RawRecord as MlRawRecord};
@@ -170,6 +170,8 @@ struct Cli {
     target_score: u32,
     #[arg(long, default_value_t = 4)]
     players: u8,
+    /// Seat policies, cycled by seat index: `simple`, `mid`, `pointy`
+    /// (default endgame threshold), or `random`.
     #[arg(long, default_value = "simple,mid,random")]
     policy_mix: String,
     /// Raw record format (ticket 19): `v1` (header/seat/tuple/omitted-after,
@@ -430,6 +432,7 @@ enum Record {
 enum SeatPolicy {
     Simple,
     Mid,
+    Pointy(PointyPolicy),
     Random(Box<RandomPolicy>),
 }
 
@@ -438,6 +441,7 @@ impl Policy for SeatPolicy {
         match self {
             SeatPolicy::Simple => policy::simple::choose(obs),
             SeatPolicy::Mid => policy::mid::choose(obs),
+            SeatPolicy::Pointy(policy) => policy.choose(obs),
             SeatPolicy::Random(policy) => policy.choose(obs),
         }
     }
@@ -480,7 +484,7 @@ async fn main() {
         std::process::exit(2);
     }
     for name in &policy_names {
-        if !matches!(*name, "simple" | "mid" | "random") {
+        if !matches!(*name, "simple" | "mid" | "pointy" | "random") {
             eprintln!("unknown policy '{name}'");
             std::process::exit(2);
         }
@@ -572,6 +576,7 @@ async fn run_game(
         let policy_name = policy_names[i as usize % policy_names.len()];
         let policy = match policy_name {
             "mid" => SeatPolicy::Mid,
+            "pointy" => SeatPolicy::Pointy(PointyPolicy::default()),
             "random" => SeatPolicy::Random(Box::new(RandomPolicy::new(
                 seed.wrapping_add(u64::from(i) * 9973),
             ))),
@@ -1044,6 +1049,32 @@ mod tests {
         .await
         .expect("second run should complete");
         assert_eq!(normalized_sequence(&a), normalized_sequence(&b));
+    }
+
+    /// `pointy` is a collectable seat policy: a pointy seat plays a complete
+    /// game and its transitions are recorded under the `pointy` name the
+    /// policy trainer filters on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pointy_mix_game_completes_and_records_pointy_policy() {
+        let (records, _) = run_game(
+            7,
+            2,
+            2,
+            &["pointy", "simple"],
+            accepted_step_budget(2),
+            STALL_GRACE,
+        )
+        .await
+        .expect("pointy game should complete");
+        match records.last().expect("at least a game_end record") {
+            Record::GameEnd(end) => assert!(end.finished, "pointy game should finish"),
+            _ => panic!("last record must be a game_end"),
+        }
+        let serialized = serde_json::to_string(&records).expect("serialize");
+        assert!(
+            serialized.contains("\"policy\":\"pointy\""),
+            "pointy seat transitions must be recorded as pointy"
+        );
     }
 
     /// Regression for ticket 11: the all-simple seed-94 jam (deal/recycle

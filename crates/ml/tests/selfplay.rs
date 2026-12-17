@@ -15,7 +15,7 @@ use dutch_blitz_ml::train::selfplay::{
     RL_ALGORITHM, RL_MANIFEST_FILE, RL_TRAJECTORIES_FILE,
 };
 use dutch_blitz_ml::train::{train_autoencoder, TrainingConfig};
-use dutch_blitz_ml::{RawCandidate, RawTransition, Sample, StateEncoder};
+use dutch_blitz_ml::{RawCandidate, RawTransition, Sample, StateEncoder, TeacherSelection};
 use dutch_blitz_protocol::{
     ActionSource, CardColor, DutchPileView, DutchPilesView, GameAction, GamePhase, PlayerView,
     PublicCard, PublicGameView,
@@ -209,6 +209,7 @@ fn supervised_artifact(tmp: &Path) -> (std::path::PathBuf, Vec<u8>) {
         head_hidden: vec![8],
         freeze_encoder: false,
         patience: None,
+        teacher: TeacherSelection::Mixed,
     })
     .unwrap();
     let before = fs::read(source.join(POLICY_BEST_CHECKPOINT)).unwrap();

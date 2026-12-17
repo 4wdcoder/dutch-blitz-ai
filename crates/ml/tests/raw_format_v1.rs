@@ -10,7 +10,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use dutch_blitz_ml::dataset::builder::{build_dataset, BuildDatasetConfig};
-use dutch_blitz_ml::dataset::policy::load_policy_dataset;
+use dutch_blitz_ml::dataset::policy::{load_policy_dataset, TeacherSelection};
 use dutch_blitz_ml::dataset::raw_io::{encode_raw_records_v1, RawRecordReader};
 use dutch_blitz_ml::features::validation::{RawCandidate, RawRecord};
 use dutch_blitz_protocol::{
@@ -340,8 +340,8 @@ fn build_dataset_shards_identical_from_v1_and_v0() {
     );
 
     // Policy loader: identical samples/counts from v1 and v0 raw dirs.
-    let ds_v0 = load_policy_dataset(&raw_v0, &out_v0).unwrap();
-    let ds_v1 = load_policy_dataset(&raw_v1, &out_v0).unwrap();
+    let ds_v0 = load_policy_dataset(&raw_v0, &out_v0, TeacherSelection::Mixed).unwrap();
+    let ds_v1 = load_policy_dataset(&raw_v1, &out_v0, TeacherSelection::Mixed).unwrap();
     assert_eq!(ds_v0.counts, ds_v1.counts);
     assert_eq!(ds_v0.train, ds_v1.train);
     assert_eq!(ds_v0.val, ds_v1.val);

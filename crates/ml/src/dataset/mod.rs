@@ -21,7 +21,7 @@ pub use loader::{
 };
 pub use policy::{
     load_policy_dataset, PolicyDataError, PolicyDataset, PolicyFilterCounts, PolicySample,
-    RawCandidate, RawTransition,
+    RawCandidate, RawTransition, TeacherSelection,
 };
 pub use raw_io::{
     encode_raw_records_v1, RawFormatError, RawRecordError, RawRecordReader, RAW_FORMAT_V0,

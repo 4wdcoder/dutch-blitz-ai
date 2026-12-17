@@ -18,7 +18,7 @@ use dutch_blitz_ml::dataset::store::{write_jsonl, DatasetManifest, MANIFEST_FILE
 use dutch_blitz_ml::train::{
     train_autoencoder, train_policy, PolicyArtifact, PolicyTrainConfig, TrainingConfig,
 };
-use dutch_blitz_ml::{RawCandidate, RawTransition, Sample, StateEncoder};
+use dutch_blitz_ml::{RawCandidate, RawTransition, Sample, StateEncoder, TeacherSelection};
 use dutch_blitz_protocol::{
     ActionSource, CardColor, DutchPileView, DutchPilesView, GameAction, GamePhase, PlayerView,
     PublicCard, PublicGameView,
@@ -218,6 +218,7 @@ fn write_tiny_artifact(root: &Path) -> std::path::PathBuf {
         head_hidden: vec![8],
         freeze_encoder: false,
         patience: None,
+        teacher: TeacherSelection::Mixed,
     })
     .unwrap();
     out

@@ -599,7 +599,7 @@ pub mod pointy {
     use super::*;
 
     /// Default endgame threshold: farm once at most this many Blitz cards remain.
-    pub const DEFAULT_THRESHOLD: u8 = 5;
+    pub const DEFAULT_THRESHOLD: u8 = 9;
     /// Smallest accepted threshold.
     pub const MIN_THRESHOLD: u8 = 1;
     /// Largest accepted threshold.
@@ -1940,7 +1940,7 @@ mod tests {
             PointyPolicy::default().threshold(),
             pointy::DEFAULT_THRESHOLD
         );
-        assert_eq!(pointy::DEFAULT_THRESHOLD, 5);
+        assert_eq!(pointy::DEFAULT_THRESHOLD, 9);
 
         let obs = obs_for(farm_view(PostRefill::Manual));
         let mut policy = PointyPolicy::try_new(5).expect("5 is valid");
