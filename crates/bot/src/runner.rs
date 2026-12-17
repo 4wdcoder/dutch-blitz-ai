@@ -137,7 +137,7 @@ fn play_round<P: crate::policy::Policy>(
             return Ok((end, view));
         }
 
-        let cands = policy::candidates(you, &view);
+        let cands = policy::candidates(you, &view, policy.allow_post_to_post());
         let obs = Observation {
             you: you.to_owned(),
             view: view.clone(),

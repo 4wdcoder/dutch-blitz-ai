@@ -705,7 +705,7 @@ async fn run_game(
         for offset in 0..n {
             let index = (cursor + offset) % n;
             let player_id = seats[index].player_id.to_string();
-            let candidates = policy::candidates(&player_id, &view);
+            let candidates = policy::candidates(&player_id, &view, false);
             if candidates.is_empty() {
                 continue;
             }

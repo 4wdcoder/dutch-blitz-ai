@@ -19,14 +19,39 @@ The basics are all there, and there's still work to do.
 And also, it's a fun game, I suggest you play it to understand the dynamics before watching this thunderdome-style.
 [Show some love and buy the game HERE!](https://dutchblitz.com)
 
-## The Server
+## Getting Started
 
-Server-authoritative REST API for Dutch Blitz (2–4 players).
+So the easiest way to understand what this codebase does is to just run it from the shell. You start a server, then a few client bots, and watch them play against each other. Once you have the figured out, you can train the player model and add that into the bot mix.
 
-Current status: **Tickets 01–30 plus web-monitor-replay tickets 01–08 — round/game flow, in-memory
-activity, stdout tracing, replay helpers, server-configured lobby join, automated bot clients, live
-SSE monitor stream, HTML monitor/replay pages, and replay playback.**
-Deferred: JSONL file logging, four-player load test, property/fuzz tests.
+To keep all the consoles under control, I use Tmux, as I like having everything in a simple window with panes.
+
+![Console Run](docs/images/ConsoleGameplay.png "Console with gameplay")
+
+Here are the five command lines you can run to play a game.
+
+```bash
+cargo run -p dutch-blitz-server --
+
+cargo run -p dutch-blitz-bot --bin bot-mid -- --server http://127.0.0.1:8080 --name Middie --apm 120 --jitter-pct 20
+
+cargo run -p dutch-blitz-bot --bin bot-pointy -- --server http://127.0.0.1:8080 --name Pointy --apm 120 --jitter-pct 20
+
+cargo run -p dutch-blitz-bot --bin bot-simple -- --server http://127.0.0.1:8080 --name Simpson --apm 120 --jitter-pct 20
+
+cargo run -p dutch-blitz-bot --bin bot-random -- --server http://127.0.0.1:8080 --name Randy --apm 120 --jitter-pct 20
+```
+
+When the last client joins, the game starts automatically, paced according to your actions per minute parameter, just to keep it readable. You can follow along in the console windows, but the web monitor just makes it easier on the eyes.
+
+### The monitor
+
+Once the server is running and you have at least one client joined, you can connect the web monitor. This can be found at the following URL:
+
+<http://127.0.0.1:8080/monitor/>
+
+From there you can pick the lobby, and attach to a game. As the clients join you will be able to see them, and the gameplay that follows. The display is pretty basic, as I didn't feel like wasting tokens on photorealistic cards, but it gets the point across visually.
+
+![Web Gameplay Monitor](docs/images/monitor.png "Web page for monitoring the gameplay")
 
 ## Workspace layout
 
@@ -39,7 +64,12 @@ Deferred: JSONL file logging, four-player load test, property/fuzz tests.
 | `crates/bot` | Automated bot clients (`bot-simple`, `bot-mid`, `bot-pointy`, `bot-ml1`) for training and play-testing |
 | `crates/ml` | Burn feature encoders, datasets, autoencoder/policy training, evaluation, and artifacts for `bot-ml1` |
 
-## Run
+## The Server
+
+The server is basically a REST API for Dutch Blitz, supporting 2–4 players, which manages the game
+state to support multiple concurrent players.
+
+### Run
 
 ```sh
 cargo run -p dutch-blitz-server
@@ -50,7 +80,7 @@ cargo run -p dutch-blitz-server -- --replay-root crates/server/tests/fixtures/re
 The server binds to `127.0.0.1:8080` by default. It logs structured JSON to stdout. Shut it down
 with `Ctrl+C` (graceful shutdown). `--replay-root` / `DBZ_REPLAY_ROOT` defaults to `data/raw`.
 
-## Configuration
+### Configuration
 
 Every setting can be supplied as a CLI flag or environment variable. CLI flags win.
 
@@ -77,7 +107,7 @@ The stall grace must exceed the slowest expected move-plus-pacing latency of the
 30s default is human-safe. Shorter values suit headless collectors that opt into fast stall
 recovery explicitly.
 
-## API overview
+### API overview
 
 Base path `/v1`. Player endpoints require `Authorization: Bearer <token>`.
 
@@ -105,7 +135,7 @@ Base path `/v1`. Player endpoints require `Authorization: Bearer <token>`.
 | `GET` | `/replay/{run}/{index}` | Replay HTML viewer page |
 | `GET` | `/static/{asset}` | Embedded CSS/JS |
 
-## Create and join
+## Create and join clients
 
 ```sh
 # Create
@@ -229,11 +259,6 @@ It uses the same SSE envelope as live mode.
 `round_over`, `game_finished`, `action_id_conflict`, `join_id_conflict`, `internal`,
 `replay_not_found` (404), `invalid_replay_ref` (400), `replay_invalid` (422).
 
-## Silent no-op behavior
-
-A rule-invalid action during active play returns `200 OK` with `{ state_version, view }` and an
-unchanged `state_version`. No reason, training-log record, or monitor event is emitted.
-
 ## Test client
 
 ```sh
@@ -248,7 +273,7 @@ prints public state. It never submits gameplay actions. The old `--create`, `--j
 
 ## Bots
 
-Three automated clients live in `crates/bot` and reuse the same lobby/start flow as
+Five automated clients live in `crates/bot` and reuse the same lobby/start flow as
 the test client. Start the server with a matching `--players` count (e.g. 2 humans
 plus 2 bots means `--players 4`).
 
@@ -256,19 +281,25 @@ plus 2 bots means `--players 4`).
 # Simple sequential bot (plays the first legal Dutch play, deals/recycles, then
 # moves to a post pile as a last resort).
 cargo run -p dutch-blitz-bot --bin bot-simple -- \
-  --server http://127.0.0.1:8080 --name Bot1 --apm 30 --jitter-pct 50
+  --server http://127.0.0.1:8080 --name Simpson --apm 30 --jitter-pct 50
 
 # Mid-heuristic bot: fills empty post piles from Blitz and offloads Blitz
 # cards to post piles before dealing (in Automatic refill mode it also
 # prefers Dutch plays that empty a post pile, triggering a Blitz refill).
 cargo run -p dutch-blitz-bot --bin bot-mid -- \
-  --server http://127.0.0.1:8080 --name Bot2 --apm 30 --jitter-pct 50
+  --server http://127.0.0.1:8080 --name Middie --apm 30 --jitter-pct 50
 
-# Pointy bot: the mid bot plus endgame farming — once its Blitz pile is down
-# to --pointy-threshold cards (default 9) and every opponent still has more,
+# Pointy bot: the mid bot plus endgame farming — once it gets ahead of the
+# other bots in terms of Blitch cards,
 # it plays Wood/Post cards to the Dutch piles instead of shedding Blitz cards.
+# This means once it get ahead of you, it goes for more points over the win.
 cargo run -p dutch-blitz-bot --bin bot-pointy -- \
-  --server http://127.0.0.1:8080 --name Bot3 --apm 30 --pointy-threshold 9
+  --server http://127.0.0.1:8080 --name Pointy --apm 30 --pointy-threshold 5
+
+# Random bot: This bot takes the available plays and randomly selects between them.
+# It does weight the randomness more toward the higher value plays to make it viable.
+cargo run -p dutch-blitz-bot --bin bot-random -- \
+  --server http://127.0.0.1:8080 --name Randy --apm 30
 ```
 
 Shared flags: `--server`, `--name` (required), `--join-id`, `--poll-ms` (default

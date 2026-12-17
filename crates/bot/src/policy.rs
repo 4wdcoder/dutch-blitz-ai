@@ -32,29 +32,33 @@ pub struct Candidate {
 /// Computes all legal candidate actions for the current view.
 ///
 /// Returns an empty list unless the game is `InProgress`. Candidates are
-/// ordered: Dutch plays (Blitz, then Posts, then Wood), `deal_wood`,
-/// `recycle_hand`, Blitz → empty-Post fills (Manual refill mode only),
-/// then legal `move_to_post` moves onto non-empty Posts.
+/// ordered: Dutch plays (Blitz, then Posts, then Wood), Blitz → empty-Post
+/// fills, legal `move_to_post` moves onto Post piles, then `deal_wood` /
+/// `recycle_hand`.
 ///
-/// WARNING: the included `move_to_post` candidates are round-advancing per
-/// the protocol classification (an accepted Post move counts as progress
-/// and suppresses stall rotation), so they can ping-pong/cycle; fixed
-/// `simple`/`mid` refuse longer→shorter and single-card Post moves whose
-/// emptied pile could not be filled/refilled in `last_resort_move`, but
-/// this candidate list does not filter them.
-pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
-    if view.phase != GamePhase::InProgress {
-        return Vec::new();
-    }
+/// Empty-Post targets are evaluated regardless of refill mode (in Automatic
+/// mode they normally won't appear because the server refills immediately, but
+/// candidate generation does not special-case that). The included `move_to_post`
+/// candidates are round-advancing per the protocol (an accepted Post move
+/// counts as progress and suppresses stall rotation), so they can cycle;
+/// Post-to-post moves are excluded by default and can be enabled with
+/// `allow_post_to_post`.
+pub fn candidates(you: &str, view: &PublicGameView, allow_post_to_post: bool) -> Vec<Candidate> {
     let mut out = Vec::new();
+
+    if view.phase != GamePhase::InProgress {
+        return out;
+    }
+
     let me = match view.players.iter().find(|p| p.player_id == you) {
         Some(m) => m,
         None => return out,
     };
     let dutch = &view.dutch_piles;
 
-    // Dutch plays.
+    // 1: Check the Blitz plays
     if let Some(card) = &me.blitz_top {
+        // Blitz -> Dutch
         if let Some(action) = simple::dutch_play(card, &ActionSource::Blitz, dutch) {
             out.push(Candidate {
                 action,
@@ -62,6 +66,8 @@ pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
             });
         }
     }
+
+    // 2: Posts -> Dutch
     for (i, pile) in me.post_piles.iter().enumerate() {
         if let Some(card) = pile.last() {
             let src = ActionSource::Post { index: i as u8 };
@@ -73,6 +79,8 @@ pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
             }
         }
     }
+
+    // 3: Wood -> Dutch
     if let Some(card) = &me.wood_top {
         if let Some(action) = simple::dutch_play(card, &ActionSource::Wood, dutch) {
             out.push(Candidate {
@@ -82,212 +90,104 @@ pub fn candidates(you: &str, view: &PublicGameView) -> Vec<Candidate> {
         }
     }
 
+    // 4: Any Post plays
+    let mut sources: Vec<(ActionSource, &PublicCard)> = Vec::new();
+    if let Some(card) = &me.blitz_top {
+        sources.push((ActionSource::Blitz, card));
+    }
+    for (i, pile) in me.post_piles.iter().enumerate() {
+        if let Some(card) = pile.last() {
+            sources.push((ActionSource::Post { index: i as u8 }, card));
+        }
+    }
+    if let Some(card) = &me.wood_top {
+        sources.push((ActionSource::Wood, card));
+    }
+    for (source, card) in &sources {
+        post_pile_plays(&mut out, me, source, card, allow_post_to_post);
+    }
+
+    // 5: Deal or Recycle wood.
     if me.hand_count > 0 {
         out.push(Candidate {
             action: GameAction::DealWood,
             label: "deal_wood".to_string(),
         });
     }
-    if me.wood_count > 0 && me.hand_count == 0 {
+    else if me.wood_count > 0 {
         out.push(Candidate {
             action: GameAction::RecycleHand,
             label: "recycle_hand".to_string(),
         });
     }
 
-    // Manual-mode Post fills: the Blitz top onto each empty Post. In
-    // Automatic mode empty Posts never persist during play and the server
-    // rejects empty targets, so no fill candidates are offered.
-    if view.post_refill == PostRefill::Manual {
-        if let Some(card) = &me.blitz_top {
-            for (i, pile) in me.post_piles.iter().enumerate() {
-                if pile.is_empty() {
-                    out.push(Candidate {
-                        action: GameAction::MoveToPost {
-                            source: ActionSource::Blitz,
-                            card_id: card.id.clone(),
-                            target_post: i as u8,
-                        },
-                        label: format!("fill_post blitz {} -> post {}", card.id, i),
-                    });
-                }
-            }
-        }
-    }
+    out
+}
 
-    // Legal move_to_post moves (all, not just useful ones).
-    let mut sources: Vec<(ActionSource, &PublicCard)> = Vec::new();
-    if let Some(card) = &me.blitz_top {
-        sources.push((ActionSource::Blitz, card));
+/// Helper: all legal `move_to_post` moves for `card` from `source` onto
+/// each Post pile. Empty piles are always candidates; non-empty piles are
+/// candidates only when the Post-pair rule holds. The source pile is never a
+/// target.
+///
+/// Post-to-post moves are only emitted when `allow_post_to_post` is true.
+fn post_pile_plays(
+    out: &mut Vec<Candidate>,
+    me: &dutch_blitz_protocol::PlayerView,
+    source: &ActionSource,
+    card: &PublicCard,
+    allow_post_to_post: bool,
+) {
+    if !allow_post_to_post && matches!(source, ActionSource::Post { .. }) {
+        return;
     }
-    for (i, pile) in me.post_piles.iter().enumerate() {
-        if let Some(card) = pile.last() {
-            sources.push((ActionSource::Post { index: i as u8 }, card));
-        }
-    }
-    if let Some(card) = &me.wood_top {
-        sources.push((ActionSource::Wood, card));
-    }
-    for (source, card) in &sources {
-        for (target_post, target_pile) in me.post_piles.iter().enumerate() {
-            if let ActionSource::Post { index } = source {
-                if *index as usize == target_post {
-                    continue;
-                }
-            }
-            if target_pile.is_empty() {
+    for (target_post, target_pile) in me.post_piles.iter().enumerate() {
+        // Bypass if the target is the same as the source.
+        if let ActionSource::Post { index } = source {
+            if *index as usize == target_post {
                 continue;
             }
-            let target_top = match target_pile.last() {
-                Some(t) => t,
-                None => continue,
-            };
-            if post_pair_legal(card, target_top) {
-                out.push(Candidate {
-                    action: GameAction::MoveToPost {
-                        source: source.clone(),
-                        card_id: card.id.clone(),
-                        target_post: target_post as u8,
-                    },
-                    label: format!(
-                        "move_to_post {:?} {} -> post {}",
-                        source, card.id, target_post
-                    ),
-                });
-            }
+        }
+
+        if post_move_legal(card, target_pile.last()) {
+            out.push(Candidate {
+                action: GameAction::MoveToPost {
+                    source: source.clone(),
+                    card_id: card.id.clone(),
+                    target_post: target_post as u8,
+                },
+                label: format!("move_to_post {:?} {} -> post {}", source, card.id, target_post),
+            });
         }
     }
-    out
 }
 
 /// A policy chooses the next action (or `None` to wait/poll).
 pub trait Policy {
     /// Returns the next action to submit, if any.
     fn choose(&mut self, obs: &Observation) -> Option<GameAction>;
+
+    /// Whether post-to-post moves should be included in generated candidates.
+    fn allow_post_to_post(&self) -> bool {
+        false
+    }
 }
 
-/// Is `card` legally movable from a Post source onto `target_top`?
+/// Is `card` legally movable onto a Post pile?
 ///
 /// The single Post-pair rule the whole file shares: exactly one lower — via
 /// `checked_add`, which never underflows the way `card.number -
 /// target_top.number` did — and alternating gender (`RULES.MD` "Post Piles").
-fn post_pair_legal(card: &PublicCard, target_top: &PublicCard) -> bool {
-    card.number.checked_add(1) == Some(target_top.number)
-        && card.color.gender() != target_top.color.gender()
-}
-
-/// Fill the lowest-indexed empty Post Pile from the Blitz top (Manual mode).
-///
-/// This is the player-decision replacement for the server's automatic
-/// refill: it sheds a Blitz card and restores a playable slot, and it is
-/// deliberately a policy step — taken promptly by `simple`/`mid` in normal
-/// play, delayed by endgame farming policies. Returns `None` in Automatic
-/// mode (empty Posts never persist and the server rejects empty targets),
-/// when the Blitz pile is empty, or when no Post Pile is empty.
-fn fill_empty_post(
-    me: &dutch_blitz_protocol::PlayerView,
-    post_refill: PostRefill,
-) -> Option<GameAction> {
-    if post_refill != PostRefill::Manual {
-        return None;
-    }
-    let card = me.blitz_top.as_ref()?;
-    let target_post = me.post_piles.iter().position(|pile| pile.is_empty())? as u8;
-    Some(GameAction::MoveToPost {
-        source: ActionSource::Blitz,
-        card_id: card.id.clone(),
-        target_post,
-    })
-}
-
-/// Last-resort `move_to_post` decided from visible information only.
-///
-/// Sources are tried in Blitz -> Posts -> Wood order, consulting only public
-/// card tops, Post pile lengths, and the visible Blitz top:
-///
-/// - `Blitz -> Post` and `Wood -> Post` keep their existing checks (one lower
-///   and alternating gender). The `Wood` arm is shadowed in practice: both
-///   callers return `RecycleHand` whenever `wood_count > 0`, so this helper is
-///   only reached with an empty Wood pile and therefore no `wood_top`.
-/// - A `Post -> Post` source additionally obeys the Post rule: a single-card
-///   source only moves when the visible Blitz top can refill the emptied pile
-///   (Automatic mode) or fill it on a later step (Manual mode) — the gate is
-///   Blitz availability either way — and a longer source is never split onto
-///   a shorter target. Taking a Post top onto a target at least as long as
-///   the source strictly increases `Σ len²`, so Post tops can never cycle
-///   forever (an empty target can only shrink `Σ len²`, which is why this
-///   helper never targets one; fills are the explicit `fill_empty_post`
-///   step). That matters because an accepted Post move counts as progress
-///   on the server — it suppresses the scheduled stall rotation — and a
-///   ping-pong loop would hang the round instead of letting `try_rotate`
-///   end it.
-///
-/// No card hidden under a Post top is ever read: a buried card is face down
-/// for every player (`RULES.MD` "Replacing Empty Post Piles").
-fn last_resort_move(me: &dutch_blitz_protocol::PlayerView) -> Option<GameAction> {
-    // Accessible cards in Blitz -> Posts -> Wood order.
-    let mut sources: Vec<(ActionSource, &PublicCard)> = Vec::new();
-    if let Some(card) = &me.blitz_top {
-        sources.push((ActionSource::Blitz, card));
-    }
-    for (i, pile) in me.post_piles.iter().enumerate() {
-        if let Some(card) = pile.last() {
-            sources.push((ActionSource::Post { index: i as u8 }, card));
+/// Empty targets are always legal.
+fn post_move_legal(card: &PublicCard, target_top: Option<&PublicCard>) -> bool {
+    match target_top {
+        Some(t) => {
+            card.number.checked_add(1) == Some(t.number)
+                && card.color.gender() != t.color.gender()
         }
+        None => true,
     }
-    if let Some(card) = &me.wood_top {
-        sources.push((ActionSource::Wood, card));
-    }
-
-    for (source, card) in &sources {
-        // Source-level Post rule, decided once per source: emptying a
-        // single-card Post refills it from the visible Blitz top (Automatic)
-        // or leaves it empty to be filled from that same top (Manual); with
-        // no Blitz top the pile would only lose a playable slot, so refuse.
-        let post_source = match source {
-            ActionSource::Post { index } => {
-                // ISSUE-39 DEPENDENCY: this depth only means something while
-                // the view keeps the acting player's own Post piles at full
-                // length. If issue 39 truncates them to `[top]`, every pile
-                // reads as 1 here and the length rule below silently
-                // degenerates — with no compile error.
-                let source_len = me.post_piles[*index as usize].len();
-                if source_len == 1 && me.blitz_top.is_none() {
-                    continue;
-                }
-                Some((*index as usize, source_len))
-            }
-            ActionSource::Blitz | ActionSource::Wood => None,
-        };
-
-        for (target_post, target_pile) in me.post_piles.iter().enumerate() {
-            // Target-level Post rules: never move onto the source pile, and
-            // never split a longer source onto a shorter target — only moves
-            // that raise `Σ len²` are allowed, which rules out a cycle.
-            if let Some((source_index, source_len)) = post_source {
-                if source_index == target_post || target_pile.len() < source_len {
-                    continue;
-                }
-            }
-            if target_pile.is_empty() {
-                continue;
-            }
-            let target_top = match target_pile.last() {
-                Some(t) => t,
-                None => continue,
-            };
-            if !post_pair_legal(card, target_top) {
-                continue;
-            }
-            return Some(GameAction::MoveToPost {
-                source: source.clone(),
-                card_id: card.id.clone(),
-                target_post: target_post as u8,
-            });
-        }
-    }
-    None
 }
+
 // #endregion
 
 // #region SimplePolicy - The simple policy is a baseline bot that plays the first legal Dutch play, then deals/recycles, then moves to post.
@@ -307,52 +207,11 @@ pub mod simple {
     use super::*;
 
     /// Chooses the next action for the simple sequential bot.
+    ///
+    /// Uses the first available candidate from the observation (candidate order
+    /// defines priority).
     pub fn choose(obs: &Observation) -> Option<GameAction> {
-        let view = &obs.view;
-        if view.phase != GamePhase::InProgress {
-            return None;
-        }
-        let me = view.players.iter().find(|p| p.player_id == obs.you)?;
-        let dutch = &view.dutch_piles;
-
-        // 1. First legal Dutch play in Blitz -> Posts -> Wood order.
-        if let Some(card) = &me.blitz_top {
-            if let Some(action) = dutch_play(card, &ActionSource::Blitz, dutch) {
-                return Some(action);
-            }
-        }
-        for (i, pile) in me.post_piles.iter().enumerate() {
-            if let Some(card) = pile.last() {
-                let source = ActionSource::Post { index: i as u8 };
-                if let Some(action) = dutch_play(card, &source, dutch) {
-                    return Some(action);
-                }
-            }
-        }
-        if let Some(card) = &me.wood_top {
-            if let Some(action) = dutch_play(card, &ActionSource::Wood, dutch) {
-                return Some(action);
-            }
-        }
-
-        // 2. Fill an empty Post from Blitz (Manual mode): restoring the
-        //    playable slot the automatic refill used to provide for free.
-        if let Some(action) = fill_empty_post(me, view.post_refill) {
-            return Some(action);
-        }
-
-        // 3. Deal wood if hand non-empty.
-        if me.hand_count > 0 {
-            return Some(GameAction::DealWood);
-        }
-
-        // 4. Recycle hand if wood non-empty.
-        if me.wood_count > 0 {
-            return Some(GameAction::RecycleHand);
-        }
-
-        // 5. Last resort: move_to_post when the deal/recycle cycle is exhausted.
-        last_resort_move(me)
+        obs.candidates.first().map(|candidate| candidate.action.clone())
     }
 
     /// Returns a Dutch play for `card` if `dutch` accepts it.
@@ -391,129 +250,43 @@ pub mod mid {
     use super::*;
 
     /// Chooses the next action for the mid bot.
+    ///
+    /// More aggressive than `simple`: prioritizes Blitz-source actions first,
+    /// then Post-to-Dutch plays, then falls back to candidate order.
     pub fn choose(obs: &Observation) -> Option<GameAction> {
-        let view = &obs.view;
-        if view.phase != GamePhase::InProgress {
-            return None;
-        }
-        let me = view.players.iter().find(|p| p.player_id == obs.you)?;
-        let dutch = &view.dutch_piles;
-
-        // 1. Dutch plays: blitz first, then posts, then wood. Post order is
-        //    empty-pile-first in Automatic mode (emptying sheds a Blitz card
-        //    via the refill) and plain index in Manual mode (emptying sheds
-        //    nothing, so the preference has no effect to buy).
-        if let Some(card) = &me.blitz_top {
-            if let Some(action) = dutch_play(card, &ActionSource::Blitz, dutch) {
-                return Some(action);
-            }
-        }
-        // Collect legal post plays.
-        let mut post_plays: Vec<(usize, GameAction)> = Vec::new();
-        for (i, pile) in me.post_piles.iter().enumerate() {
-            if let Some(card) = pile.last() {
-                let source = ActionSource::Post { index: i as u8 };
-                if let Some(action) = dutch_play(card, &source, dutch) {
-                    post_plays.push((i, action));
-                }
-            }
-        }
-        // Sort: Automatic mode prefers the play that empties a pile (its
-        // refill sheds a visible Blitz card); Manual mode is index-only.
-        // The buried cards under the tops are never consulted either way.
-        let automatic = view.post_refill == PostRefill::Automatic;
-        post_plays.sort_by_key(|(i, _)| {
-            let empty = if automatic && me.post_piles[*i].len() == 1 {
-                0
-            } else {
-                1
-            };
-            (empty, *i)
-        });
-        if let Some((_, action)) = post_plays.into_iter().next() {
-            return Some(action);
-        }
-        if let Some(card) = &me.wood_top {
-            if let Some(action) = dutch_play(card, &ActionSource::Wood, dutch) {
-                return Some(action);
-            }
-        }
-
-        // 2. Fill an empty Post from Blitz (Manual mode): shed a -2 Blitz
-        //    card and restore the playable slot, before any other offload.
-        if let Some(action) = fill_empty_post(me, view.post_refill) {
-            return Some(action);
-        }
-
-        // 3. Blitz offloads: shed a -2 Blitz card before dealing.
-        // a. blitz -> post (direct reduction + reveal).
-        if let Some(card) = &me.blitz_top {
-            for (target_post, target_pile) in me.post_piles.iter().enumerate() {
-                if target_pile.is_empty() {
-                    continue;
-                }
-                let target_top = match target_pile.last() {
-                    Some(t) => t,
-                    None => continue,
-                };
-                if !post_pair_legal(card, target_top) {
-                    continue;
-                }
-                return Some(GameAction::MoveToPost {
+        // 1. Any Blitz-source action (Dutch play or move/fill from Blitz).
+        if let Some(action) = obs.candidates.iter().find_map(|c| {
+            let is_blitz_source = matches!(
+                &c.action,
+                GameAction::PlayToDutch {
                     source: ActionSource::Blitz,
-                    card_id: card.id.clone(),
-                    target_post: target_post as u8,
-                });
-            }
-        }
-        // b. post -> post emptying the source (Automatic: the refill sheds
-        //    at once; Manual: step 2 fills the emptied slot next tick, and
-        //    that fill is what sheds), only worthwhile when there is a
-        //    Blitz card to shed.
-        if me.blitz_top.is_some() {
-            for (i, pile) in me.post_piles.iter().enumerate() {
-                if pile.len() != 1 {
-                    continue;
+                    ..
+                } | GameAction::MoveToPost {
+                    source: ActionSource::Blitz,
+                    ..
                 }
-                let card = match pile.last() {
-                    Some(c) => c,
-                    None => continue,
-                };
-                for (target_post, target_pile) in me.post_piles.iter().enumerate() {
-                    if target_post == i {
-                        continue;
-                    }
-                    if target_pile.is_empty() {
-                        continue;
-                    }
-                    let target_top = match target_pile.last() {
-                        Some(t) => t,
-                        None => continue,
-                    };
-                    if !post_pair_legal(card, target_top) {
-                        continue;
-                    }
-                    return Some(GameAction::MoveToPost {
-                        source: ActionSource::Post { index: i as u8 },
-                        card_id: card.id.clone(),
-                        target_post: target_post as u8,
-                    });
-                }
-            }
-        }
-        // 4. Deal wood if hand non-empty.
-        if me.hand_count > 0 {
-            return Some(GameAction::DealWood);
-        }
-        // 5. Recycle hand if wood non-empty.
-        if me.wood_count > 0 {
-            return Some(GameAction::RecycleHand);
-        }
-        // 6. Last-resort move, decided from visible information only.
-        if let Some(action) = last_resort_move(me) {
+            );
+            is_blitz_source.then(|| c.action.clone())
+        }) {
             return Some(action);
         }
-        None
+
+        // 2. Post-to-Dutch plays.
+        if let Some(action) = obs.candidates.iter().find_map(|c| {
+            matches!(
+                &c.action,
+                GameAction::PlayToDutch {
+                    source: ActionSource::Post { .. },
+                    ..
+                }
+            )
+            .then(|| c.action.clone())
+        }) {
+            return Some(action);
+        }
+
+        // 3. Fallback: first available candidate.
+        obs.candidates.first().map(|candidate| candidate.action.clone())
     }
 
     /// Returns a Dutch play for `card` if `dutch` accepts it.
@@ -635,22 +408,16 @@ pub mod pointy {
     /// Chooses the next action for the pointy bot.
     ///
     /// Outside the endgame this is exactly [`super::mid::choose`]. Inside
-    /// it, Blitz cards are never shed, in this order:
+    /// the endgame it prioritizes Dutch plays for points, with Blitz as the
+    /// lowest-priority Dutch source:
     ///
-    /// 1. Wood → Dutch, if the Wood top is Dutch-playable.
-    /// 2. Post → Dutch by index. In Manual refill mode any pile length
-    ///    farms (emptying leaves the pile empty, Blitz untouched); in
-    ///    Automatic mode single-card piles are excluded, because playing
-    ///    one triggers a Blitz refill. Filling an empty Post from Blitz
-    ///    is itself shedding and is reached only via the fallback.
-    /// 3. Hunt: `DealWood` if the hand is non-empty, else `RecycleHand`
-    ///    if the Wood pile is non-empty. Returning `Some` here (rather
-    ///    than `None`) matters: the runner's simple-policy fallback on
-    ///    `None` would shed Blitz instead.
-    /// 4. Fallback: [`super::mid::choose`] unchanged.
-    ///
-    /// `threshold` must be in `1..=9` ([`PointyPolicy::try_new`] enforces
-    /// this for the binary path).
+    /// 1. Wood → Dutch.
+    /// 2. Post → Dutch by candidate order. In Automatic refill mode,
+    ///    single-card Post plays are excluded because they trigger a Blitz
+    ///    refill.
+    /// 3. Blitz → Dutch (lowest-priority Dutch play).
+    /// 4. Hunt: `DealWood` / `RecycleHand`.
+    /// 5. Fallback: [`super::mid::choose`].
     pub fn choose(obs: &Observation, threshold: u8) -> Option<GameAction> {
         debug_assert!(
             (MIN_THRESHOLD..=MAX_THRESHOLD).contains(&threshold),
@@ -663,43 +430,59 @@ pub mod pointy {
         if !is_endgame(view, &obs.you, threshold) {
             return mid::choose(obs);
         }
-        let me = view.players.iter().find(|p| p.player_id == obs.you)?;
-        let dutch = &view.dutch_piles;
 
-        // 1. Farm the Wood top before anything that sheds Blitz.
-        if let Some(card) = &me.wood_top {
-            if let Some(action) = mid::dutch_play(card, &ActionSource::Wood, dutch) {
-                return Some(action);
-            }
+        // 1. Wood -> Dutch (farm points, no Blitz shed).
+        if let Some(action) = obs.candidates.iter().find_map(|c| match &c.action {
+            GameAction::PlayToDutch {
+                source: ActionSource::Wood,
+                ..
+            } => Some(c.action.clone()),
+            _ => None,
+        }) {
+            return Some(action);
         }
 
-        // 2. Farm Post tops by index (mode-aware; see above). The buried
-        //    cards under the tops are never consulted.
-        for (i, pile) in me.post_piles.iter().enumerate() {
-            if pile.is_empty() {
-                continue;
+        // 2. Post -> Dutch (farm points). Skip Automatic single-card posts
+        //    because playing them triggers a Blitz refill.
+        if let Some(action) = obs.candidates.iter().find_map(|c| match &c.action {
+            GameAction::PlayToDutch {
+                source: ActionSource::Post { index },
+                ..
+            } => {
+                let would_refill_blitz = view.post_refill == PostRefill::Automatic
+                    && view
+                        .players
+                        .iter()
+                        .find(|p| p.player_id == obs.you)
+                        .and_then(|me| me.post_piles.get(*index as usize))
+                        .is_some_and(|pile| pile.len() == 1);
+                (!would_refill_blitz).then(|| c.action.clone())
             }
-            if view.post_refill == PostRefill::Automatic && pile.len() == 1 {
-                continue;
-            }
-            if let Some(card) = pile.last() {
-                let source = ActionSource::Post { index: i as u8 };
-                if let Some(action) = mid::dutch_play(card, &source, dutch) {
-                    return Some(action);
-                }
-            }
+            _ => None,
+        }) {
+            return Some(action);
         }
 
-        // 3. Hunt through the Wood pile for a farmed card.
-        if me.hand_count > 0 {
-            return Some(GameAction::DealWood);
-        }
-        if me.wood_count > 0 {
-            return Some(GameAction::RecycleHand);
+        // 3. Blitz -> Dutch is the lowest-priority Dutch play in endgame.
+        if let Some(action) = obs.candidates.iter().find_map(|c| match &c.action {
+            GameAction::PlayToDutch {
+                source: ActionSource::Blitz,
+                ..
+            } => Some(c.action.clone()),
+            _ => None,
+        }) {
+            return Some(action);
         }
 
-        // 4. Nothing to farm and nowhere to hunt: plain mid, shedding and
-        //    all (fills, offloads, emptying plays) in mid's order.
+        // 4. Hunt through the Wood pile for a farmed card.
+        if let Some(action) = obs.candidates.iter().find_map(|c| match &c.action {
+            GameAction::DealWood | GameAction::RecycleHand => Some(c.action.clone()),
+            _ => None,
+        }) {
+            return Some(action);
+        }
+
+        // 5. Nothing to farm and nowhere to hunt: plain mid.
         mid::choose(obs)
     }
 }
@@ -708,7 +491,8 @@ pub mod pointy {
 
 // #region RandomPolicy
 
-/// A policy that chooses uniformly among the candidate actions.
+/// A policy that chooses randomly among the candidate actions, applying more weight
+/// to the earlier, higher-value candidates.
 #[derive(Debug)]
 pub struct RandomPolicy {
     rng: rand::rngs::StdRng,
@@ -727,11 +511,19 @@ impl RandomPolicy {
 impl Policy for RandomPolicy {
     fn choose(&mut self, obs: &Observation) -> Option<GameAction> {
         use rand::Rng;
-        if obs.candidates.is_empty() {
+        let len = obs.candidates.len();
+        if len == 0 {
             return None;
         }
-        let index = self.rng.gen_range(0..obs.candidates.len());
-        Some(obs.candidates[index].action.clone())
+        if len == 1 {
+            return Some(obs.candidates[0].action.clone());
+        }
+
+        // Approximate decreasing weights in constant time. Squaring a uniform
+        // draw favors lower indices.
+        let draw: f64 = self.rng.gen();
+        let index = ((draw * draw) * len as f64).floor() as usize;
+        Some(obs.candidates[index.min(len - 1)].action.clone())
     }
 }
 
@@ -791,7 +583,7 @@ mod tests {
     }
 
     fn obs_for(view: PublicGameView) -> Observation {
-        let candidates = candidates("p1", &view);
+        let candidates = candidates("p1", &view, false);
         Observation {
             you: "p1".to_string(),
             view,
@@ -861,11 +653,8 @@ mod tests {
             view
         };
 
-        let expected = GameAction::MoveToPost {
-            source: ActionSource::Post { index: 1 },
-            card_id: source_top.id.clone(),
-            target_post: 0,
-        };
+        // Post-to-post moves are excluded by default, so no move is available.
+        let expected: Option<GameAction> = None;
         let view_a = view_with(&base_buried);
 
         for slot in 0..base_buried.len() {
@@ -873,14 +662,14 @@ mod tests {
             flipped[slot] = alt_buried[slot].clone();
             let view_b = view_with(&flipped);
             assert_eq!(
-                candidates("p1", &view_a),
-                candidates("p1", &view_b),
+                candidates("p1", &view_a, false),
+                candidates("p1", &view_b, false),
                 "candidates must not read the buried Post card (slot {slot})"
             );
         }
 
-        // `mid` is checked before `simple`: on the pre-fix code
-        // `simple::last_resort_move` underflows on any legal pair, so running
+        // `mid` is checked before `simple`: on the pre-fix code the
+        // last-resort Post-move path underflowed on any legal pair, so running
         // it first would crash before the oracle check gets to fail.
         for choose in [
             mid::choose as fn(&Observation) -> Option<GameAction>,
@@ -898,7 +687,7 @@ mod tests {
                 );
                 assert_eq!(
                     a,
-                    Some(expected.clone()),
+                    expected.clone(),
                     "the same legal move must be chosen in both views (slot {slot})"
                 );
             }
@@ -943,8 +732,8 @@ mod tests {
         );
 
         assert_eq!(
-            candidates("p1", &view_a),
-            candidates("p1", &view_b),
+            candidates("p1", &view_a, false),
+            candidates("p1", &view_b, false),
             "candidates must not read the buried Post cards"
         );
 
@@ -986,14 +775,9 @@ mod tests {
             vec![vec![target_top], vec![source_under, source_top]],
         )];
         let obs = obs_for(view);
-        assert!(
-            simple::choose(&obs).is_none(),
-            "simple must not split a 2-card Post onto a 1-card Post"
-        );
-        assert!(
-            mid::choose(&obs).is_none(),
-            "mid must not split a 2-card Post onto a 1-card Post"
-        );
+        // Post-to-post moves are excluded by default.
+        assert!(simple::choose(&obs).is_none());
+        assert!(mid::choose(&obs).is_none());
     }
 
     /// Emptying a single-card Post refills it from the Blitz top; with an
@@ -1014,14 +798,9 @@ mod tests {
             vec![vec![target_under, target_top], vec![source_top]],
         )];
         let obs = obs_for(view);
-        assert!(
-            simple::choose(&obs).is_none(),
-            "simple must not empty a Post when the Blitz top cannot refill it"
-        );
-        assert!(
-            mid::choose(&obs).is_none(),
-            "mid must not empty a Post when the Blitz top cannot refill it"
-        );
+        // Post-to-post moves are excluded by default.
+        assert!(simple::choose(&obs).is_none());
+        assert!(mid::choose(&obs).is_none());
     }
 
     /// The old `card.number - target_top.number` check underflowed `u8` when
@@ -1058,7 +837,7 @@ mod tests {
         let mut view = base_view();
         let blitz_top = Some(card("p1:blue:1", CardColor::Blue, 1));
         view.players = vec![player_with(blitz_top, 5, None, 0, 0, vec![vec![]])];
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         let obs = Observation {
             you: "p1".to_string(),
             view,
@@ -1076,21 +855,24 @@ mod tests {
     #[test]
     fn falls_back_to_deal_wood() {
         let mut view = base_view();
-        // no legal dutch play (blitz top 5, dutch empty)
+        // No Dutch play, no empty posts, no legal post move; hand is non-empty.
         let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
-        view.players = vec![player_with(blitz_top, 5, None, 0, 3, vec![vec![]])];
-        let cands = candidates("p1", &view);
-        let obs = Observation {
-            you: "p1".to_string(),
-            view,
-            candidates: cands,
-        };
+        view.players = vec![player_with(
+            blitz_top,
+            5,
+            None,
+            0,
+            3,
+            vec![vec![card("p1:blue:6", CardColor::Blue, 6)]],
+        )];
+        let obs = obs_for(view);
         assert!(matches!(simple::choose(&obs), Some(GameAction::DealWood)));
     }
 
     #[test]
     fn falls_back_to_recycle_hand() {
         let mut view = base_view();
+        // No Dutch play, no empty posts, no legal post move; hand empty, wood non-empty.
         let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
         view.players = vec![player_with(
             blitz_top,
@@ -1098,14 +880,9 @@ mod tests {
             Some(card("p1:red:2", CardColor::Red, 2)),
             4,
             0,
-            vec![vec![]],
+            vec![vec![card("p1:blue:6", CardColor::Blue, 6)]],
         )];
-        let cands = candidates("p1", &view);
-        let obs = Observation {
-            you: "p1".to_string(),
-            view,
-            candidates: cands,
-        };
+        let obs = obs_for(view);
         assert!(matches!(
             simple::choose(&obs),
             Some(GameAction::RecycleHand)
@@ -1113,13 +890,11 @@ mod tests {
     }
 
     #[test]
-    fn last_resort_move_to_post() {
+    fn post_to_post_moves_are_opt_in() {
         let mut view = base_view();
         view.dutch_piles.red = vec![dutch_pile(Some(2))];
         let source_top = card("p1:blue:4", CardColor::Blue, 4);
         let target_top = card("p1:yellow:5", CardColor::Yellow, 5);
-        // The source Post holds a single card, so emptying it refills from the
-        // visible Blitz top: a legal move with known consequences.
         view.players = vec![player_with(
             Some(card("p1:blue:9", CardColor::Blue, 9)),
             3,
@@ -1128,31 +903,32 @@ mod tests {
             0,
             vec![vec![target_top], vec![source_top]],
         )];
-        let obs = obs_for(view);
-        let action = simple::choose(&obs).expect("simple should move the single-card Post top");
+
+        // Default: post-to-post excluded.
+        let obs_default = obs_for(view.clone());
         assert!(
-            matches!(
-                action,
+            !obs_default.candidates.iter().any(|c| matches!(
+                &c.action,
                 GameAction::MoveToPost {
-                    source: ActionSource::Post { index: 1 },
-                    target_post: 0,
+                    source: ActionSource::Post { .. },
                     ..
                 }
-            ),
-            "expected post 1 -> post 0, got {action:?}"
+            )),
+            "post-to-post candidates are excluded by default"
         );
-        let mid_action = mid::choose(&obs).expect("mid should move the single-card Post top");
-        assert!(
-            matches!(
-                mid_action,
-                GameAction::MoveToPost {
-                    source: ActionSource::Post { index: 1 },
-                    target_post: 0,
-                    ..
-                }
-            ),
-            "expected post 1 -> post 0, got {mid_action:?}"
-        );
+        assert!(simple::choose(&obs_default).is_none());
+        assert!(mid::choose(&obs_default).is_none());
+
+        // Opt-in: post-to-post included.
+        let cands = candidates("p1", &view, true);
+        assert!(cands.iter().any(|c| matches!(
+            &c.action,
+            GameAction::MoveToPost {
+                source: ActionSource::Post { index: 1 },
+                target_post: 0,
+                ..
+            }
+        )));
     }
 
     /// The re-enabled `Blitz -> Post` last resort: hand and wood are empty, no
@@ -1198,7 +974,7 @@ mod tests {
     fn candidates_empty_outside_in_progress() {
         let mut view = base_view();
         view.phase = GamePhase::Waiting;
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         assert!(cands.is_empty());
     }
 
@@ -1207,7 +983,7 @@ mod tests {
         let mut view = base_view();
         let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
         view.players = vec![player_with(blitz_top, 5, None, 0, 3, vec![vec![]])];
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         assert!(cands
             .iter()
             .any(|c| matches!(c.action, GameAction::DealWood)));
@@ -1225,7 +1001,7 @@ mod tests {
             0,
             vec![vec![]],
         )];
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         assert!(cands
             .iter()
             .any(|c| matches!(c.action, GameAction::RecycleHand)));
@@ -1234,7 +1010,7 @@ mod tests {
     #[test]
     fn custom_policy_returns_canned_action() {
         let view = base_view();
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         let obs = Observation {
             you: "p1".to_string(),
             view,
@@ -1251,7 +1027,7 @@ mod tests {
         let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
         let post_top = card("p1:blue:7", CardColor::Blue, 7); // same gender as blue -> not legal move
         view.players = vec![player_with(blitz_top, 1, None, 0, 0, vec![vec![post_top]])];
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         let obs = Observation {
             you: "p1".to_string(),
             view,
@@ -1266,7 +1042,7 @@ mod tests {
         let mut view = base_view();
         let blitz_top = Some(card("p1:blue:1", CardColor::Blue, 1));
         view.players = vec![player_with(blitz_top, 5, None, 0, 0, vec![vec![]])];
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         let obs = Observation {
             you: "p1".to_string(),
             view,
@@ -1312,7 +1088,7 @@ mod tests {
             0,
             vec![vec![c0], vec![c1b, c1a]],
         )];
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         let obs = Observation {
             you: "p1".to_string(),
             view,
@@ -1342,7 +1118,7 @@ mod tests {
             0,
             vec![vec![target_top]],
         )];
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         let obs = Observation {
             you: "p1".to_string(),
             view,
@@ -1362,13 +1138,15 @@ mod tests {
     fn mid_falls_back_to_deal_wood() {
         let mut view = base_view();
         let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
-        view.players = vec![player_with(blitz_top, 5, None, 0, 3, vec![vec![]])];
-        let cands = candidates("p1", &view);
-        let obs = Observation {
-            you: "p1".to_string(),
-            view,
-            candidates: cands,
-        };
+        view.players = vec![player_with(
+            blitz_top,
+            5,
+            None,
+            0,
+            3,
+            vec![vec![card("p1:blue:6", CardColor::Blue, 6)]],
+        )];
+        let obs = obs_for(view);
         assert!(matches!(mid::choose(&obs), Some(GameAction::DealWood)));
     }
 
@@ -1411,7 +1189,7 @@ mod tests {
     #[test]
     fn mid_post_emptying_offload() {
         // No Dutch play. post0 has a single card that can move to post1, emptying post0
-        // -> blitz refill. Should be chosen.
+        // -> blitz refill. Post-to-post is opt-in; default excludes it.
         let mut view = base_view();
         let blitz_top = Some(card("p1:blue:9", CardColor::Blue, 9));
         let moving = card("p1:blue:5", CardColor::Blue, 5);
@@ -1424,20 +1202,18 @@ mod tests {
             0,
             vec![vec![moving], vec![target_top]],
         )];
-        let cands = candidates("p1", &view);
-        let obs = Observation {
-            you: "p1".to_string(),
-            view,
-            candidates: cands,
-        };
-        let action = mid::choose(&obs);
-        assert!(matches!(
-            action,
-            Some(GameAction::MoveToPost {
+        let obs = obs_for(view.clone());
+        assert!(simple::choose(&obs).is_none());
+        assert!(mid::choose(&obs).is_none());
+
+        let cands = candidates("p1", &view, true);
+        assert!(cands.iter().any(|c| matches!(
+            &c.action,
+            GameAction::MoveToPost {
                 source: ActionSource::Post { index: 0 },
                 ..
-            })
-        ));
+            }
+        )));
     }
 
     #[test]
@@ -1450,14 +1226,9 @@ mod tests {
             Some(card("p1:red:2", CardColor::Red, 2)),
             4,
             0,
-            vec![vec![]],
+            vec![vec![card("p1:blue:6", CardColor::Blue, 6)]],
         )];
-        let cands = candidates("p1", &view);
-        let obs = Observation {
-            you: "p1".to_string(),
-            view,
-            candidates: cands,
-        };
+        let obs = obs_for(view);
         assert!(matches!(mid::choose(&obs), Some(GameAction::RecycleHand)));
     }
 
@@ -1466,7 +1237,7 @@ mod tests {
         let mut view = base_view();
         let blitz_top = Some(card("p1:blue:1", CardColor::Blue, 1));
         view.players = vec![player_with(blitz_top, 5, None, 0, 0, vec![vec![]])];
-        let cands = candidates("p1", &view);
+        let cands = candidates("p1", &view, false);
         let obs = Observation {
             you: "p1".to_string(),
             view,
@@ -1529,10 +1300,11 @@ mod tests {
         ));
     }
 
-    /// Automatic mode never offers (or takes) a fill: the candidate the
-    /// Manual server accepts onto an empty Post is absent entirely.
+    /// Empty-Post fill candidates are generated regardless of refill mode.
+    /// (In Automatic mode the server normally refills immediately, so such a
+    /// view is uncommon in practice; candidate generation does not special-case it.)
     #[test]
-    fn automatic_mode_has_no_fill_candidate() {
+    fn empty_post_fill_candidate_is_mode_agnostic() {
         let mut view = base_view();
         let blitz_top = Some(card("p1:blue:5", CardColor::Blue, 5));
         view.players = vec![player_with(
@@ -1543,9 +1315,9 @@ mod tests {
             0,
             vec![vec![], vec![card("p1:yellow:6", CardColor::Yellow, 6)]],
         )];
-        let automatic = candidates("p1", &view);
+        let automatic = candidates("p1", &view, false);
         assert!(
-            !automatic.iter().any(|c| matches!(
+            automatic.iter().any(|c| matches!(
                 &c.action,
                 GameAction::MoveToPost {
                     source: ActionSource::Blitz,
@@ -1553,11 +1325,11 @@ mod tests {
                     ..
                 }
             )),
-            "Automatic views offer no Blitz fill onto the empty Post"
+            "Automatic views still offer the Blitz fill onto an empty Post"
         );
 
         view.post_refill = PostRefill::Manual;
-        let manual = candidates("p1", &view);
+        let manual = candidates("p1", &view, false);
         assert!(
             manual.iter().any(|c| matches!(
                 &c.action,
@@ -1571,10 +1343,9 @@ mod tests {
         );
     }
 
-    /// Post-play ordering follows the refill mode: Automatic prefers the
-    /// emptying play (its refill sheds Blitz); Manual is index-only.
+    /// Mid picks Post-to-Dutch plays by candidate order (index order).
     #[test]
-    fn mid_post_order_depends_on_refill_mode() {
+    fn mid_post_play_follows_candidate_order() {
         let build = |post_refill: PostRefill| {
             let mut view = base_view();
             view.post_refill = post_refill;
@@ -1602,16 +1373,9 @@ mod tests {
                 other => panic!("expected a Post Dutch play, got {other:?}"),
             };
 
-        assert_eq!(
-            source_index(&build(PostRefill::Automatic), mid::choose),
-            1,
-            "Automatic prefers the emptying Post (refill sheds Blitz)"
-        );
-        assert_eq!(
-            source_index(&build(PostRefill::Manual), mid::choose),
-            0,
-            "Manual ordering is plain index: emptying sheds nothing"
-        );
+        // Candidate order is index order for Post Dutch plays.
+        assert_eq!(source_index(&build(PostRefill::Automatic), mid::choose), 0);
+        assert_eq!(source_index(&build(PostRefill::Manual), mid::choose), 0);
     }
 
     fn opponent_with(id: &str, blitz_count: usize) -> PlayerView {
@@ -1785,7 +1549,7 @@ mod tests {
     }
 
     #[test]
-    fn pointy_hunts_before_shedding() {
+    fn pointy_plays_low_priority_blitz_dutch_before_hunting() {
         let build = |hand_count: usize| {
             let mut view = base_view();
             view.post_refill = PostRefill::Manual;
@@ -1803,15 +1567,45 @@ mod tests {
             ];
             obs_for(view)
         };
+        // Blitz Dutch is a point move; it's lowest priority among Dutch moves
+        // but still preferred over hunting.
+        let expected = Some(GameAction::PlayToDutch {
+            source: ActionSource::Blitz,
+            card_id: "p1:blue:2".to_string(),
+            target_color: CardColor::Blue,
+        });
+        assert_eq!(pointy::choose(&build(3), 5), expected);
+        assert_eq!(pointy::choose(&build(0), 5), expected);
+    }
+
+    #[test]
+    fn pointy_hunts_when_no_dutch_points_available() {
+        let build = |hand_count: usize| {
+            let mut view = base_view();
+            view.post_refill = PostRefill::Manual;
+            view.dutch_piles.blue = vec![dutch_pile(Some(2))];
+            view.players = vec![
+                player_with(
+                    Some(card("p1:blue:2", CardColor::Blue, 2)),
+                    3,
+                    Some(card("p1:red:9", CardColor::Red, 9)),
+                    5,
+                    hand_count,
+                    vec![vec![], vec![card("p1:yellow:9", CardColor::Yellow, 9)]],
+                ),
+                opponent_with("p2", 5),
+            ];
+            obs_for(view)
+        };
         assert_eq!(
             pointy::choose(&build(3), 5),
             Some(GameAction::DealWood),
-            "hunt deals before any Blitz-shedding fill/offload/play"
+            "hunt deals when no Dutch point move is available"
         );
         assert_eq!(
             pointy::choose(&build(0), 5),
             Some(GameAction::RecycleHand),
-            "hunt recycles before shedding when the hand is empty"
+            "hunt recycles when no Dutch point move is available and hand is empty"
         );
     }
 

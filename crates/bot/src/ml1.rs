@@ -200,6 +200,10 @@ impl Policy for Ml1Policy {
             Err(reason) => self.fallback_action(obs, &reason),
         }
     }
+
+    fn allow_post_to_post(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -254,7 +258,7 @@ mod tests {
             wood_top: None,
             hand_count: 3,
         }];
-        let cands = policy::candidates("p1", &view);
+        let cands = policy::candidates("p1", &view, false);
         assert!(!cands.is_empty(), "fixture must offer a legal action");
         Observation {
             you: "p1".to_string(),

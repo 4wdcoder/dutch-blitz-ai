@@ -385,7 +385,7 @@ async fn ml1_bot_plays_a_round_using_the_artifact() {
     assert!(!submitted.is_empty(), "ml1 submitted no actions");
 
     let model_chosen = submitted.iter().filter(|record| {
-        let candidates = policy::candidates(player_id, &record.observation_before);
+        let candidates = policy::candidates(player_id, &record.observation_before, false);
         let actions: Vec<GameAction> = candidates.iter().map(|c| c.action.clone()).collect();
         let Ok(Some(chosen)) = artifact.choose_action(&record.observation_before, &actions) else {
             return false;
