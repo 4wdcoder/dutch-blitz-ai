@@ -110,7 +110,7 @@ pub struct StartRelease {
 /// Result of submitting an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionOutcome {
-    /// State version after the request (unchanged for a silent no-op).
+    /// State version after the request.
     pub state_version: u64,
     /// Public view after the request.
     pub view: Arc<PublicGameView>,
@@ -134,6 +134,9 @@ pub enum ActionError {
     /// The request is not valid in the current phase.
     #[error("the request is not valid in the current phase")]
     InvalidRequest,
+    /// The move is not legal in the current game state.
+    #[error("the move is not legal in the current game state")]
+    InvalidMove,
 }
 
 /// Public activity event broadcast to monitors.
@@ -971,7 +974,7 @@ impl GameSlot {
         let hidden = match state.hidden.as_mut() {
             Some(hidden) => hidden,
             None => {
-                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                return Err(ActionError::InvalidMove);
             }
         };
 
@@ -982,7 +985,7 @@ impl GameSlot {
         {
             Some(index) => index,
             None => {
-                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                return Err(ActionError::InvalidMove);
             }
         };
 
@@ -990,7 +993,7 @@ impl GameSlot {
         if let GameAction::DealWood = &action {
             let hand_len = hidden.players[player_index].hand.len();
             if hand_len == 0 {
-                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                return Err(ActionError::InvalidMove);
             }
             let count = hand_len.min(3);
             {
@@ -1048,7 +1051,7 @@ impl GameSlot {
             let hand_empty = hidden.players[player_index].hand.is_empty();
             let wood_nonempty = !hidden.players[player_index].wood.is_empty();
             if !(hand_empty && wood_nonempty) {
-                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                return Err(ActionError::InvalidMove);
             }
 
             {
@@ -1226,6 +1229,11 @@ impl GameSlot {
                                     move_target_index = Some(target_idx);
                                 }
                             }
+                        } else if matches!(move_source, ActionSource::Post { .. }) {
+                            // Pointless/illegal post-to-empty-post shuffle (e.g.
+                            // moving the only card in a post to another empty
+                            // post).
+                            return Err(ActionError::InvalidMove);
                         }
                     } else {
                         if let Some(target_top) = target_pile.last().cloned() {
@@ -1255,21 +1263,20 @@ impl GameSlot {
                                         }
                                         _ => false,
                                     };
-                                    if !same_post {
-                                        let one_lower = top.number + 1 == target_top.number;
-                                        let alt_gender =
-                                            top.color.gender() != target_top.color.gender();
-                                        if one_lower && alt_gender {
-                                            is_valid = true;
-                                            played_card = Some(top);
-                                            move_target_index = Some(target_idx);
-                                            source_post_index = match move_source {
-                                                ActionSource::Post { index } => {
-                                                    Some(*index as usize)
-                                                }
-                                                _ => None,
-                                            };
-                                        }
+                                    if same_post {
+                                        return Err(ActionError::InvalidMove);
+                                    }
+                                    let one_lower = top.number + 1 == target_top.number;
+                                    let alt_gender =
+                                        top.color.gender() != target_top.color.gender();
+                                    if one_lower && alt_gender {
+                                        is_valid = true;
+                                        played_card = Some(top);
+                                        move_target_index = Some(target_idx);
+                                        source_post_index = match move_source {
+                                            ActionSource::Post { index } => Some(*index as usize),
+                                            _ => None,
+                                        };
                                     }
                                 }
                             }
@@ -1280,14 +1287,14 @@ impl GameSlot {
         }
 
         if !is_valid {
-            return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+            return Err(ActionError::InvalidMove);
         }
 
         // Apply the mutation.
         let played = match played_card {
             Some(card) => card,
             None => {
-                return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                return Err(ActionError::InvalidMove);
             }
         };
 
@@ -1357,7 +1364,7 @@ impl GameSlot {
                     if let Some(pile) = hidden.dutch_piles.get_mut(idx) {
                         pile.cards.push(played.clone());
                     } else {
-                        return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                        return Err(ActionError::InvalidMove);
                     }
                 }
                 Some(DutchTarget::New) => {
@@ -1367,7 +1374,7 @@ impl GameSlot {
                     });
                 }
                 None => {
-                    return Ok(self.cache_noop(&mut state, player_id, action_id, action));
+                    return Err(ActionError::InvalidMove);
                 }
             }
         }
@@ -1490,37 +1497,6 @@ impl GameSlot {
             state_version: after_version,
             view: after_view,
         })
-    }
-
-    fn cache_noop(
-        &self,
-        state: &mut GameState,
-        player_id: Uuid,
-        action_id: String,
-        action: GameAction,
-    ) -> ActionOutcome {
-        // state unchanged
-        let view = Arc::clone(&state.view);
-        let version = state.state_version;
-        let payload_json = serde_json::to_string(&action).unwrap_or_default();
-
-        let cache = state.action_cache.entry(player_id).or_default();
-        cache.push_back((
-            action_id,
-            CachedAction {
-                payload_json,
-                state_version: version,
-                view: Arc::clone(&view),
-            },
-        ));
-        if cache.len() > 256 {
-            cache.pop_front();
-        }
-
-        ActionOutcome {
-            state_version: version,
-            view,
-        }
     }
 
     /// Loads a round-start hidden snapshot into this slot for replay.
@@ -2790,7 +2766,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manual_wood_and_post_moves_to_empty_post_are_noops() {
+    async fn manual_wood_move_to_empty_post_returns_invalid_move_error() {
         let (slot, alice_id, _) = start_two("Alice", "Bob").await;
         set_hidden(&slot, alice_id, |player, _| {
             player.post_piles = vec![
@@ -2806,32 +2782,87 @@ mod tests {
         });
         let version_before = slot.view().state_version;
 
-        for (action_id, action) in [
-            (
+        let err = slot
+            .apply_action(
+                alice_id,
                 "manual-wood-to-empty".to_owned(),
                 GameAction::MoveToPost {
                     source: ActionSource::Wood,
                     card_id: "p1:blue:4".to_owned(),
                     target_post: 0,
                 },
-            ),
-            (
+            )
+            .expect_err("invalid move should return error");
+        assert_eq!(err, ActionError::InvalidMove);
+        assert_eq!(
+            slot.view().state_version,
+            version_before,
+            "only a Blitz source may fill an empty Post"
+        );
+    }
+
+    #[tokio::test]
+    async fn post_to_empty_post_returns_invalid_move_error() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, _| {
+            player.post_piles = vec![
+                Vec::new(),
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 5)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            player.blitz = vec![hidden_card("p1", dutch_blitz_core::Color::Red, 9)];
+            player.wood = vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 4)];
+            player.hand = Vec::new();
+        });
+        let version_before = slot.view().state_version;
+
+        let err = slot
+            .apply_action(
+                alice_id,
                 "manual-post-to-empty".to_owned(),
                 GameAction::MoveToPost {
                     source: ActionSource::Post { index: 1 },
                     card_id: "p1:yellow:5".to_owned(),
                     target_post: 0,
                 },
-            ),
-        ] {
-            slot.apply_action(alice_id, action_id, action)
-                .expect("invalid move is a silent no-op");
-            assert_eq!(
-                slot.view().state_version,
-                version_before,
-                "only a Blitz source may fill an empty Post"
-            );
-        }
+            )
+            .expect_err("post-to-empty-post should be rejected");
+        assert_eq!(err, ActionError::InvalidMove);
+        assert_eq!(slot.view().state_version, version_before);
+    }
+
+    #[tokio::test]
+    async fn post_to_same_post_returns_invalid_move_error() {
+        let (slot, alice_id, _) = start_two("Alice", "Bob").await;
+        set_hidden(&slot, alice_id, |player, _| {
+            player.post_piles = vec![
+                vec![hidden_card("p1", dutch_blitz_core::Color::Yellow, 5)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ];
+            player.blitz = vec![hidden_card("p1", dutch_blitz_core::Color::Red, 9)];
+            player.wood = vec![hidden_card("p1", dutch_blitz_core::Color::Blue, 4)];
+            player.hand = Vec::new();
+        });
+        let version_before = slot.view().state_version;
+
+        let err = slot
+            .apply_action(
+                alice_id,
+                "post-to-same-post".to_owned(),
+                GameAction::MoveToPost {
+                    source: ActionSource::Post { index: 0 },
+                    card_id: "p1:yellow:5".to_owned(),
+                    target_post: 0,
+                },
+            )
+            .expect_err("same-post move should be rejected");
+        assert_eq!(err, ActionError::InvalidMove);
+        assert_eq!(slot.view().state_version, version_before);
     }
 
     #[tokio::test]

@@ -113,8 +113,7 @@ pub fn candidates(you: &str, view: &PublicGameView, allow_post_to_post: bool) ->
             action: GameAction::DealWood,
             label: "deal_wood".to_string(),
         });
-    }
-    else if me.wood_count > 0 {
+    } else if me.wood_count > 0 {
         out.push(Candidate {
             action: GameAction::RecycleHand,
             label: "recycle_hand".to_string(),
@@ -155,7 +154,10 @@ fn post_pile_plays(
                     card_id: card.id.clone(),
                     target_post: target_post as u8,
                 },
-                label: format!("move_to_post {:?} {} -> post {}", source, card.id, target_post),
+                label: format!(
+                    "move_to_post {:?} {} -> post {}",
+                    source, card.id, target_post
+                ),
             });
         }
     }
@@ -181,8 +183,7 @@ pub trait Policy {
 fn post_move_legal(card: &PublicCard, target_top: Option<&PublicCard>) -> bool {
     match target_top {
         Some(t) => {
-            card.number.checked_add(1) == Some(t.number)
-                && card.color.gender() != t.color.gender()
+            card.number.checked_add(1) == Some(t.number) && card.color.gender() != t.color.gender()
         }
         None => true,
     }
@@ -211,7 +212,9 @@ pub mod simple {
     /// Uses the first available candidate from the observation (candidate order
     /// defines priority).
     pub fn choose(obs: &Observation) -> Option<GameAction> {
-        obs.candidates.first().map(|candidate| candidate.action.clone())
+        obs.candidates
+            .first()
+            .map(|candidate| candidate.action.clone())
     }
 
     /// Returns a Dutch play for `card` if `dutch` accepts it.
@@ -286,7 +289,9 @@ pub mod mid {
         }
 
         // 3. Fallback: first available candidate.
-        obs.candidates.first().map(|candidate| candidate.action.clone())
+        obs.candidates
+            .first()
+            .map(|candidate| candidate.action.clone())
     }
 
     /// Returns a Dutch play for `card` if `dutch` accepts it.

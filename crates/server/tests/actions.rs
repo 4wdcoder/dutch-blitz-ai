@@ -160,7 +160,7 @@ async fn valid_blitz_play_increments_version_and_reveals_next() {
 }
 
 #[tokio::test]
-async fn invalid_play_is_silent_noop() {
+async fn invalid_play_returns_invalid_move_error() {
     let app = app_with_seed(6);
     let game_id = create_game(&app, 6).await;
     let alice = join(&app, &game_id, "Alice").await;
@@ -207,9 +207,22 @@ async fn invalid_play_is_silent_noop() {
         )
         .await
         .expect("router should respond");
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
     let body = json_body(response).await;
-    assert_eq!(body["state_version"], version_before);
+    assert_eq!(body["error"]["code"], "invalid_move");
+
+    let get_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/v1/games/{game_id}"))
+                .body(Body::empty())
+                .expect("valid get"),
+        )
+        .await
+        .expect("router should respond");
+    let view_after = json_body(get_resp).await;
+    assert_eq!(view_after["state_version"], version_before);
 }
 
 #[tokio::test]

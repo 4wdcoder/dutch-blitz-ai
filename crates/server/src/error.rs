@@ -133,6 +133,15 @@ impl ApiError {
         }
     }
 
+    /// Returns a 409 error with the `invalid_move` code.
+    pub fn invalid_move(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "invalid_move",
+            message: message.into(),
+        }
+    }
+
     /// Returns a 409 error with the `join_id_conflict` code.
     pub fn join_id_conflict(message: impl Into<String>) -> Self {
         Self {

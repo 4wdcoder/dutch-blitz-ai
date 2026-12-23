@@ -435,19 +435,25 @@ async fn concurrent_plays_for_the_same_accepting_pile_apply_exactly_once() {
     });
 
     let (r1, r2) = tokio::join!(h1, h2);
-    let o1 = r1.unwrap().unwrap();
-    let o2 = r2.unwrap().unwrap();
+    let r1 = r1.unwrap();
+    let r2 = r2.unwrap();
+    let ok_count = [&r1, &r2].iter().filter(|r| r.is_ok()).count();
+    let invalid_count = [&r1, &r2]
+        .iter()
+        .filter(|r| matches!(r, Err(dutch_blitz_server::ActionError::InvalidMove)))
+        .count();
+    assert_eq!(ok_count, 1, "exactly one concurrent play should apply");
+    assert_eq!(
+        invalid_count, 1,
+        "the losing concurrent play should be rejected as invalid"
+    );
 
     let view_after = slot.view();
-    let version_after = view_after.state_version;
     // Exactly one applied: the first Blue 2 extends the pile to 2; the second
     // sees a top of 2 and cannot play a 2.
     let blue_piles = &view_after.dutch_piles.blue;
     assert_eq!(blue_piles.len(), 1);
     assert_eq!(blue_piles[0].top, Some(2));
-
-    // Global version advanced by exactly 1 across the two actions.
-    let _ = (o1, o2, version_after);
 }
 
 #[tokio::test]
@@ -505,7 +511,7 @@ async fn conflicting_payload_with_same_action_id_is_rejected() {
 }
 
 #[tokio::test]
-async fn invalid_play_is_a_silent_noop_and_records_no_activity() {
+async fn invalid_play_returns_error_and_records_no_activity() {
     let registry = GameRegistry::new();
     let config = ServerConfig::from_parts(
         "127.0.0.1:0".parse().expect("valid test bind address"),
@@ -542,9 +548,12 @@ async fn invalid_play_is_a_silent_noop_and_records_no_activity() {
         .as_str()
         .expect("blitz top")
         .to_owned();
-    let (status, body) = play(&app, &game_id, &alice_token, "noop-1", &card_id, "red").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["state_version"].as_u64().expect("v"), version_before);
+    let (status, body) = play(&app, &game_id, &alice_token, "bad-1", &card_id, "red").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "invalid_move");
+
+    let view_after = get_view(&app, &game_id).await;
+    assert_eq!(view_after["state_version"].as_u64().expect("v"), version_before);
 
     if let Some(slot) = registry.get_slot(game_uuid) {
         assert_eq!(
