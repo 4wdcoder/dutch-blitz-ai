@@ -16,6 +16,7 @@
   var statusEl = document.getElementById("status");
   var headerTitleEl = document.getElementById("header-title");
   var listEl = document.getElementById("activity-list");
+  var showActionsEl = document.getElementById("show-actions");
   var controlsEl = document.getElementById("controls");
   var playPauseBtn = document.getElementById("play-pause");
   var restartBtn = document.getElementById("restart");
@@ -57,8 +58,23 @@
     return "♀";
   }
 
+  function actionsVisible() {
+    return !showActionsEl || showActionsEl.checked;
+  }
+
+  function clearActivity() {
+    if (listEl) listEl.textContent = "";
+  }
+
+  function syncActivityVisibility() {
+    if (!listEl) return;
+    var visible = actionsVisible();
+    listEl.style.display = visible ? "" : "none";
+    if (!visible) clearActivity();
+  }
+
   function appendActivity(ev) {
-    if (!listEl || !ev) return;
+    if (!listEl || !ev || !actionsVisible()) return;
     var item = document.createElement("li");
     var summary = document.createElement("span");
     summary.textContent = ev.summary != null ? ev.summary : "";
@@ -483,6 +499,11 @@
       setStatus("disconnected");
     };
   }
+
+  if (showActionsEl) {
+    showActionsEl.addEventListener("change", syncActivityVisibility);
+  }
+  syncActivityVisibility();
 
   if (mode === "live") {
     if (controlsEl) controlsEl.hidden = true;
